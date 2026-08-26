@@ -1,0 +1,35 @@
+{
+    "name": "Smart Lab Administrator - UI Prototype",
+    "short_name": "Smart Lab",
+    "start_url": ".",
+    "display": "standalone",
+    "background_color": "#12395C",
+    "theme_color": "#12395C",
+    "description": "UI prototype for a university teaching laboratory monitoring system.",
+    "orientation": "portrait-primary",
+    "prefer_related_applications": false,
+    "icons": [
+        {
+            "src": "icons/Icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-maskable-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "maskable"
+        },
+        {
+            "src": "icons/Icon-maskable-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
+        }
+    ]
+}
