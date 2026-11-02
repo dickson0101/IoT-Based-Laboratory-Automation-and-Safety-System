@@ -1,8 +1,10 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../data/mock_data.dart';
 import '../logic/decision_engine.dart';
 import '../logic/environment_score.dart';
+import '../models/device_reading.dart';
 import '../models/lab_models.dart';
 
 /// The single source of truth for the demo.
@@ -16,6 +18,11 @@ import '../models/lab_models.dart';
 /// hand from the simulation screen so the decision logic can be demonstrated.
 class LabState extends ChangeNotifier {
   LabState() {
+    // The smoke reading and the smoke alert describe one event, so they start
+    // in agreement: an unresolved safety alert means smoke is still present.
+    smokeDetected = alerts.any(
+      (a) => a.category == AlertCategory.safety && !a.resolved,
+    );
     _runAutomation();
   }
 
@@ -25,14 +32,76 @@ class LabState extends ChangeNotifier {
   final List<LabUser> users = MockData.users();
 
   /// The camera on the installed board. One board is in scope for this
-  /// project, so there is one view.
-  final List<CameraFeed> cameras = MockData.cameras;
+  /// project, so there is one view. Until the board sends a photo this is the
+  /// built-in description with no picture.
+  List<CameraFeed> get cameras {
+    final jpeg = cameraSnapshot;
+    final capturedAt = cameraCapturedAt;
+    if (jpeg == null || capturedAt == null) return MockData.cameras;
+
+    final base = MockData.cameras.first;
+    final age = DateTime.now().difference(capturedAt);
+    return [
+      CameraFeed(
+        id: base.id,
+        name: base.name,
+        zone: base.zone,
+        // The board sends a photo every 15 s; four missed in a row means down.
+        state: age < const Duration(minutes: 1)
+            ? CameraState.live
+            : CameraState.offline,
+        lastFrame: age.inSeconds < 60
+            ? '${age.inSeconds.clamp(0, 59)}s ago'
+            : '${age.inMinutes} min ago',
+        resolution: cameraResolution,
+        framesPerSecond: 0,
+        snapshot: jpeg,
+      ),
+    ];
+  }
+
+  /// The current view of one camera, for screens opened with an older copy.
+  CameraFeed cameraById(String id) =>
+      cameras.firstWhere((c) => c.id == id, orElse: () => cameras.first);
+
+  Uint8List? cameraSnapshot;
+  DateTime? cameraCapturedAt;
+  String cameraResolution = '';
+
+  void applyCameraSnapshot(
+    Uint8List jpeg, {
+    required DateTime capturedAt,
+    required int width,
+    required int height,
+  }) {
+    cameraSnapshot = jpeg;
+    cameraCapturedAt = capturedAt;
+    cameraResolution = '$width x $height';
+    notifyListeners();
+  }
 
   /// The room being monitored. Editable so one build can be pointed at
   /// whichever laboratory it is installed in.
   final LabProfile lab = MockData.labProfile();
 
   bool automaticMaster = true;
+
+  /// Light or dark. A separate notifier so switching theme rebuilds the app
+  /// shell only, not every listener of the lab state. Light by default: dark
+  /// text on a light ground is the easiest to read.
+  final ValueNotifier<ThemeMode> themeMode = ValueNotifier(ThemeMode.light);
+
+  bool get isDarkMode => themeMode.value == ThemeMode.dark;
+
+  void toggleThemeMode() {
+    themeMode.value = isDarkMode ? ThemeMode.light : ThemeMode.dark;
+  }
+
+  @override
+  void dispose() {
+    themeMode.dispose();
+    super.dispose();
+  }
 
   // --- Thresholds the administrator can change -----------------------------
 
@@ -208,9 +277,17 @@ class LabState extends ChangeNotifier {
   /// system knows the room is unsafe, stops acting on it, and tells nobody.
   void setSmokeDetected(bool value) {
     final rising = value && !smokeDetected;
+    final falling = !value && smokeDetected;
     smokeDetected = value;
 
     if (rising) _raiseSmokeAlert();
+    // Once the air is clear the smoke alerts are over too, so the alert list
+    // and the reading never disagree.
+    if (falling) {
+      for (final a in alerts) {
+        if (a.category == AlertCategory.safety) a.resolved = true;
+      }
+    }
 
     _runAutomation();
     notifyListeners();
@@ -261,6 +338,62 @@ class LabState extends ChangeNotifier {
 
   void setMinutesUntilNextClass(int value) {
     minutesUntilNextClass = value;
+    _runAutomation();
+    notifyListeners();
+  }
+
+  // --- Readings from the controller ----------------------------------------
+
+  /// MQ-2 output at or above this counts as smoke. Provisional: clean air
+  /// reads about 100-180 mV, and the value is to be re-tuned once the 10 kΩ
+  /// divider resistors are fitted.
+  static const int smokeAlarmMilliVolts = 400;
+
+  /// When the last reading from the ESP32 was taken; null until one arrives,
+  /// which means the values on screen are still the built-in demo values.
+  DateTime? liveUpdatedAt;
+
+  DateTime? _occupancyChangedAt;
+
+  /// Takes one upload from the ESP32 and runs it through the same automation
+  /// as the simulation inputs above.
+  void applyDeviceReading(DeviceReading reading) {
+    liveUpdatedAt = reading.recordedAt;
+
+    // A failed sensor read arrives as null; keep the last good value.
+    temperatureC = reading.temperatureC ?? temperatureC;
+    humidityPercent = reading.humidityPercent ?? humidityPercent;
+    lightLux = reading.lightLux?.round() ?? lightLux;
+
+    // The radar holds presence for someone sitting still; the PIR only sees
+    // movement. Either one means the room is in use.
+    final next = reading.pirMotion
+        ? OccupancyState.occupiedActive
+        : reading.radarPresent
+        ? OccupancyState.occupiedStill
+        : OccupancyState.empty;
+    if (next.isOccupied != occupancy.isOccupied ||
+        _occupancyChangedAt == null) {
+      _occupancyChangedAt = reading.recordedAt;
+    }
+    occupancy = next;
+    final minutesInState = reading.recordedAt
+        .difference(_occupancyChangedAt!)
+        .inMinutes;
+    if (occupancy.isOccupied) {
+      minutesOccupied = minutesInState;
+      minutesEmpty = 0;
+    } else {
+      minutesEmpty = minutesInState;
+      minutesOccupied = 0;
+    }
+
+    final smoke = reading.smokeMilliVolts >= smokeAlarmMilliVolts;
+    if (smoke != smokeDetected) {
+      // Raises or clears the alert, then runs automation and notifies.
+      setSmokeDetected(smoke);
+      return;
+    }
     _runAutomation();
     notifyListeners();
   }

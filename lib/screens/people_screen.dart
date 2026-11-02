@@ -141,19 +141,6 @@ class PeopleScreen extends StatelessWidget {
         child: ListView(
           padding: EdgeInsets.fromLTRB(16, 16, 16, canManage ? 90 : 24),
           children: [
-            Text(
-              canManage
-                  ? 'Everyone here can sign in to this laboratory. Switching '
-                        'account changes whose name is recorded when an alert '
-                        'is acknowledged.'
-                  : 'These are the people with access to this laboratory. '
-                        'Only an administrator can add or edit accounts.',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: muted,
-                height: 1.5,
-              ),
-            ),
-            const SizedBox(height: 18),
             for (final user in state.users) ...[
               _PersonCard(
                 user: user,
@@ -173,8 +160,7 @@ class PeopleScreen extends StatelessWidget {
                   const SizedBox(width: 9),
                   Expanded(
                     child: Text(
-                      'Signed in as ${state.currentUser.role.label}. Ask an '
-                      'administrator to change who has access.',
+                      'Only an administrator can change access.',
                       style: theme.textTheme.bodySmall?.copyWith(color: muted),
                     ),
                   ),
@@ -288,7 +274,7 @@ class _PersonCard extends StatelessWidget {
                           user.role.description,
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: muted,
-                            fontSize: 11.5,
+                            fontSize: 14,
                           ),
                         ),
                       ],
@@ -361,7 +347,7 @@ class _YouTag extends StatelessWidget {
       child: Text(
         'You',
         style: TextStyle(
-          fontSize: 10.5,
+          fontSize: 13,
           fontWeight: FontWeight.w700,
           letterSpacing: 0.4,
           color: scheme.primary,

@@ -8,15 +8,14 @@ import '../widgets/sensor_status_card.dart';
 import '../widgets/ui_kit.dart';
 import 'cameras_screen.dart';
 
-enum _AlertFilter { all, safety, temperature, connectivity, acknowledged }
+/// Filtered by what a person has to do, not by sensor category.
+enum _AlertFilter { all, open, handled }
 
 extension on _AlertFilter {
   String get label => switch (this) {
     _AlertFilter.all => 'All',
-    _AlertFilter.safety => 'Safety',
-    _AlertFilter.temperature => 'Temperature',
-    _AlertFilter.connectivity => 'Connectivity',
-    _AlertFilter.acknowledged => 'Acknowledged',
+    _AlertFilter.open => 'Needs action',
+    _AlertFilter.handled => 'Handled',
   };
 }
 
@@ -38,13 +37,9 @@ class _AlertsScreenState extends State<AlertsScreen> {
 
   List<AlertItem> get _visibleAlerts => switch (_filter) {
     _AlertFilter.all => _alerts,
-    _AlertFilter.safety =>
-      _alerts.where((a) => a.category == AlertCategory.safety).toList(),
-    _AlertFilter.temperature =>
-      _alerts.where((a) => a.category == AlertCategory.temperature).toList(),
-    _AlertFilter.connectivity =>
-      _alerts.where((a) => a.category == AlertCategory.connectivity).toList(),
-    _AlertFilter.acknowledged =>
+    _AlertFilter.open =>
+      _alerts.where((a) => !a.acknowledged && !a.resolved).toList(),
+    _AlertFilter.handled =>
       _alerts.where((a) => a.acknowledged || a.resolved).toList(),
   };
 
@@ -93,8 +88,7 @@ class _AlertsScreenState extends State<AlertsScreen> {
               title: 'Alerts',
               subtitle: _activeCount == 0
                   ? 'No active alerts'
-                  : '$_activeCount active alert'
-                        '${_activeCount == 1 ? '' : 's'} need attention',
+                  : '$_activeCount need attention',
               actions: [
                 if (_activeCount > 0)
                   TextButton(
@@ -135,9 +129,7 @@ class _AlertsScreenState extends State<AlertsScreen> {
                   ? EmptyState(
                       icon: Icons.check_circle_outline,
                       title: 'Nothing under "${_filter.label}"',
-                      message:
-                          'Alerts appear here when a sensor crosses a '
-                          'threshold or the controller stops reporting.',
+                      message: 'Nothing to show here.',
                       action: OutlinedButton(
                         onPressed: () =>
                             setState(() => _filter = _AlertFilter.all),
@@ -245,12 +237,10 @@ class _AlertDetailSheet extends StatelessWidget {
             const SizedBox(height: 18),
             Text(
               canAcknowledge
-                  ? 'Acknowledging marks this alert as being handled, so '
-                        'other staff know someone is already on it.'
+                  ? 'Tap Acknowledge to tell others you are handling it.'
                   : alert.resolved
-                  ? 'This alert resolved on its own once the reading returned '
-                        'to normal.'
-                  : 'Marked as handled by ${alert.acknowledgedBy ?? 'a '
+                  ? 'Resolved: the reading is back to normal.'
+                  : 'Handled by ${alert.acknowledgedBy ?? 'a '
                             'colleague'}.',
               style: theme.textTheme.bodySmall?.copyWith(color: muted),
             ),

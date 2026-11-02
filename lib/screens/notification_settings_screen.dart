@@ -45,13 +45,13 @@ class _NotificationSettingsScreenState
               children: ruledList(context, [
                 _SwitchRow(
                   label: 'Smoke detected',
-                  detail: 'Always sent, whatever the hour.',
+                  detail: 'Always sent.',
                   value: _smokeAlerts,
                   onChanged: (value) => setState(() => _smokeAlerts = value),
                 ),
                 _SwitchRow(
                   label: 'Temperature threshold',
-                  detail: 'When the room passes the warning limit.',
+                  detail: 'When it gets too warm.',
                   value: _temperatureAlerts,
                   onChanged: (value) =>
                       setState(() => _temperatureAlerts = value),
@@ -59,8 +59,8 @@ class _NotificationSettingsScreenState
                 _SwitchRow(
                   label: 'Controller offline',
                   detail:
-                      'After ${state.offlineGraceMinutes.round()} minutes of '
-                      'silence, so one dropped packet is not an alert.',
+                      'After ${state.offlineGraceMinutes.round()} minutes '
+                      'without a signal.',
                   value: _offlineAlerts,
                   onChanged: (value) => setState(() => _offlineAlerts = value),
                 ),
@@ -97,24 +97,6 @@ class _NotificationSettingsScreenState
                       ? (value) => state.setOfflineGraceMinutes(value)
                       : null,
                 ),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(Icons.info_outline, size: 15, color: muted),
-                    const SizedBox(width: 9),
-                    Expanded(
-                      child: Text(
-                        'WiFi drops for a few seconds all the time. Waiting '
-                        'before raising an alert is what keeps the app from '
-                        'crying wolf.',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: muted,
-                          height: 1.45,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
               ],
             ),
             const SizedBox(height: 22),
@@ -125,9 +107,7 @@ class _NotificationSettingsScreenState
               children: ruledList(context, [
                 _SwitchRow(
                   label: 'In-app alerts',
-                  detail:
-                      'A critical alert opens on top of whatever you are '
-                      'looking at.',
+                  detail: 'Critical alerts pop up on screen.',
                   value: _inApp,
                   onChanged: (value) => setState(() => _inApp = value),
                 ),
@@ -178,8 +158,7 @@ class _NotificationSettingsScreenState
                     recipients.isEmpty
                         ? 'Nobody would be told if an alert fired right now.'
                         : '${recipients.length} of ${state.users.length} '
-                              'people would be told. Contact details come '
-                              'from each account, so nothing is typed twice.',
+                              'people will be told.',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: recipients.isEmpty
                           ? StatusLevel.warning.color(context)
@@ -326,26 +305,29 @@ class _ChannelChip extends StatelessWidget {
             children: [
               Icon(icon, size: 16, color: on ? scheme.primary : muted),
               const SizedBox(width: 8),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    label,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      fontWeight: FontWeight.w600,
-                      color: on ? scheme.primary : muted,
+              // Flexible so a long label wraps instead of overflowing.
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      label,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: on ? scheme.primary : muted,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 1),
-                  Text(
-                    detail,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: muted,
-                      fontSize: 11,
+                    const SizedBox(height: 1),
+                    Text(
+                      detail,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: muted,
+                        fontSize: 13,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
               const SizedBox(width: 8),
               Icon(

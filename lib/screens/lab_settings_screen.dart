@@ -86,14 +86,6 @@ class _LabSettingsScreenState extends State<LabSettingsScreen> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
             children: [
-              Text(
-                'These details name the room this installation is monitoring. '
-                'They appear on the dashboard, in alerts, and in reports.',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: muted,
-                  height: 1.5,
-                ),
-              ),
               const SizedBox(height: 20),
               _Field(
                 label: 'Laboratory name',
@@ -137,9 +129,7 @@ class _LabSettingsScreenState extends State<LabSettingsScreen> {
                   const SizedBox(width: 9),
                   Expanded(
                     child: Text(
-                      'Capacity is set by what the occupancy sensor covers, '
-                      'and this project installs one controller board. '
-                      'Changing either means changing the hardware.',
+                      'Capacity and controller are fixed by the hardware.',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: muted,
                         height: 1.45,

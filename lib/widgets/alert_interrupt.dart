@@ -25,71 +25,49 @@ class AlertInterrupt extends StatelessWidget {
   final VoidCallback onViewCamera;
   final VoidCallback onDismiss;
 
+  /// The reading without its "(threshold …)" tail: in an emergency the
+  /// number matters, the limit it crossed does not.
+  String get _shortReading =>
+      alert.reading.replaceAll(RegExp(r'\s*\(.*\)\s*$'), '');
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final muted = AppTheme.muted(context);
     final color = alert.level.color(context);
 
+    // Three things only: what happened (icon + title), the reading and when,
+    // and what to do. Severity is carried by the colour and the icon.
     return AlertDialog(
       icon: Container(
-        width: 48,
-        height: 48,
+        width: 72,
+        height: 72,
         decoration: BoxDecoration(
           color: alert.level.surface(context),
-          borderRadius: BorderRadius.circular(14),
+          shape: BoxShape.circle,
         ),
-        child: Icon(alert.icon, size: 24, color: color),
+        child: Icon(alert.icon, size: 40, color: color),
       ),
-      title: Column(
-        children: [
-          Text(
-            alert.level.label.toUpperCase(),
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 1.2,
-              color: color,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(alert.title, textAlign: TextAlign.center),
-        ],
+      title: Text(
+        alert.title,
+        textAlign: TextAlign.center,
+        style: theme.textTheme.headlineSmall?.copyWith(color: color),
       ),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
-            alert.description,
+            _shortReading,
             textAlign: TextAlign.center,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: muted,
-              height: 1.5,
+            style: theme.textTheme.bodyLarge?.copyWith(
+              fontWeight: FontWeight.w600,
             ),
           ),
-          const SizedBox(height: 14),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              color: AppTheme.raised(context),
-              borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
-            ),
-            child: Column(
-              children: [
-                Text(
-                  alert.reading,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.titleSmall,
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  '${alert.lab} · ${alert.timestamp}',
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodySmall?.copyWith(color: muted),
-                ),
-              ],
-            ),
+          const SizedBox(height: 4),
+          Text(
+            alert.timestamp,
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyMedium?.copyWith(color: muted),
           ),
         ],
       ),
@@ -102,16 +80,16 @@ class AlertInterrupt extends StatelessWidget {
             FilledButton.icon(
               onPressed: onViewCamera,
               style: FilledButton.styleFrom(backgroundColor: color),
-              icon: const Icon(Icons.videocam_outlined, size: 19),
+              icon: const Icon(Icons.videocam_outlined, size: 22),
               label: const Text('Check camera'),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             if (onAcknowledge != null)
               OutlinedButton(
                 onPressed: onAcknowledge,
                 child: const Text('Acknowledge'),
               ),
-            if (onAcknowledge != null) const SizedBox(height: 8),
+            if (onAcknowledge != null) const SizedBox(height: 6),
             TextButton(onPressed: onDismiss, child: const Text('Not now')),
           ],
         ),

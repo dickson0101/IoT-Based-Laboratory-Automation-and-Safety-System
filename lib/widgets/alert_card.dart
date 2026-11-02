@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 
 import '../models/lab_models.dart';
 import '../theme/app_theme.dart';
-import 'sensor_status_card.dart';
 
-/// One alert row: severity mark, title, description, and actions.
+/// One alert: what happened and when, plus the one thing to do about it.
+///
+/// The colour stripe and icon carry the severity, so there is no separate
+/// label. Tapping anywhere opens the full details.
 class AlertCard extends StatelessWidget {
   const AlertCard({
     super.key,
@@ -21,113 +23,95 @@ class AlertCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final muted = AppTheme.muted(context);
-    final color = alert.level.color(context);
-    final canAcknowledge = !alert.acknowledged && !alert.resolved;
+    final open = !alert.acknowledged && !alert.resolved;
+    // A handled alert steps back to grey so the open ones stand out.
+    final color = open
+        ? alert.level.color(context)
+        : StatusLevel.offline.color(context);
+
+    final handledText = alert.resolved
+        ? 'Resolved'
+        : 'Handled by ${alert.acknowledgedBy ?? 'a colleague'}';
 
     return Card(
       child: InkWell(
         onTap: onViewDetails,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(14, 14, 14, 10),
+        child: Container(
+          decoration: BoxDecoration(
+            border: Border(left: BorderSide(color: color, width: 5)),
+          ),
+          padding: const EdgeInsets.fromLTRB(14, 14, 10, 14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Container(
-                    width: 32,
-                    height: 32,
+                    width: 44,
+                    height: 44,
                     decoration: BoxDecoration(
-                      color: alert.level.surface(context),
-                      borderRadius: BorderRadius.circular(11),
+                      color: color.withValues(alpha: 0.12),
+                      shape: BoxShape.circle,
                     ),
-                    child: Icon(alert.icon, size: 17, color: color),
+                    child: Icon(alert.icon, size: 24, color: color),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(alert.title, style: theme.textTheme.titleSmall),
-                        const SizedBox(height: 4),
                         Text(
-                          alert.description,
-                          style: theme.textTheme.bodySmall?.copyWith(
+                          alert.title,
+                          style: theme.textTheme.titleSmall?.copyWith(
+                            color: open ? null : muted,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          alert.timestamp,
+                          style: theme.textTheme.bodyMedium?.copyWith(
                             color: muted,
                           ),
                         ),
                       ],
                     ),
                   ),
+                  Icon(Icons.chevron_right, size: 26, color: muted),
                 ],
               ),
               const SizedBox(height: 12),
-              Padding(
-                padding: const EdgeInsets.only(left: 44),
-                child: Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [
-                    StatusPill(level: alert.level, text: alert.statusLabel),
-                    Text(
-                      alert.timestamp,
-                      style: theme.textTheme.bodySmall?.copyWith(color: muted),
+              if (open)
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: onAcknowledge,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: color,
+                      minimumSize: const Size.fromHeight(48),
                     ),
-                    // Naming who owns the alert is the point of acknowledging.
-                    if (alert.acknowledgedBy != null)
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.person_outline, size: 13, color: muted),
-                          const SizedBox(width: 4),
-                          Text(
-                            'Handled by ${alert.acknowledgedBy}',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: muted,
-                            ),
-                          ),
-                        ],
+                    child: const Text('Acknowledge'),
+                  ),
+                )
+              else
+                Row(
+                  children: [
+                    Icon(
+                      Icons.check_circle,
+                      size: 20,
+                      color: StatusLevel.normal.color(context),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        handledText,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: muted,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
+                    ),
                   ],
                 ),
-              ),
-              const SizedBox(height: 6),
-              // Wrap so both actions stay reachable at large text sizes.
-              Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  const SizedBox(width: 36),
-                  TextButton(
-                    onPressed: onViewDetails,
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 6,
-                      ),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
-                    child: const Text('Details'),
-                  ),
-                  if (canAcknowledge) ...[
-                    const SizedBox(width: 4),
-                    TextButton(
-                      onPressed: onAcknowledge,
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 6,
-                        ),
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      child: const Text('Acknowledge'),
-                    ),
-                  ],
-                ],
-              ),
             ],
           ),
         ),

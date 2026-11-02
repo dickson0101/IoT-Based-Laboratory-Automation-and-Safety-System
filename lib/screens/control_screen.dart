@@ -36,10 +36,7 @@ class ControlScreen extends StatelessWidget {
     lab.setAutomaticMaster(value);
     showAppSnackBar(
       context,
-      value
-          ? 'Automatic control resumed. Equipment follows occupancy and the '
-                'timetable.'
-          : 'Manual override active. Automatic control is paused.',
+      value ? 'Automatic control is on.' : 'Manual control is on.',
     );
   }
 
@@ -80,9 +77,7 @@ class ControlScreen extends StatelessWidget {
           children: [
             PageHeading(
               title: 'Control',
-              subtitle:
-                  '${lab.equipment.length} devices · $onCount on · '
-                  '${automaticMaster ? 'Auto' : 'Manual'} mode',
+              subtitle: '$onCount of ${lab.equipment.length} devices on',
             ),
             Expanded(
               child: ListView(
@@ -127,15 +122,12 @@ class ControlScreen extends StatelessWidget {
                               ),
                             ],
                           ),
-                          const SizedBox(height: 10),
+                          const SizedBox(height: 6),
                           Text(
                             automaticMaster
-                                ? 'Lighting and cooling follow room occupancy and '
-                                      'the class timetable. Turn this off to take '
-                                      'manual control.'
-                                : 'Manual override is active. Devices stay as you '
-                                      'set them until automatic control resumes.',
-                            style: theme.textTheme.bodySmall?.copyWith(
+                                ? 'Devices switch on and off by themselves.'
+                                : 'You control the devices below.',
+                            style: theme.textTheme.bodyMedium?.copyWith(
                               color: muted,
                             ),
                           ),
@@ -158,9 +150,9 @@ class ControlScreen extends StatelessWidget {
                                   const SizedBox(width: 10),
                                   Expanded(
                                     child: Text(
-                                      'Smoke alert active. Automatic control is '
-                                      'suspended until it is cleared.',
-                                      style: theme.textTheme.bodySmall
+                                      'Smoke detected: automatic control '
+                                      'paused.',
+                                      style: theme.textTheme.bodyMedium
                                           ?.copyWith(
                                             color: StatusLevel.critical.color(
                                               context,
@@ -171,6 +163,26 @@ class ControlScreen extends StatelessWidget {
                                 ],
                               ),
                             ),
+                            // A person resets the alarm once they have checked
+                            // the room, as with a real fire panel.
+                            if (lab.canControl) ...[
+                              const SizedBox(height: 10),
+                              SizedBox(
+                                width: double.infinity,
+                                child: OutlinedButton.icon(
+                                  onPressed: () {
+                                    lab.setSmokeDetected(false);
+                                    showAppSnackBar(
+                                      context,
+                                      'Smoke alarm reset. Automatic control '
+                                      'resumed.',
+                                    );
+                                  },
+                                  icon: const Icon(Icons.restart_alt),
+                                  label: const Text('Reset alarm'),
+                                ),
+                              ),
+                            ],
                           ],
                         ],
                       ),
@@ -206,7 +218,8 @@ class ControlScreen extends StatelessWidget {
   }
 }
 
-/// Prints the rule that decided a device, and the sentence explaining it.
+/// Names the rule that decided a device in one word. The full sentence is
+/// behind the info icon, so the list stays short.
 class _ReasonRow extends StatelessWidget {
   const _ReasonRow({required this.decision});
 
@@ -222,39 +235,45 @@ class _ReasonRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final tint = _tint(context);
-    final order = decision.rule.order;
+    final rule = decision.rule;
+    final label = switch (rule) {
+      DecisionRule.manual => 'Set by hand',
+      DecisionRule.smoke => 'Safety stop',
+      DecisionRule.unchanged => 'No change',
+      _ => 'Auto: ${rule.label}',
+    };
 
     return Padding(
       padding: const EdgeInsets.only(top: 2, bottom: 12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-            decoration: BoxDecoration(
-              color: tint.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(5),
-            ),
-            child: Text(
-              order == 0
-                  ? decision.rule.label
-                  : '$order ${decision.rule.label}',
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: tint,
-                fontWeight: FontWeight.w600,
+      child: Tooltip(
+        message: decision.reason,
+        triggerMode: TooltipTriggerMode.tap,
+        showDuration: const Duration(seconds: 6),
+        child: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: tint.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(99),
+              ),
+              child: Text(
+                label,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: tint,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              decision.reason,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: AppTheme.muted(context),
-              ),
+            const SizedBox(width: 6),
+            Icon(
+              Icons.info_outline,
+              size: 20,
+              color: AppTheme.muted(context),
+              semanticLabel: 'Why',
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

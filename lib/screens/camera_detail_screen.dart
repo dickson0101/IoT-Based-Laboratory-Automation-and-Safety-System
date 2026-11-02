@@ -15,6 +15,8 @@ import '../widgets/ui_kit.dart';
 class CameraDetailScreen extends StatelessWidget {
   const CameraDetailScreen({super.key, required this.feed, this.checkingAlert});
 
+  /// The camera as it was when the page opened; the newest photo is looked
+  /// up from the lab state on every build.
   final CameraFeed feed;
 
   /// The alert this view was opened to verify, when there is one.
@@ -25,6 +27,7 @@ class CameraDetailScreen extends StatelessWidget {
     final theme = Theme.of(context);
     final muted = AppTheme.muted(context);
     final state = LabScope.of(context);
+    final feed = state.cameraById(this.feed.id);
 
     return Scaffold(
       appBar: AppBar(title: Text(feed.name)),
@@ -81,7 +84,7 @@ class CameraDetailScreen extends StatelessWidget {
             ],
 
             SectionCard(
-              title: 'Feed',
+              title: 'Camera',
               children: ruledList(context, [
                 DataRow2(
                   label: 'Status',
@@ -91,54 +94,38 @@ class CameraDetailScreen extends StatelessWidget {
                 ),
                 DataRow2(label: 'Covers', value: feed.zone),
                 DataRow2(label: 'Last frame', value: feed.lastFrame),
-                DataRow2(label: 'Resolution', value: feed.resolution),
-                DataRow2(
-                  label: 'Frame rate',
-                  value: feed.isLive ? '${feed.framesPerSecond} fps' : '--',
+              ]),
+            ),
+
+            // Only worth a sentence when the camera is down; a working camera
+            // already says so on the picture itself.
+            if (!feed.isLive) ...[
+              const SizedBox(height: 18),
+              Container(
+                decoration: BoxDecoration(
+                  color: AppTheme.raised(context),
+                  borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
                 ),
-              ]),
-            ),
-            const SizedBox(height: 18),
-
-            SectionCard(
-              title: 'Board',
-              children: ruledList(context, [
-                DataRow2(label: 'Controller', value: state.lab.controller),
-                DataRow2(label: 'Laboratory', value: state.lab.name),
-                DataRow2(label: 'Location', value: state.lab.building),
-              ]),
-            ),
-            const SizedBox(height: 18),
-
-            Container(
-              decoration: BoxDecoration(
-                color: AppTheme.raised(context),
-                borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
-              ),
-              padding: const EdgeInsets.fromLTRB(13, 12, 13, 12),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.info_outline, size: 17, color: muted),
-                  const SizedBox(width: 11),
-                  Expanded(
-                    child: Text(
-                      feed.isLive
-                          ? 'The board reports this camera is healthy. Video '
-                                'streaming is not part of the demo build, so '
-                                'no picture is shown.'
-                          : 'This camera stopped reporting ${feed.lastFrame}. '
-                                'Until it returns, this zone cannot be '
-                                'checked visually.',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: muted,
-                        height: 1.45,
+                padding: const EdgeInsets.fromLTRB(13, 12, 13, 12),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.info_outline, size: 17, color: muted),
+                    const SizedBox(width: 11),
+                    Expanded(
+                      child: Text(
+                        'Camera stopped ${feed.lastFrame}. '
+                        'This area cannot be checked.',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: muted,
+                          height: 1.45,
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
+            ],
           ],
         ),
       ),
@@ -223,6 +210,7 @@ class _FullscreenCamera extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final feed = LabScope.of(context).cameraById(this.feed.id);
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(

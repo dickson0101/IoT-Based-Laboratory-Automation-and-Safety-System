@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 /// Severity levels shared by alerts and sensor readings.
@@ -179,7 +180,9 @@ class AlertItem {
   final String timestamp;
   final String reading;
   bool acknowledged;
-  final bool resolved;
+
+  /// True once the reading that raised it is back to normal.
+  bool resolved;
 
   /// Who took ownership of this alert, once someone has.
   String? acknowledgedBy;
@@ -241,10 +244,10 @@ extension CameraStateDisplay on CameraState {
 
 /// One camera mounted in the laboratory.
 ///
-/// The prototype has no video pipeline, so a view is described rather than
-/// streamed: what the lens covers, how fresh the last frame is, and whether the
-/// board is still reporting. That is enough for the job the camera exists to
-/// do, which is letting somebody confirm an alert is real before they walk over.
+/// The board sends a still photo every few seconds rather than video: what
+/// the lens covers, how fresh the last frame is, and whether the board is
+/// still reporting. That is enough for the job the camera exists to do, which
+/// is letting somebody confirm an alert is real before they walk over.
 class CameraFeed {
   const CameraFeed({
     required this.id,
@@ -254,6 +257,7 @@ class CameraFeed {
     required this.lastFrame,
     required this.resolution,
     required this.framesPerSecond,
+    this.snapshot,
   });
 
   final String id;
@@ -269,6 +273,9 @@ class CameraFeed {
 
   final String resolution;
   final int framesPerSecond;
+
+  /// The latest JPEG from the board; null until the first photo arrives.
+  final Uint8List? snapshot;
 
   bool get isLive => state == CameraState.live;
 }

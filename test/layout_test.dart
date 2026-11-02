@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:lab_monitoring_system/main.dart';
 
+import 'fake_auth.dart';
+
 const _sizes = <String, Size>{
   '360x800': Size(360, 800),
   '412x915': Size(412, 915),
@@ -19,9 +21,10 @@ Future<void> _setSize(WidgetTester tester, Size size) async {
 /// Advances past the splash screen without relying on pumpAndSettle,
 /// which never settles while the dashboard's periodic clock is running.
 Future<void> _passSplash(WidgetTester tester) async {
-  await tester.pumpWidget(const SmartLabApp());
+  await tester.pumpWidget(SmartLabApp(auth: FakeAuth()));
   await tester.pump(const Duration(milliseconds: 2200));
   await tester.pump(const Duration(milliseconds: 400));
+  await fillSignInForm(tester);
 }
 
 Future<void> _enterApp(WidgetTester tester) async {
@@ -119,11 +122,12 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 400));
 
+        // In menu order, top to bottom, since the scroll only goes down.
         for (final page in [
+          'Laboratory Information',
           'History and Logs',
           'Threshold Settings',
           'Notification Settings',
-          'Laboratory Information',
         ]) {
           // Tiles lower down the menu need scrolling into view at 360 px.
           await tester.scrollUntilVisible(
@@ -156,7 +160,8 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 400));
 
-        await tester.tap(find.widgetWithText(TextButton, 'Details').first);
+        // Tapping a card opens its details.
+        await tester.tap(find.text('Smoke detected').first);
         await tester.pump(const Duration(milliseconds: 400));
         expect(find.text('Close'), findsOneWidget);
       });

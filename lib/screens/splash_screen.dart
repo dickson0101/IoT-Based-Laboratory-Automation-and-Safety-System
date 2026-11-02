@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../widgets/app_logo.dart';
 import 'login_screen.dart';
 
 /// Brief launch screen. One authored moment: the mark settles, the wordmark
@@ -72,19 +73,7 @@ class _SplashScreenState extends State<SplashScreen>
               opacity: mark,
               child: ScaleTransition(
                 scale: Tween<double>(begin: 0.92, end: 1).animate(mark),
-                child: Container(
-                  width: 60,
-                  height: 60,
-                  decoration: BoxDecoration(
-                    color: scheme.primary,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: const Icon(
-                    Icons.sensors,
-                    size: 30,
-                    color: Colors.white,
-                  ),
-                ),
+                child: const AppLogo(size: 88),
               ),
             ),
             const SizedBox(height: 22),
@@ -94,7 +83,7 @@ class _SplashScreenState extends State<SplashScreen>
                 children: [
                   Text(
                     'Lab Monitoring System',
-                    style: theme.textTheme.titleLarge,
+                    style: theme.textTheme.headlineSmall,
                   ),
                   const SizedBox(height: 4),
                   Text(

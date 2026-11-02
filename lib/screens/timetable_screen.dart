@@ -271,9 +271,7 @@ class _TimetableScreenState extends State<TimetableScreen> {
                   ? EmptyState(
                       icon: Icons.event_available_outlined,
                       title: 'No classes on ${MockData.weekdays[_selectedDay]}',
-                      message:
-                          'The laboratory stays in energy-saving mode until '
-                          'the next scheduled class.',
+                      message: 'Devices stay off to save energy.',
                       action: OutlinedButton.icon(
                         onPressed: () => _openForm(),
                         icon: const Icon(Icons.add, size: 18),
@@ -506,8 +504,7 @@ class _ScheduleFormSheetState extends State<_ScheduleFormSheet> {
                       const SizedBox(width: 9),
                       Expanded(
                         child: Text(
-                          'Scheduled in ${lab.name}, the only room this '
-                          'system monitors.',
+                          'Room: ${lab.name}',
                           style: Theme.of(context).textTheme.bodySmall
                               ?.copyWith(color: muted),
                         ),

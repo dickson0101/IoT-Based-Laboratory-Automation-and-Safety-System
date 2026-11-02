@@ -6,10 +6,9 @@ import 'sensor_status_card.dart';
 
 /// The picture area of a camera.
 ///
-/// There is no video pipeline in this prototype, so this deliberately does not
-/// imitate a photograph. It draws an empty frame and says in words what the
-/// lens covers and why there is no picture — a convincing fake image would make
-/// the demo lie about what the system can currently do.
+/// Shows the board's latest photo when there is one. Until then it draws an
+/// empty frame and says why there is no picture, rather than a convincing fake
+/// image that would make the demo lie about what the system can do.
 class CameraSurface extends StatelessWidget {
   const CameraSurface({
     super.key,
@@ -42,50 +41,53 @@ class CameraSurface extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             ColoredBox(color: plate),
-            // Faint grid so the empty frame still reads as a viewport.
-            CustomPaint(
-              painter: _ViewfinderPainter(
-                color: Colors.white.withValues(alpha: live ? 0.07 : 0.04),
-              ),
-            ),
-            Center(
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      live
-                          ? Icons.videocam_outlined
-                          : Icons.videocam_off_outlined,
-                      size: compact ? 22 : 28,
-                      color: onPlate,
-                    ),
-                    if (!compact) ...[
-                      const SizedBox(height: 10),
-                      Text(
-                        live
-                            ? 'Live view unavailable in demo'
-                            : 'Camera offline',
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: onPlate,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        live ? feed.zone : 'Last frame ${feed.lastFrame}',
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: Colors.white.withValues(alpha: 0.34),
-                        ),
-                      ),
-                    ],
-                  ],
+            if (feed.snapshot != null)
+              Image.memory(
+                feed.snapshot!,
+                fit: BoxFit.cover,
+                // Keep the old photo on screen while the next one decodes.
+                gaplessPlayback: true,
+                // An old photo stays visible but dimmed once the camera stops.
+                opacity: AlwaysStoppedAnimation(live ? 1 : 0.45),
+              )
+            else ...[
+              // Faint grid so the empty frame still reads as a viewport.
+              CustomPaint(
+                painter: _ViewfinderPainter(
+                  color: Colors.white.withValues(alpha: live ? 0.07 : 0.04),
                 ),
               ),
-            ),
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        live
+                            ? Icons.videocam_outlined
+                            : Icons.videocam_off_outlined,
+                        size: compact ? 22 : 28,
+                        color: onPlate,
+                      ),
+                      if (!compact) ...[
+                        const SizedBox(height: 10),
+                        Text(
+                          live
+                              ? 'Live view unavailable in demo'
+                              : 'Camera offline',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: onPlate,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
             // Live badge, top-left, as on a real viewfinder.
             Positioned(
               top: 9,
@@ -96,20 +98,6 @@ class CameraSurface extends StatelessWidget {
                 pulsing: live,
               ),
             ),
-            if (!compact)
-              Positioned(
-                bottom: 9,
-                right: 10,
-                child: Text(
-                  live
-                      ? '${feed.resolution} · ${feed.framesPerSecond} fps'
-                      : '--',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: Colors.white.withValues(alpha: 0.36),
-                    fontSize: 11,
-                  ),
-                ),
-              ),
           ],
         ),
       ),
@@ -193,7 +181,7 @@ class _PlateBadgeState extends State<_PlateBadge>
           Text(
             widget.label,
             style: TextStyle(
-              fontSize: 10,
+              fontSize: 13,
               fontWeight: FontWeight.w700,
               letterSpacing: 0.9,
               color: widget.color,
@@ -344,7 +332,7 @@ class CameraThumb extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleSmall?.copyWith(
-                        fontSize: 13,
+                        fontSize: 16,
                         color: feed.isLive ? null : muted,
                       ),
                     ),
@@ -355,7 +343,7 @@ class CameraThumb extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: feed.state.level.color(context),
-                        fontSize: 11,
+                        fontSize: 14,
                         fontWeight: FontWeight.w600,
                       ),
                     ),

@@ -97,7 +97,7 @@ class _ThresholdSettingsScreenState extends State<ThresholdSettingsScreen> {
               children: ruledList(context, [
                 _SliderRow(
                   title: 'High-temperature warning',
-                  subtitle: 'An amber warning is raised above this reading.',
+                  subtitle: 'Yellow warning above this.',
                   value: _warningTemp,
                   min: 20,
                   max: 35,
@@ -113,9 +113,7 @@ class _ThresholdSettingsScreenState extends State<ThresholdSettingsScreen> {
                 ),
                 _SliderRow(
                   title: 'Cooling comfort floor',
-                  subtitle:
-                      'Cooling switches off again below this. The gap up to '
-                      'the warning limit is what stops it cycling on and off.',
+                  subtitle: 'Cooling turns off below this.',
                   value: _comfortLow,
                   min: 16,
                   max: 26,
@@ -131,8 +129,7 @@ class _ThresholdSettingsScreenState extends State<ThresholdSettingsScreen> {
                 ),
                 _SliderRow(
                   title: 'Critical temperature',
-                  subtitle:
-                      'A red critical alert is raised above this reading.',
+                  subtitle: 'Red alert above this.',
                   value: _criticalTemp,
                   min: 25,
                   max: 45,
@@ -152,7 +149,7 @@ class _ThresholdSettingsScreenState extends State<ThresholdSettingsScreen> {
               children: ruledList(context, [
                 _SliderRow(
                   title: 'Switch the lamp on below',
-                  subtitle: 'The room is too dark for bench work.',
+                  subtitle: 'Light turns on below this.',
                   value: _darkBelow,
                   min: 100,
                   max: 600,
@@ -167,10 +164,7 @@ class _ThresholdSettingsScreenState extends State<ThresholdSettingsScreen> {
                 ),
                 _SliderRow(
                   title: 'Switch it off again above',
-                  subtitle:
-                      'Higher than the value above on purpose: a lamp raises '
-                      'the reading that judges it, so one value would make it '
-                      'flicker.',
+                  subtitle: 'Light turns off above this.',
                   value: _brightAbove,
                   min: 150,
                   max: 1200,
@@ -190,9 +184,7 @@ class _ThresholdSettingsScreenState extends State<ThresholdSettingsScreen> {
               children: [
                 _SliderRow(
                   title: 'Smoke alert sensitivity',
-                  subtitle:
-                      'A higher sensitivity raises a safety alert on a smaller '
-                      'smoke reading.',
+                  subtitle: 'Higher = alerts sooner.',
                   value: _smokeSensitivity,
                   min: 0,
                   max: 100,
@@ -209,9 +201,7 @@ class _ThresholdSettingsScreenState extends State<ThresholdSettingsScreen> {
               children: ruledList(context, [
                 _SliderRow(
                   title: 'Vacancy timeout',
-                  subtitle:
-                      'How long the room stays empty before equipment switches '
-                      'off automatically.',
+                  subtitle: 'Empty this long, devices turn off.',
                   value: _vacancyTimeout,
                   min: 1,
                   max: 60,
@@ -221,9 +211,7 @@ class _ThresholdSettingsScreenState extends State<ThresholdSettingsScreen> {
                 ),
                 _SliderRow(
                   title: 'Room preparation time',
-                  subtitle:
-                      'How early lighting and cooling start before a scheduled '
-                      'class.',
+                  subtitle: 'Devices start this early before class.',
                   value: _preparationTime,
                   min: 0,
                   max: 60,

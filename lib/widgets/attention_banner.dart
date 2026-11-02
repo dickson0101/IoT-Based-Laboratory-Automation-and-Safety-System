@@ -3,12 +3,9 @@ import 'package:flutter/material.dart';
 import '../models/lab_models.dart';
 import '../theme/app_theme.dart';
 
-/// The top slot of the dashboard, sized to whatever is actually wrong.
-///
-/// When something needs a person it is a full banner carrying the severity, the
-/// reading that tripped it, and the action that clears it. When nothing does,
-/// it is a single quiet line — so the calm state stays calm instead of showing
-/// an empty card.
+/// One alert that still needs a person, shown under the dashboard's safety
+/// status: the severity, the reading that tripped it, and the action that
+/// clears it. When nothing needs a person, no banner is shown at all.
 class AttentionBanner extends StatelessWidget {
   const AttentionBanner({
     super.key,
@@ -65,17 +62,22 @@ class AttentionBanner extends StatelessWidget {
                 Text(
                   alert.level.label.toUpperCase(),
                   style: TextStyle(
-                    fontSize: 11,
+                    fontSize: 14,
                     fontWeight: FontWeight.w700,
-                    letterSpacing: 1.1,
+                    letterSpacing: 0.4,
                     color: color,
                   ),
                 ),
-                const Spacer(),
-                Text(
-                  alert.timestamp,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: AppTheme.muted(context),
+                const SizedBox(width: 12),
+                // Flexible so a long timestamp wraps at large text sizes
+                // instead of pushing the row off the screen.
+                Expanded(
+                  child: Text(
+                    alert.timestamp,
+                    textAlign: TextAlign.end,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: AppTheme.muted(context),
+                    ),
                   ),
                 ),
               ],
@@ -84,7 +86,8 @@ class AttentionBanner extends StatelessWidget {
             Text(alert.title, style: theme.textTheme.titleSmall),
             const SizedBox(height: 3),
             Text(
-              alert.reading,
+              // The number, not the limit it crossed: shorter to read.
+              alert.reading.replaceAll(RegExp(r'\s*\(.*\)\s*$'), ''),
               style: theme.textTheme.bodySmall?.copyWith(
                 color: AppTheme.muted(context),
               ),
@@ -103,7 +106,7 @@ class AttentionBanner extends StatelessWidget {
                     foreground: isDark
                         ? Color.alphaBlend(
                             color.withValues(alpha: 0.18),
-                            const Color(0xFF0D0F12),
+                            AppTheme.groundDark,
                           )
                         : Colors.white,
                   ),
@@ -151,66 +154,10 @@ class _BannerButton extends StatelessWidget {
           child: Text(
             label,
             style: TextStyle(
-              fontSize: 13,
+              fontSize: 16,
               fontWeight: FontWeight.w600,
               color: foreground,
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// The collapsed form of [AttentionBanner]: one line saying the room is fine.
-class AllClearRow extends StatelessWidget {
-  const AllClearRow({super.key, required this.checkedAt, this.onTap});
-
-  final String checkedAt;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final color = StatusLevel.normal.color(context);
-
-    return Material(
-      color: theme.colorScheme.surface,
-      borderRadius: BorderRadius.circular(AppTheme.radius),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          decoration: BoxDecoration(
-            border: Border(left: BorderSide(color: color, width: 3)),
-          ),
-          padding: const EdgeInsets.fromLTRB(13, 13, 14, 13),
-          child: Row(
-            children: [
-              Container(
-                width: 7,
-                height: 7,
-                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-              ),
-              const SizedBox(width: 11),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text('All clear', style: theme.textTheme.titleSmall),
-                    const SizedBox(height: 2),
-                    Text(
-                      'No active alerts · checked $checkedAt',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: AppTheme.muted(context),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(Icons.check_rounded, size: 18, color: color),
-            ],
           ),
         ),
       ),

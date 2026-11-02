@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../data/mock_data.dart';
 import '../models/diagnostic_models.dart';
 import '../models/lab_models.dart';
-import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/sensor_status_card.dart';
 import '../widgets/ui_kit.dart';
@@ -29,7 +28,6 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final muted = AppTheme.muted(context);
-    final state = LabScope.of(context);
 
     final all = MockData.faults;
     final shown = _filter == null
@@ -101,32 +99,6 @@ class _DiagnosticsScreenState extends State<DiagnosticsScreen> {
                   ]),
                 ),
               ),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(Icons.rule, size: 15, color: muted),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Text(
-                    'Rules are asked in a fixed order — safety, manual, '
-                    'timetable, occupancy, vacancy — and the first that '
-                    'applies decides. The rule shown is the one that did.',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: muted,
-                      height: 1.45,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 24),
-
-            SystemFootnote(
-              text:
-                  'Records come from the ${state.lab.controller} board · '
-                  'kept for 30 days',
             ),
           ],
         ),
@@ -333,7 +305,7 @@ class _Meta extends StatelessWidget {
         Text(
           text,
           style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: muted, fontSize: 11.5),
+              ?.copyWith(color: muted, fontSize: 14),
         ),
       ],
     );
@@ -392,7 +364,7 @@ class _DecisionRow extends StatelessWidget {
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: tint,
                     fontWeight: FontWeight.w600,
-                    fontSize: 11,
+                    fontSize: 13,
                   ),
                 ),
               ),

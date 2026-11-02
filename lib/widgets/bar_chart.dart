@@ -98,7 +98,7 @@ class BarChart extends StatelessWidget {
 
     final axisStyle = theme.textTheme.bodySmall?.copyWith(
       color: muted,
-      fontSize: 10.5,
+      fontSize: 13,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
 
@@ -122,7 +122,7 @@ class BarChart extends StatelessWidget {
                             datum.value.abs() >= 100 ? 0 : 1,
                           ),
                           style: theme.textTheme.bodySmall?.copyWith(
-                            fontSize: 10,
+                            fontSize: 13,
                             fontWeight: datum.highlight
                                 ? FontWeight.w700
                                 : FontWeight.w500,

@@ -4,16 +4,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:lab_monitoring_system/main.dart';
+
+import 'fake_auth.dart';
 import 'package:lab_monitoring_system/widgets/ui_kit.dart';
+import 'package:lab_monitoring_system/screens/dashboard_screen.dart';
 import 'package:lab_monitoring_system/screens/login_screen.dart';
 import 'package:lab_monitoring_system/screens/main_shell.dart';
 
 /// Advances past the splash screen without relying on pumpAndSettle,
 /// which never settles while the dashboard's periodic clock is running.
 Future<void> passSplash(WidgetTester tester) async {
-  await tester.pumpWidget(const SmartLabApp());
+  await tester.pumpWidget(SmartLabApp(auth: FakeAuth()));
   await tester.pump(const Duration(milliseconds: 2200));
   await tester.pump(const Duration(milliseconds: 400));
+  await fillSignInForm(tester);
 }
 
 /// Walks splash -> login -> main shell.
@@ -165,16 +169,23 @@ void main() {
     expect(find.text('No reading returned'), findsNothing);
   });
 
-  testWidgets('The score shows its working without opening anything', (
+  testWidgets('The score explains itself in one plain sentence', (
     tester,
   ) async {
     await enterApp(tester);
+    await tester.scrollUntilVisible(
+      find.text('Room comfort score'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
 
-    // A score whose reasoning is hidden behind an icon is a verdict, not an
-    // explanation, so the arithmetic is on the card itself.
-    expect(find.text('Starts at 100'), findsOneWidget);
-    expect(find.text('Score now'), findsOneWidget);
-    expect(find.text('How it works'), findsOneWidget);
+    // The card says in words what the score means; the full arithmetic is
+    // one tap away under Details rather than crowding the dashboard. The demo
+    // opens with smoke present, so the sentence names it.
+    expect(find.textContaining('Check: Smoke'), findsOneWidget);
+    expect(find.text('Details'), findsOneWidget);
+    expect(find.text('Starts at 100'), findsNothing);
   });
 
   testWidgets('Occupancy reports presence, never an invented head count', (
@@ -184,6 +195,12 @@ void main() {
 
     // A PIR cannot count people, so the card reports presence and how long
     // it has held rather than a number the hardware cannot produce.
+    await tester.scrollUntilVisible(
+      find.textContaining('For the last'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
     expect(find.text('Occupied (movement)'), findsWidgets);
     expect(find.textContaining('For the last'), findsOneWidget);
   });
@@ -244,12 +261,12 @@ void main() {
 
     // The offline grace period exists, so one dropped packet is not an alert.
     await tester.scrollUntilVisible(
-      find.text('OFFLINE GRACE PERIOD'),
+      find.text('Offline grace period'),
       160,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pump();
-    expect(find.text('OFFLINE GRACE PERIOD'), findsOneWidget);
+    expect(find.text('Offline grace period'), findsOneWidget);
 
     // Recipients are staff accounts, not a single hardcoded contact.
     await tester.scrollUntilVisible(
@@ -323,8 +340,12 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
 
-    await tester.drag(find.byType(ListView).last, const Offset(0, -260));
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.scrollUntilVisible(
+      find.text('Laboratory Settings'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
     await tester.tap(find.text('Laboratory Settings'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
@@ -377,17 +398,19 @@ void main() {
     expect(find.text('Acknowledge'), findsNothing);
   });
 
-  testWidgets('The system card shows evidence, not just a word', (
+  testWidgets('The dashboard says first whether the lab is safe', (
     tester,
   ) async {
     await enterApp(tester);
 
-    // Freshness and counts are what make "online" checkable.
-    await tester.drag(find.byType(ListView).last, const Offset(0, -420));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.textContaining('Last packet'), findsOneWidget);
-    expect(find.textContaining('Sensors'), findsOneWidget);
-    expect(find.textContaining('Cameras'), findsWidgets);
+    // The seeded smoke alert is still unhandled after "Not now", so the
+    // verdict at the top must say so in words, not only in colour.
+    expect(find.text('Danger'), findsOneWidget);
+    expect(find.text('View alerts'), findsOneWidget);
+    expect(find.textContaining('need attention'), findsOneWidget);
+
+    // Hardware evidence moved off the main view into Diagnostics.
+    expect(find.textContaining('Last packet'), findsNothing);
   });
 
   testWidgets('Cameras tab shows the installed camera and its state', (
@@ -409,10 +432,11 @@ void main() {
     // happening" must not look the same.
     expect(find.text('LIVE'), findsWidgets);
 
-    // The coverage list says which zone the camera can actually see, so an
-    // unwatched corner is visible as a gap rather than an assumption.
-    await tester.drag(find.byType(ListView).last, const Offset(0, -300));
-    await tester.pump(const Duration(milliseconds: 300));
+    // Which zone the camera can actually see is on its own page, one tap
+    // away, so an unwatched corner is still visible as a gap.
+    await tester.tap(find.text('Front of lab').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('Overall classroom'), findsWidgets);
   });
 
@@ -436,7 +460,7 @@ void main() {
     // The explanation of what the build cannot do sits below the diagnostics.
     await tester.drag(find.byType(ListView).last, const Offset(0, -600));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.textContaining('streaming is not part'), findsWidgets);
+    expect(find.textContaining('unavailable in demo'), findsWidgets);
   });
 
   testWidgets('An alert can be verified against the camera', (tester) async {
@@ -465,7 +489,7 @@ void main() {
   });
 
   testWidgets('Splash hands off to the sign-in screen', (tester) async {
-    await tester.pumpWidget(const SmartLabApp());
+    await tester.pumpWidget(SmartLabApp(auth: FakeAuth()));
     expect(find.text('Lab Monitoring System'), findsOneWidget);
 
     await passSplash(tester);
@@ -528,11 +552,15 @@ void main() {
 
     expect(find.text('Smoke detected'), findsOneWidget);
 
-    await tester.tap(find.widgetWithText(FilterChip, 'Connectivity'));
+    // Filters follow what a person has to do: an open alert is under
+    // "Needs action" and not under "Handled".
+    await tester.tap(find.widgetWithText(FilterChip, 'Needs action'));
     await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Smoke detected'), findsOneWidget);
 
+    await tester.tap(find.widgetWithText(FilterChip, 'Handled'));
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('Smoke detected'), findsNothing);
-    expect(find.text('ESP32 connection interrupted'), findsOneWidget);
   });
 
   testWidgets('Acknowledging an alert updates its status', (tester) async {
@@ -545,11 +573,18 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('Active'), findsWidgets);
-    await tester.tap(find.widgetWithText(TextButton, 'Acknowledge').first);
+    final before = find.widgetWithText(FilledButton, 'Acknowledge');
+    final openCount = before.evaluate().length;
+    expect(openCount, greaterThan(0));
+    await tester.tap(before.first);
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.text('Acknowledged'), findsWidgets);
+    // The card now names who is handling it, and has no button left.
+    expect(find.textContaining('Handled by'), findsWidgets);
+    expect(
+      find.widgetWithText(FilledButton, 'Acknowledge'),
+      findsNWidgets(openCount - 1),
+    );
   });
 
   testWidgets('Manual control unlocks only when automatic is off', (
@@ -641,12 +676,30 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(find.textContaining('Handled by'), findsNothing);
+    expect(find.textContaining('Handled by Dickson Lee'), findsNothing);
 
-    await tester.tap(find.widgetWithText(TextButton, 'Acknowledge').first);
+    await tester.tap(find.widgetWithText(FilledButton, 'Acknowledge').first);
     await tester.pump(const Duration(milliseconds: 400));
 
     expect(find.textContaining('Handled by Dickson Lee'), findsWidgets);
+  });
+
+  testWidgets('The dashboard switches between light and dark', (tester) async {
+    await enterApp(tester);
+    Brightness brightness() =>
+        Theme.of(tester.element(find.byType(DashboardScreen))).brightness;
+
+    expect(brightness(), Brightness.light);
+
+    await tester.tap(find.byTooltip('Switch to dark mode'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(brightness(), Brightness.dark);
+
+    await tester.tap(find.byTooltip('Switch to light mode'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(brightness(), Brightness.light);
   });
 
   testWidgets('History is reachable from the dashboard', (tester) async {
@@ -684,6 +737,6 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('Ventilation'), findsNothing);
-    expect(find.textContaining('LIGHTING'), findsWidgets);
+    expect(find.textContaining('Lighting'), findsWidgets);
   });
 }

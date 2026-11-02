@@ -27,6 +27,12 @@ class EquipmentControlCard extends StatelessWidget {
     final scheme = theme.colorScheme;
     final muted = AppTheme.muted(context);
     final active = item.isOn && enabled;
+    // Lights are yellow, cooling is blue; a device that is off is grey. Shown
+    // whether automatic or manual control is in charge.
+    final hue = AppTheme.hue(
+      context,
+      item.id.contains('light') ? AppHue.yellow : AppHue.blue,
+    );
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 12),
@@ -39,15 +45,15 @@ class EquipmentControlCard extends StatelessWidget {
                 width: 34,
                 height: 34,
                 decoration: BoxDecoration(
-                  color: active
-                      ? scheme.primary.withValues(alpha: 0.12)
+                  color: item.isOn
+                      ? hue.withValues(alpha: 0.16)
                       : AppTheme.chrome(context),
                   borderRadius: BorderRadius.circular(11),
                 ),
                 child: Icon(
                   item.icon,
-                  size: 18,
-                  color: active ? scheme.primary : muted,
+                  size: 20,
+                  color: item.isOn ? hue : muted,
                 ),
               ),
               const SizedBox(width: 12),
@@ -71,19 +77,17 @@ class EquipmentControlCard extends StatelessWidget {
               Switch(value: item.isOn, onChanged: enabled ? onToggle : null),
             ],
           ),
-          const SizedBox(height: 12),
-          // Mode control only matters once automatic has handed over.
-          if (enabled)
+          // Mode control only matters once automatic has handed over; under
+          // automatic control the reason label below says what is in charge.
+          if (enabled) ...[
+            const SizedBox(height: 12),
             _ModeToggle(
               isAutomatic: item.isAutomatic,
               enabled: enabled,
               onChanged: onModeChanged,
-            )
-          else
-            Text(
-              'Following the class schedule',
-              style: theme.textTheme.bodySmall?.copyWith(color: muted),
             ),
+          ] else
+            const SizedBox(height: 8),
           if (item.setPoint != null) ...[
             const SizedBox(height: 6),
             Row(
@@ -193,7 +197,7 @@ class _ModeOption extends StatelessWidget {
         child: Text(
           label,
           style: TextStyle(
-            fontSize: 12.5,
+            fontSize: 14,
             fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
             color: selected ? Colors.white : muted,
           ),

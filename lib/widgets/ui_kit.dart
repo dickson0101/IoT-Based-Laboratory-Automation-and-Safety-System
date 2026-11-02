@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/lab_models.dart';
 import '../theme/app_theme.dart';
 
-/// Small uppercase label introducing a group, with an optional action on the
+/// Label introducing a group, with an optional action on the
 /// right. Sits directly on the page ground rather than inside the card.
 class SectionHeader extends StatelessWidget {
   const SectionHeader({super.key, required this.title, this.action});
@@ -14,11 +14,15 @@ class SectionHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 0, 0, 8),
+      padding: const EdgeInsets.fromLTRB(4, 0, 0, 10),
       child: Row(
         children: [
           Expanded(
-            child: Text(title.toUpperCase(), style: AppTheme.label(context)),
+            child: Text(
+              title,
+              style: Theme.of(context).textTheme.titleMedium
+                  ?.copyWith(fontSize: 19),
+            ),
           ),
           ?action,
         ],
@@ -223,15 +227,15 @@ class PageHeading extends StatelessWidget {
               children: [
                 Text(
                   title,
-                  style: theme.textTheme.titleLarge,
+                  style: theme.textTheme.headlineSmall,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
                 if (subtitle != null) ...[
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 4),
                   Text(
                     subtitle!,
-                    style: theme.textTheme.bodySmall?.copyWith(
+                    style: theme.textTheme.bodyMedium?.copyWith(
                       color: AppTheme.muted(context),
                     ),
                   ),
@@ -293,6 +297,7 @@ class BarSpark extends StatelessWidget {
     this.highlightColor,
     this.highlightIndexes = const {},
     this.currentIndex,
+    this.currentColor,
     this.gap = 3,
     this.radius = 2,
   });
@@ -308,6 +313,9 @@ class BarSpark extends StatelessWidget {
 
   /// The most recent bar, drawn in the accent.
   final int? currentIndex;
+
+  /// Colour of the current bar; the accent when null.
+  final Color? currentColor;
 
   final double gap;
   final double radius;
@@ -332,7 +340,7 @@ class BarSpark extends StatelessWidget {
                 child: DecoratedBox(
                   decoration: BoxDecoration(
                     color: i == currentIndex
-                        ? scheme.primary
+                        ? (currentColor ?? scheme.primary)
                         : highlightIndexes.contains(i)
                         ? high
                         : base,
@@ -375,43 +383,6 @@ class LegendDot extends StatelessWidget {
               ?.copyWith(color: AppTheme.muted(context)),
         ),
       ],
-    );
-  }
-}
-
-/// The footer line stating that the controller is reporting.
-class SystemFootnote extends StatelessWidget {
-  const SystemFootnote({super.key, required this.text, this.online = true});
-
-  final String text;
-  final bool online;
-
-  @override
-  Widget build(BuildContext context) {
-    final level = online ? StatusLevel.normal : StatusLevel.offline;
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(6, 4, 6, 0),
-      child: Row(
-        children: [
-          Container(
-            width: 6,
-            height: 6,
-            decoration: BoxDecoration(
-              color: level.color(context),
-              shape: BoxShape.circle,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              text,
-              style: Theme.of(context).textTheme.bodySmall
-                  ?.copyWith(color: AppTheme.muted(context)),
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

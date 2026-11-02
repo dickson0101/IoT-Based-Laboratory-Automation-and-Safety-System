@@ -14,17 +14,16 @@ import '../widgets/reading_sheet.dart';
 import '../widgets/ring_gauge.dart';
 import '../widgets/score_sheet.dart';
 import '../widgets/sensor_status_card.dart';
-import '../widgets/system_status_card.dart';
 import '../widgets/ui_kit.dart';
-import 'diagnostics_screen.dart';
 import 'history_screen.dart';
 
 /// Room overview, ordered by what needs a person.
 ///
-/// Anything unacknowledged leads the page and can be cleared without leaving
-/// it; when nothing is wrong that slot shrinks to a single line. Everything
-/// below is reference material: the class that explains why the room is in
-/// use, the live readings, today's trend, the equipment, and the recent log.
+/// The page opens with one plain answer — is the lab safe? — in words, an icon
+/// and a colour. Anything unacknowledged follows straight under it and can be
+/// cleared without leaving the page. Everything below is reference material:
+/// the comfort score, the live readings, the equipment, and today's trend.
+/// Hardware health lives in Profile > Diagnostics, away from the main view.
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({
     super.key,
@@ -71,17 +70,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return '$hour12:$minute ${_now.hour < 12 ? 'am' : 'pm'}';
   }
 
-  String get _greeting {
-    final hour = _now.hour;
-    if (hour < 12) return 'Good morning';
-    if (hour < 18) return 'Good afternoon';
-    return 'Good evening';
-  }
-
   @override
   Widget build(BuildContext context) {
     final state = LabScope.of(context);
     final lab = state.lab;
+    // Read from the theme so this rebuilds the moment the theme changes.
+    final isDark = Theme.of(context).brightness == Brightness.dark;
 
     // Only alerts that still want a person appear at the top. Two is enough to
     // convey urgency; the rest stay one tap away on the Alerts tab.
@@ -90,16 +84,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
         .toList();
     final leading = pending.take(2).toList();
 
-    final cameras = MockData.cameras;
-
     return Scaffold(
       body: SafeArea(
         bottom: false,
         child: Column(
           children: [
+            // The greeting is the heading and the room is its subtitle, so
+            // the page spends two lines, not four, before the safety verdict.
             PageHeading(
-              title: 'Lab Monitoring System',
+              title: 'Hello, ${state.currentUser.name.split(' ').first}',
+              subtitle: lab.name,
               actions: [
+                // Sun in dark mode, moon in light mode: the icon shows what a
+                // tap will switch to.
+                IconButton(
+                  onPressed: state.toggleThemeMode,
+                  tooltip: isDark
+                      ? 'Switch to light mode'
+                      : 'Switch to dark mode',
+                  icon: Icon(
+                    isDark
+                        ? Icons.light_mode_outlined
+                        : Icons.dark_mode_outlined,
+                  ),
+                ),
                 IconButton(
                   onPressed: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
@@ -126,35 +134,42 @@ class _DashboardScreenState extends State<DashboardScreen> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
                 children: [
-                  // --- Who and where, demoted out of the bar ---------------
-                  _GreetingLine(
-                    greeting: _greeting,
-                    name: state.currentUser.name.split(' ').first,
-                    lab: '${lab.name} · ${lab.building}',
+                  // --- The one question: is the lab safe right now? --------
+                  // Answered first, in words, with an icon and a colour, so
+                  // nobody has to read the readings to find out.
+                  _SafetyStatus(
+                    pending: pending,
+                    smokeDetected: state.smokeDetected,
+                    checkedAt: _formattedTime,
+                    onOpenAlerts: widget.onOpenAlerts,
                   ),
-                  const SizedBox(height: 16),
 
-                  // --- The readings, which is what the room is for ---------
-                  const _RoomHero(),
-                  const SizedBox(height: 12),
-
-                  // --- Proof the hardware is actually running --------------
-                  SystemStatusCard(
-                    controller: lab.controller,
-                    lastSync: '${(_now.second % 9) + 1}s ago',
-                    uptime: '4d 6h',
-                    sensorsOnline: MockData.sensorTypes.length,
-                    sensorsTotal: MockData.sensorTypes.length,
-                    camerasOnline: cameras.where((c) => c.isLive).length,
-                    camerasTotal: cameras.length,
-                    // Tapping the hardware card asks whether anything is
-                    // wrong with it, which is what Diagnostics answers.
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const DiagnosticsScreen(),
+                  // --- What needs a person, straight under the verdict -----
+                  if (leading.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    for (var i = 0; i < leading.length; i++) ...[
+                      if (i != 0) const SizedBox(height: 10),
+                      AttentionBanner(
+                        alert: leading[i],
+                        onAcknowledge: state.canAcknowledge
+                            ? () {
+                                state.acknowledgeAlert(leading[i]);
+                                showAppSnackBar(
+                                  context,
+                                  'Alert acknowledged by '
+                                  '${state.currentUser.name}.',
+                                );
+                              }
+                            : null,
+                        onDetails: widget.onOpenCameras,
+                        detailsLabel: 'Check camera',
                       ),
-                    ),
-                  ),
+                    ],
+                  ],
+                  const SizedBox(height: 20),
+
+                  // --- The room's comfort, as one score --------------------
+                  const _RoomHero(),
                   const SizedBox(height: 20),
 
                   // --- Detail switcher -------------------------------------
@@ -175,48 +190,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     2 => _CameraRow(onOpenCameras: widget.onOpenCameras),
                     _ => const _ActivityLog(),
                   },
-                  const SizedBox(height: 20),
-
-                  // --- Needs attention ------------------------------------
-                  // Moved below the readings: a critical alert interrupts with
-                  // a dialog the moment it fires, so this list is the record
-                  // rather than the warning.
-                  if (leading.isEmpty)
-                    AllClearRow(
-                      checkedAt: _formattedTime,
-                      onTap: widget.onOpenAlerts,
-                    )
-                  else ...[
-                    SectionHeader(
-                      title: 'Needs attention',
-                      action: TextButton(
-                        onPressed: widget.onOpenAlerts,
-                        child: Text(
-                          pending.length > leading.length
-                              ? 'All ${pending.length}'
-                              : 'View all',
-                        ),
-                      ),
-                    ),
-                    for (var i = 0; i < leading.length; i++) ...[
-                      if (i != 0) const SizedBox(height: 10),
-                      AttentionBanner(
-                        alert: leading[i],
-                        onAcknowledge: state.canAcknowledge
-                            ? () {
-                                state.acknowledgeAlert(leading[i]);
-                                showAppSnackBar(
-                                  context,
-                                  'Alert acknowledged by '
-                                  '${state.currentUser.name}.',
-                                );
-                              }
-                            : null,
-                        onDetails: widget.onOpenCameras,
-                        detailsLabel: 'Check camera',
-                      ),
-                    ],
-                  ],
                   const SizedBox(height: 20),
 
                   // --- Today's trend ---------------------------------------
@@ -404,7 +377,10 @@ class _TrendCard extends StatelessWidget {
             Row(
               children: [
                 Expanded(
-                  child: Text('TEMPERATURE', style: AppTheme.label(context)),
+                  child: Text(
+                    'Temperature today',
+                    style: AppTheme.label(context),
+                  ),
                 ),
                 Text(
                   '${trend.length} hours',
@@ -431,7 +407,7 @@ class _TrendCard extends StatelessWidget {
                       textAlign: TextAlign.center,
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: muted,
-                        fontSize: 10.5,
+                        fontSize: 13,
                         fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
@@ -473,7 +449,6 @@ class _RoomHero extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final muted = AppTheme.muted(context);
     final state = LabScope.of(context);
 
     final score = state.environmentScore;
@@ -491,17 +466,21 @@ class _RoomHero extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      'ENVIRONMENT SCORE',
+                      'Room comfort score',
                       style: AppTheme.label(context),
                     ),
                   ),
-                  Icon(Icons.info_outline, size: 16, color: muted),
+                  Icon(
+                    Icons.info_outline,
+                    size: 20,
+                    color: theme.colorScheme.primary,
+                  ),
                   const SizedBox(width: 6),
                   Text(
-                    'How it works',
-                    style: theme.textTheme.bodySmall?.copyWith(
+                    'Details',
+                    style: theme.textTheme.bodyMedium?.copyWith(
                       color: theme.colorScheme.primary,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                 ],
@@ -516,124 +495,31 @@ class _RoomHero extends StatelessWidget {
                 caption: score.label,
                 color: colour,
               ),
-              const SizedBox(height: 14),
+              const SizedBox(height: 12),
 
-              // The working, on the card. Starts at 100 and lists what each
-              // reading cost, so the number is never a bare verdict.
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(12, 11, 12, 11),
-                decoration: BoxDecoration(
-                  color: AppTheme.raised(context),
-                  borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
-                ),
-                child: Column(
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Starts at 100',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: muted,
-                            ),
-                          ),
-                        ),
-                        Text(
-                          '100',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: muted,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ],
-                    ),
-                    if (problems.isEmpty) ...[
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.check_circle_outline,
-                            size: 15,
-                            color: StatusLevel.normal.color(context),
-                          ),
-                          const SizedBox(width: 9),
-                          Expanded(
-                            child: Text(
-                              'Nothing deducted — every reading is in its '
-                              'comfortable band',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: muted,
-                              ),
-                            ),
-                          ),
-                        ],
+              // One plain sentence instead of the full arithmetic; the
+              // breakdown is a tap away in the score sheet.
+              Row(
+                children: [
+                  Icon(
+                    problems.isEmpty ? Icons.check_circle : Icons.error_outline,
+                    size: 24,
+                    color: problems.isEmpty
+                        ? StatusLevel.normal.color(context)
+                        : StatusLevel.warning.color(context),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      problems.isEmpty
+                          ? 'All readings are normal'
+                          : 'Check: ${problems.map((f) => f.label).join(', ')}',
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        fontWeight: FontWeight.w600,
                       ),
-                    ] else
-                      for (final factor in problems) ...[
-                        const SizedBox(height: 8),
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Expanded(
-                              child: RichText(
-                                text: TextSpan(
-                                  style: theme.textTheme.bodySmall?.copyWith(
-                                    color: muted,
-                                  ),
-                                  children: [
-                                    TextSpan(
-                                      text: '${factor.label} ',
-                                      style: TextStyle(
-                                        color: theme.colorScheme.onSurface,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    TextSpan(text: factor.note.toLowerCase()),
-                                  ],
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            Text(
-                              factor.penalty >= 100
-                                  ? 'cap 10'
-                                  : '-${factor.penalty}',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: StatusLevel.warning.color(context),
-                                fontWeight: FontWeight.w700,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    const SizedBox(height: 9),
-                    Divider(height: 1, color: AppTheme.line(context)),
-                    const SizedBox(height: 9),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            'Score now',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        Text(
-                          '${score.value}',
-                          style: theme.textTheme.titleSmall?.copyWith(
-                            color: colour,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ],
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
               const SizedBox(height: 10),
               const _OccupancyRow(),
@@ -756,14 +642,14 @@ class _DeviceGrid extends StatelessWidget {
         if (state.automaticMaster)
           _HintRow(
             icon: Icons.auto_mode,
-            text: 'Automatic control is on. Devices follow the timetable.',
+            text: 'Automatic control is on.',
             actionLabel: 'Control',
             onAction: onOpenControl,
           )
         else if (!state.canControl)
           const _HintRow(
             icon: Icons.lock_outline,
-            text: 'Your account can view devices but not operate them.',
+            text: 'View only: you cannot switch devices.',
             actionLabel: null,
             onAction: null,
           ),
@@ -816,7 +702,7 @@ class _CameraRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cameras = MockData.cameras;
+    final cameras = LabScope.of(context).cameras;
 
     return Column(
       children: [
@@ -829,7 +715,7 @@ class _CameraRow extends StatelessWidget {
               physics: const NeverScrollableScrollPhysics(),
               mainAxisSpacing: 10,
               crossAxisSpacing: 10,
-              childAspectRatio: 0.92,
+              childAspectRatio: 0.84,
               children: [
                 for (final feed in cameras)
                   CameraThumb(feed: feed, onTap: onOpenCameras),
@@ -850,38 +736,135 @@ class _CameraRow extends StatelessWidget {
   }
 }
 
-/// The greeting and which room is being watched.
+/// The answer to "is the lab safe right now?", as the first thing on the page.
 ///
-/// Demoted out of the app bar: the bar names the product, and who is signed in
-/// is not what somebody opens a monitoring app to find out.
-class _GreetingLine extends StatelessWidget {
-  const _GreetingLine({
-    required this.greeting,
-    required this.name,
-    required this.lab,
+/// A solid block of the status colour with white type: one word for the state,
+/// one line for what it means, and — only when something is wrong — one button
+/// to deal with it. Icon and words carry the meaning, never colour alone.
+class _SafetyStatus extends StatelessWidget {
+  const _SafetyStatus({
+    required this.pending,
+    required this.smokeDetected,
+    required this.checkedAt,
+    required this.onOpenAlerts,
   });
 
-  final String greeting;
-  final String name;
-  final String lab;
+  /// Alerts that are neither acknowledged nor resolved.
+  final List<AlertItem> pending;
+
+  /// Acknowledging a smoke alert does not clear the air, so live smoke keeps
+  /// the verdict at danger until the alarm is reset.
+  final bool smokeDetected;
+  final String checkedAt;
+  final VoidCallback onOpenAlerts;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final muted = AppTheme.muted(context);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('$greeting, $name', style: theme.textTheme.titleMedium),
-        const SizedBox(height: 2),
-        Text(
-          lab,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.bodySmall?.copyWith(color: muted),
+    final hasCritical =
+        smokeDetected || pending.any((a) => a.level == StatusLevel.critical);
+    final level = !hasCritical && pending.isEmpty
+        ? StatusLevel.normal
+        : hasCritical
+        ? StatusLevel.critical
+        : StatusLevel.warning;
+
+    // Deep, light-mode shades so white text stays above 4.5:1 in both themes.
+    final background = switch (level) {
+      StatusLevel.normal => const Color(0xFF15803D),
+      StatusLevel.critical => const Color(0xFFB42318),
+      _ => const Color(0xFF9A6700),
+    };
+
+    final problems = pending.length == 1
+        ? '1 problem needs attention'
+        : '${pending.length} problems need attention';
+
+    final (IconData icon, String title, String subtitle) = switch (level) {
+      StatusLevel.normal => (
+        Icons.check_circle,
+        'All safe',
+        'Checked at $checkedAt',
+      ),
+      StatusLevel.critical => (
+        Icons.warning_rounded,
+        'Danger',
+        pending.isEmpty ? 'Smoke still detected' : problems,
+      ),
+      _ => (Icons.info, 'Check needed', problems),
+    };
+
+    return Semantics(
+      container: true,
+      label: 'Lab status: $title. $subtitle',
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 20),
+        decoration: BoxDecoration(
+          color: background,
+          borderRadius: BorderRadius.circular(20),
         ),
-      ],
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 56,
+                  height: 56,
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.18),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Icon(icon, size: 34, color: Colors.white),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Lab status',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: Colors.white.withValues(alpha: 0.85),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        title,
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          fontSize: 30,
+                          color: Colors.white,
+                          height: 1.15,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              subtitle,
+              style: theme.textTheme.bodyLarge?.copyWith(color: Colors.white),
+            ),
+            if (level != StatusLevel.normal) ...[
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: onOpenAlerts,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    foregroundColor: background,
+                  ),
+                  child: const Text('View alerts'),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }

@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../data/mock_data.dart';
 import '../models/lab_models.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
@@ -11,8 +10,8 @@ import 'camera_detail_screen.dart';
 /// Camera views for the laboratory.
 ///
 /// The cameras exist to answer one question: is what the sensors reported
-/// actually happening? So the grid is a contact sheet — small, quick to scan,
-/// showing which zones can be seen — and tapping one opens it full size.
+/// actually happening? Each camera is a large card — the picture, its name and
+/// state, and the area it covers — and tapping one opens it full size.
 class CamerasScreen extends StatelessWidget {
   const CamerasScreen({super.key, this.checkingAlert});
 
@@ -30,11 +29,8 @@ class CamerasScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final muted = AppTheme.muted(context);
     final state = LabScope.of(context);
-    final lab = state.lab;
-    final cameras = MockData.cameras;
+    final cameras = state.cameras;
     final liveCount = cameras.where((c) => c.isLive).length;
 
     // Arriving from an alert, verify against that one; otherwise fall back to
@@ -56,8 +52,7 @@ class CamerasScreen extends StatelessWidget {
             if (checkingAlert == null)
               PageHeading(
                 title: 'Cameras',
-                subtitle:
-                    '$liveCount of ${cameras.length} live · ${lab.controller}',
+                subtitle: '$liveCount of ${cameras.length} live',
               ),
             Expanded(
               child: ListView(
@@ -73,58 +68,15 @@ class CamerasScreen extends StatelessWidget {
                     const SizedBox(height: 16),
                   ],
 
-                  LayoutBuilder(
-                    builder: (context, constraints) {
-                      final columns = constraints.maxWidth > 520 ? 4 : 2;
-                      return GridView.count(
-                        crossAxisCount: columns,
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        mainAxisSpacing: 12,
-                        crossAxisSpacing: 12,
-                        childAspectRatio: 0.92,
-                        children: [
-                          for (final feed in cameras)
-                            CameraThumb(
-                              feed: feed,
-                              onTap: () => _open(context, feed, subject),
-                            ),
-                        ],
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    'Tap a camera to open it full size.',
-                    style: theme.textTheme.bodySmall?.copyWith(color: muted),
-                  ),
-                  const SizedBox(height: 20),
-
-                  SectionCard(
-                    title: 'Coverage',
-                    children: ruledList(context, [
-                      for (final feed in cameras)
-                        DataRow2(
-                          label: feed.name,
-                          value: feed.zone,
-                          trailing: Container(
-                            width: 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              color: feed.state.level.color(context),
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                        ),
-                    ]),
-                  ),
-                  const SizedBox(height: 18),
-
-                  SystemFootnote(
-                    text:
-                        'Cameras run on the ${lab.controller} board · '
-                        'no footage is recorded or stored',
-                  ),
+                  // One full-width card per camera: with a single camera a
+                  // grid of small thumbnails left most of the page empty.
+                  for (final feed in cameras) ...[
+                    _CameraCard(
+                      feed: feed,
+                      onTap: () => _open(context, feed, subject),
+                    ),
+                    const SizedBox(height: 14),
+                  ],
                 ],
               ),
             ),
@@ -168,7 +120,8 @@ class _VerifyStrip extends StatelessWidget {
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  '${alert.reading} · ${alert.timestamp}',
+                  '${alert.reading.replaceAll(RegExp(r'\s*\(.*\)\s*$'), '')}'
+                  ' · ${alert.timestamp}',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: AppTheme.muted(context),
                   ),
@@ -177,6 +130,98 @@ class _VerifyStrip extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// A camera as a large card: picture first, then name, state and coverage.
+class _CameraCard extends StatelessWidget {
+  const _CameraCard({required this.feed, required this.onTap});
+
+  final CameraFeed feed;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = AppTheme.muted(context);
+    final level = feed.state.level;
+
+    return Card(
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              CameraSurface(feed: feed, aspectRatio: 16 / 10),
+              const SizedBox(height: 14),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(feed.name, style: theme.textTheme.titleMedium),
+                          const SizedBox(height: 2),
+                          Text(
+                            feed.zone,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: muted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: level.surface(context),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            feed.isLive
+                                ? Icons.check_circle
+                                : Icons.error_outline,
+                            size: 18,
+                            color: level.color(context),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            feed.isLive ? 'Working' : feed.state.label,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: level.color(context),
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: onTap,
+                  icon: const Icon(Icons.open_in_full, size: 20),
+                  label: const Text('Open camera'),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

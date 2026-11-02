@@ -187,8 +187,7 @@ class ReadingSheet extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               Text(
-                'Each bar is one hour. Tap and hold a bar to read its exact '
-                'value.',
+                'Each bar is one hour. Hold a bar for its value.',
                 style: theme.textTheme.bodySmall?.copyWith(color: muted),
               ),
               const SizedBox(height: 22),

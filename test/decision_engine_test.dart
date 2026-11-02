@@ -316,6 +316,9 @@ void main() {
 
     test('a person sitting still keeps the lights on in a dark room', () {
       final lab = LabState();
+      // The demo opens with smoke present; clear it so the rule under test
+      // is the one deciding.
+      lab.setSmokeDetected(false);
       lab.setClassInProgress(false);
       lab.setMinutesUntilNextClass(180);
       lab.setLightLux(120);
@@ -328,6 +331,9 @@ void main() {
 
     test('a device left on manual is not touched by the engine', () {
       final lab = LabState();
+      // The demo opens with smoke present; clear it so the rule under test
+      // is the one deciding.
+      lab.setSmokeDetected(false);
       final item = lab.equipment.first;
 
       lab.setEquipmentAutomatic(item, false);

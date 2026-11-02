@@ -115,11 +115,8 @@ class ScoreSheet extends StatelessWidget {
                   const SizedBox(width: 11),
                   Expanded(
                     child: Text(
-                      'Every reading starts at 100 and loses points for being '
-                      'outside its comfortable band. Nothing earns points '
-                      'back, because a room cannot be better than fine. Smoke '
-                      'is different: it caps the score at 10, since a room '
-                      'with smoke in it is unsafe whatever else is true.',
+                      'Starts at 100. Points are lost for each reading that '
+                      'is out of range. Smoke drops it to 10.',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: muted,
                         height: 1.5,

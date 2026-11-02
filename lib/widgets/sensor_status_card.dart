@@ -29,6 +29,7 @@ class SensorStatusCard extends StatelessWidget {
     final theme = Theme.of(context);
     final muted = AppTheme.muted(context);
     final spark = history;
+    final hue = AppTheme.sensorHue(context, reading.label);
 
     return Material(
       color: theme.colorScheme.surface,
@@ -44,12 +45,23 @@ class SensorStatusCard extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  Icon(reading.icon, size: 15, color: muted),
-                  const SizedBox(width: 7),
+                  Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: hue.withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(9),
+                    ),
+                    child: Icon(reading.icon, size: 18, color: hue),
+                  ),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Text(
                       reading.label,
-                      style: theme.textTheme.bodySmall?.copyWith(color: muted),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: muted,
+                        fontWeight: FontWeight.w600,
+                      ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -119,8 +131,9 @@ class SensorStatusCard extends StatelessWidget {
                         values: spark,
                         height: 20,
                         currentIndex: spark.length - 1,
+                        currentColor: hue,
                         gap: 2.5,
-                        barColor: AppTheme.raised(context),
+                        barColor: hue.withValues(alpha: 0.22),
                       ),
               ),
             ],
@@ -160,7 +173,7 @@ class StatusPill extends StatelessWidget {
           Text(
             text ?? level.label,
             style: TextStyle(
-              fontSize: 11.5,
+              fontSize: 14,
               fontWeight: FontWeight.w600,
               color: color,
             ),

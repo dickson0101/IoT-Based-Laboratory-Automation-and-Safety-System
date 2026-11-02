@@ -2,36 +2,77 @@ import 'package:flutter/material.dart';
 
 /// Product theme for Smart Lab Administrator.
 ///
-/// Console surface: a near-black ground with cards that lift by being lighter
-/// rather than by carrying a border, one blue accent reserved for selection and
-/// progress, and semantic status colour kept separate from that accent so a
-/// red row always means something is wrong.
+/// Light, high-contrast surface by default: white cards with a visible outline
+/// on a pale ground, dark slate text, one blue accent reserved for selection
+/// and progress, and semantic status colour kept separate from that accent so
+/// a red row always means something is wrong. Sizes follow a readable scale
+/// (body 16+, touch targets 48+) so older staff can use it comfortably.
 ///
-/// The light theme is the same structure inverted, so the app stays readable
-/// for anyone whose phone is not in dark mode.
+/// The dark theme is the same structure inverted, kept for anyone who prefers
+/// it.
 class AppTheme {
   const AppTheme._();
 
   // --- Accent -------------------------------------------------------------
   // One accent, used for primary actions, selection, and progress only.
   static const Color accentLight = Color(0xFF2563EB);
-  static const Color accentDark = Color(0xFF3B82F6);
+  static const Color accentDark = Color(0xFF38BDF8);
 
   // --- Neutral layers -----------------------------------------------------
   // Cards sit *above* the ground: lighter in dark, white in light.
-  static const Color groundLight = Color(0xFFF2F4F7);
+  static const Color groundLight = Color(0xFFF1F5F9);
   static const Color surfaceLight = Color(0xFFFFFFFF);
-  static const Color raisedLight = Color(0xFFE9EDF3);
-  static const Color lineLight = Color(0xFFE1E6ED);
-  static const Color textLight = Color(0xFF111827);
-  static const Color mutedLight = Color(0xFF6B7482);
+  static const Color raisedLight = Color(0xFFE2E8F0);
+  static const Color lineLight = Color(0xFFCBD5E1);
+  static const Color textLight = Color(0xFF0F172A);
+  static const Color mutedLight = Color(0xFF475569);
 
-  static const Color groundDark = Color(0xFF0D0F12);
-  static const Color surfaceDark = Color(0xFF151A21);
-  static const Color raisedDark = Color(0xFF1B2129);
-  static const Color lineDark = Color(0xFF212932);
-  static const Color textDark = Color(0xFFEEF1F5);
-  static const Color mutedDark = Color(0xFF7B8493);
+  // Dark is deep slate, not black: each layer is a clear step lighter than
+  // the one below, so cards read as objects instead of melting together.
+  static const Color groundDark = Color(0xFF0F172A);
+  static const Color surfaceDark = Color(0xFF1E293B);
+  static const Color raisedDark = Color(0xFF334155);
+  static const Color lineDark = Color(0xFF475569);
+  static const Color textDark = Color(0xFFF8FAFC);
+  static const Color mutedDark = Color(0xFFCBD5E1);
+
+  // --- Category hues -----------------------------------------------------
+  // Colour that tells kinds of things apart (temperature is orange, humidity
+  // blue, ...) so a page is not all one blue. Never used for status: red,
+  // amber and green stay reserved for normal / warning / critical.
+  // Light shades are deep enough for icons on white; dark shades are lifted
+  // so they glow on slate.
+
+  static Color hue(BuildContext context, AppHue hue) {
+    final dark = _isDark(context);
+    return switch (hue) {
+      AppHue.orange => dark ? const Color(0xFFFB923C) : const Color(0xFFEA580C),
+      AppHue.blue => dark ? const Color(0xFF38BDF8) : const Color(0xFF0284C7),
+      AppHue.rose => dark ? const Color(0xFFFB7185) : const Color(0xFFE11D48),
+      AppHue.purple => dark ? const Color(0xFFA78BFA) : const Color(0xFF7C3AED),
+      AppHue.yellow => dark ? const Color(0xFFFACC15) : const Color(0xFFCA8A04),
+      AppHue.teal => dark ? const Color(0xFF2DD4BF) : const Color(0xFF0D9488),
+      AppHue.indigo => dark ? const Color(0xFF818CF8) : const Color(0xFF4F46E5),
+      AppHue.pink => dark ? const Color(0xFFF472B6) : const Color(0xFFDB2777),
+    };
+  }
+
+  /// The hue for a sensor, by its label.
+  static Color sensorHue(BuildContext context, String label) {
+    final l = label.toLowerCase();
+    final h = l.contains('temp')
+        ? AppHue.orange
+        : l.contains('humid')
+        ? AppHue.blue
+        : l.contains('smoke')
+        ? AppHue.rose
+        : l.contains('occup')
+        ? AppHue.purple
+        : l.contains('light')
+        ? AppHue.yellow
+        : AppHue.teal;
+    return hue(context, h);
+  }
 
   /// Cards are soft and borderless, so the radius carries the shape.
   static const double radius = 16;
@@ -61,11 +102,12 @@ class AppTheme {
   /// Kept for callers that still ask for the old chrome layer.
   static Color chrome(BuildContext context) => raised(context);
 
-  /// Small uppercase label for section headings and control labels.
+  /// Label for section headings and control labels. Sentence case at a
+  /// readable size: small spaced capitals are hard to read for older eyes.
   static TextStyle label(BuildContext context) => TextStyle(
-    fontSize: 11,
-    fontWeight: FontWeight.w600,
-    letterSpacing: 0.8,
+    fontSize: 15,
+    fontWeight: FontWeight.w700,
+    letterSpacing: 0,
     color: muted(context),
   );
 
@@ -82,6 +124,8 @@ class AppTheme {
     final muted = isLight ? mutedLight : mutedDark;
     final line = isLight ? lineLight : lineDark;
     final raised = isLight ? raisedLight : raisedDark;
+    // The dark accent is a light sky blue, so text on it must be dark.
+    final onAccent = isLight ? Colors.white : groundDark;
 
     final scheme =
         ColorScheme.fromSeed(
@@ -89,7 +133,7 @@ class AppTheme {
           brightness: brightness,
         ).copyWith(
           primary: accent,
-          onPrimary: Colors.white,
+          onPrimary: onAccent,
           surface: surface,
           onSurface: onSurface,
           onSurfaceVariant: muted,
@@ -102,44 +146,45 @@ class AppTheme {
 
     final base = ThemeData(colorScheme: scheme, useMaterial3: true);
 
-    // Fixed scale. The header is the one large moment; everything else stays
-    // close together so a dense page does not turn into noise.
+    // Readable scale (14 / 16 / 17 / 18 / 22 / 26): body text never drops
+    // below 16 and the smallest secondary text is 14, so the app stays usable
+    // for older staff without changing their phone settings.
     final text = base.textTheme
         .copyWith(
           headlineSmall: base.textTheme.headlineSmall?.copyWith(
-            fontSize: 24,
+            fontSize: 26,
             fontWeight: FontWeight.w700,
-            letterSpacing: -0.6,
+            letterSpacing: -0.4,
           ),
           titleLarge: base.textTheme.titleLarge?.copyWith(
-            fontSize: 20,
+            fontSize: 22,
             fontWeight: FontWeight.w700,
-            letterSpacing: -0.5,
+            letterSpacing: -0.3,
           ),
           titleMedium: base.textTheme.titleMedium?.copyWith(
-            fontSize: 16,
-            fontWeight: FontWeight.w600,
-            letterSpacing: -0.2,
-          ),
-          titleSmall: base.textTheme.titleSmall?.copyWith(
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
+            fontSize: 18,
+            fontWeight: FontWeight.w700,
             letterSpacing: -0.1,
           ),
+          titleSmall: base.textTheme.titleSmall?.copyWith(
+            fontSize: 17,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0,
+          ),
           bodyLarge: base.textTheme.bodyLarge?.copyWith(
-            fontSize: 15,
-            height: 1.45,
+            fontSize: 17,
+            height: 1.5,
           ),
           bodyMedium: base.textTheme.bodyMedium?.copyWith(
+            fontSize: 16,
+            height: 1.5,
+          ),
+          bodySmall: base.textTheme.bodySmall?.copyWith(
             fontSize: 14,
             height: 1.45,
           ),
-          bodySmall: base.textTheme.bodySmall?.copyWith(
-            fontSize: 12.5,
-            height: 1.4,
-          ),
           labelLarge: base.textTheme.labelLarge?.copyWith(
-            fontSize: 14,
+            fontSize: 16,
             fontWeight: FontWeight.w600,
             letterSpacing: 0,
           ),
@@ -165,13 +210,16 @@ class AppTheme {
         margin: EdgeInsets.zero,
         color: surface,
         surfaceTintColor: Colors.transparent,
+        // An outline in both themes, so a card always reads as a separate
+        // object from the ground behind it.
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radius),
+          side: BorderSide(color: line),
         ),
       ),
       listTileTheme: ListTileThemeData(
         contentPadding: EdgeInsets.zero,
-        minVerticalPadding: 12,
+        minVerticalPadding: 14,
         iconColor: muted,
         titleTextStyle: text.bodyLarge?.copyWith(
           fontWeight: FontWeight.w600,
@@ -181,21 +229,21 @@ class AppTheme {
       ),
       // Fully rounded chips, matching the reference's room switcher.
       chipTheme: base.chipTheme.copyWith(
-        backgroundColor: isLight ? raisedLight : const Color(0xFF171C23),
+        backgroundColor: isLight ? raisedLight : surfaceDark,
         selectedColor: accent,
-        checkmarkColor: Colors.white,
+        checkmarkColor: onAccent,
         showCheckmark: false,
         shape: const StadiumBorder(),
-        side: BorderSide.none,
-        labelStyle: text.bodySmall?.copyWith(
-          fontWeight: FontWeight.w500,
-          color: muted,
-        ),
-        secondaryLabelStyle: text.bodySmall?.copyWith(
+        side: BorderSide(color: line),
+        labelStyle: text.bodyMedium?.copyWith(
           fontWeight: FontWeight.w600,
-          color: Colors.white,
+          color: onSurface,
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        secondaryLabelStyle: text.bodyMedium?.copyWith(
+          fontWeight: FontWeight.w600,
+          color: onAccent,
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
@@ -216,88 +264,104 @@ class AppTheme {
           borderRadius: BorderRadius.circular(12),
           borderSide: BorderSide(color: accent, width: 2),
         ),
-        labelStyle: TextStyle(fontSize: 14, color: muted),
-        floatingLabelStyle: TextStyle(fontSize: 13, color: accent),
-        hintStyle: TextStyle(fontSize: 14, color: muted.withValues(alpha: 0.8)),
+        labelStyle: TextStyle(fontSize: 16, color: muted),
+        floatingLabelStyle: TextStyle(fontSize: 15, color: accent),
+        hintStyle: TextStyle(fontSize: 16, color: muted),
       ),
       filledButtonTheme: FilledButtonThemeData(
         style: FilledButton.styleFrom(
           backgroundColor: accent,
-          foregroundColor: Colors.white,
+          foregroundColor: onAccent,
           disabledBackgroundColor: raised,
-          minimumSize: const Size.fromHeight(48),
+          minimumSize: const Size.fromHeight(52),
           elevation: 0,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
           ),
-          textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+          textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
         ),
       ),
       outlinedButtonTheme: OutlinedButtonThemeData(
         style: OutlinedButton.styleFrom(
           foregroundColor: onSurface,
           backgroundColor: surface,
-          minimumSize: const Size.fromHeight(48),
-          side: BorderSide.none,
+          minimumSize: const Size.fromHeight(52),
+          side: BorderSide(color: line),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
           ),
-          textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+          textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
         ),
       ),
       textButtonTheme: TextButtonThemeData(
         style: TextButton.styleFrom(
           foregroundColor: accent,
+          minimumSize: const Size(48, 48),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
         ),
       ),
       // Icon-led bar sharing the page ground, as in the reference.
       navigationBarTheme: NavigationBarThemeData(
-        height: 64,
+        height: 76,
         elevation: 0,
-        backgroundColor: ground,
+        backgroundColor: surface,
         surfaceTintColor: Colors.transparent,
-        indicatorColor: Colors.transparent,
+        // A filled pill behind the selected icon, so the current tab is
+        // obvious without relying on a subtle colour change.
+        indicatorColor: accent.withValues(alpha: isLight ? 0.14 : 0.24),
         labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
         iconTheme: WidgetStateProperty.resolveWith(
           (states) => IconThemeData(
-            size: 23,
-            color: states.contains(WidgetState.selected) ? onSurface : muted,
+            size: 27,
+            color: states.contains(WidgetState.selected) ? accent : muted,
           ),
         ),
         labelTextStyle: WidgetStateProperty.resolveWith(
           (states) => TextStyle(
-            fontSize: 10.5,
+            fontSize: 14,
             fontWeight: states.contains(WidgetState.selected)
-                ? FontWeight.w600
-                : FontWeight.w500,
-            color: states.contains(WidgetState.selected) ? onSurface : muted,
+                ? FontWeight.w700
+                : FontWeight.w600,
+            color: states.contains(WidgetState.selected) ? accent : muted,
           ),
+        ),
+      ),
+      // Solid, high-contrast tooltips: the default is translucent and small,
+      // which is unreadable over busy content.
+      tooltipTheme: TooltipThemeData(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        margin: const EdgeInsets.symmetric(horizontal: 16),
+        decoration: BoxDecoration(
+          color: isLight ? textLight : const Color(0xFFF1F5F9),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        textStyle: TextStyle(
+          fontSize: 15,
+          height: 1.4,
+          color: isLight ? Colors.white : groundDark,
         ),
       ),
       dividerTheme: DividerThemeData(color: line, space: 1, thickness: 1),
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith(
           (states) => states.contains(WidgetState.disabled)
-              ? (isLight ? const Color(0xFFF4F5F7) : const Color(0xFF3A4049))
+              ? (isLight ? const Color(0xFFF4F5F7) : const Color(0xFF64748B))
               : Colors.white,
         ),
         trackColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.disabled)) {
-            return isLight ? const Color(0xFFE9ECF1) : const Color(0xFF20262E);
+            return isLight ? const Color(0xFFE9ECF1) : raisedDark;
           }
           return states.contains(WidgetState.selected)
               ? accent
-              : (isLight ? const Color(0xFFCBD2DC) : const Color(0xFF2A323D));
+              : (isLight ? const Color(0xFFCBD2DC) : lineDark);
         }),
         trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
       ),
       sliderTheme: SliderThemeData(
         activeTrackColor: accent,
-        inactiveTrackColor: isLight
-            ? const Color(0xFFDDE3EB)
-            : const Color(0xFF222933),
+        inactiveTrackColor: isLight ? const Color(0xFFDDE3EB) : raisedDark,
         thumbColor: Colors.white,
         trackHeight: 6,
         overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
@@ -310,7 +374,7 @@ class AppTheme {
         behavior: SnackBarBehavior.floating,
         backgroundColor: isLight ? const Color(0xFF1F252E) : raised,
         contentTextStyle: TextStyle(
-          fontSize: 14,
+          fontSize: 16,
           color: isLight ? Colors.white : onSurface,
         ),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
@@ -333,9 +397,7 @@ class AppTheme {
         showDragHandle: true,
       ),
       progressIndicatorTheme: ProgressIndicatorThemeData(
-        linearTrackColor: isLight
-            ? const Color(0xFFDDE3EB)
-            : const Color(0xFF222933),
+        linearTrackColor: isLight ? const Color(0xFFDDE3EB) : raisedDark,
         color: accent,
         linearMinHeight: 6,
       ),
@@ -348,3 +410,6 @@ class AppTheme {
     );
   }
 }
+
+/// Category colours; see [AppTheme.hue].
+enum AppHue { orange, blue, rose, purple, yellow, teal, indigo, pink }

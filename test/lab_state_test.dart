@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lab_monitoring_system/logic/decision_engine.dart';
 import 'package:lab_monitoring_system/logic/environment_score.dart';
 import 'package:lab_monitoring_system/models/lab_models.dart';
 import 'package:lab_monitoring_system/state/lab_state.dart';
@@ -206,9 +207,10 @@ void main() {
 
     test('detecting smoke raises an alert as well as suspending control', () {
       final lab = LabState();
-      // The seeded data opens with a smoke alert already waiting; clear it so
-      // the new one is what is being measured.
+      // The seeded data opens with smoke present and its alert waiting; clear
+      // both so the new event is what is being measured.
       lab.acknowledgeAllAlerts();
+      lab.setSmokeDetected(false);
       final before = lab.activeAlertCount;
 
       lab.setSmokeDetected(true);
@@ -218,6 +220,31 @@ void main() {
       expect(lab.activeAlertCount, before + 1);
       expect(lab.alerts.first.level, StatusLevel.critical);
       expect(lab.alerts.first.category, AlertCategory.safety);
+    });
+
+    test('the smoke reading and the smoke alert start in agreement', () {
+      final lab = LabState();
+
+      // The seeded smoke alert is unresolved, so the room must read as smoky:
+      // a "Normal" smoke tile beside a smoke alarm would contradict itself.
+      final openSmoke = lab.alerts.any(
+        (a) => a.category == AlertCategory.safety && !a.resolved,
+      );
+      expect(openSmoke, isTrue);
+      expect(lab.smokeDetected, isTrue);
+      expect(lab.activeRule, DecisionRule.smoke);
+    });
+
+    test('clearing the smoke resolves its alert', () {
+      final lab = LabState();
+
+      lab.setSmokeDetected(false);
+
+      final safety = lab.alerts.where(
+        (a) => a.category == AlertCategory.safety,
+      );
+      expect(safety.every((a) => a.resolved), isTrue);
+      expect(lab.activeRule, isNot(DecisionRule.smoke));
     });
 
     test('a flickering smoke reading does not bury the list', () {

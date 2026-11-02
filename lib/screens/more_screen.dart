@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../data/app_auth.dart';
 import '../models/lab_models.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
@@ -42,6 +43,8 @@ class MoreScreen extends StatelessWidget {
     );
 
     if (confirmed != true || !context.mounted) return;
+    await AuthScope.of(context).signOut();
+    if (!context.mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute<void>(builder: (_) => const LoginScreen()),
       (route) => false,
@@ -58,10 +61,7 @@ class MoreScreen extends StatelessWidget {
         bottom: false,
         child: Column(
           children: [
-            const PageHeading(
-              title: 'Profile',
-              subtitle: 'Your account, the laboratory, and its settings',
-            ),
+            const PageHeading(title: 'Profile'),
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
@@ -69,65 +69,9 @@ class MoreScreen extends StatelessWidget {
                   _AccountCard(
                     onManagePeople: () => _open(context, const PeopleScreen()),
                   ),
-                  const SizedBox(height: 20),
-                  SectionCard(
-                    title: 'Laboratory',
-                    padding: EdgeInsets.zero,
-                    children: ruledList(context, [
-                      _MenuTile(
-                        icon: Icons.meeting_room_outlined,
-                        title: 'Laboratory Settings',
-                        subtitle: 'Room name, building, capacity, controller',
-                        onTap: () => _open(context, const LabSettingsScreen()),
-                      ),
-                      _MenuTile(
-                        icon: Icons.people_outline,
-                        title: 'People',
-                        subtitle: 'Who can sign in, and what they may do',
-                        onTap: () => _open(context, const PeopleScreen()),
-                      ),
-                    ]),
-                  ),
-                  const SizedBox(height: 20),
-                  SectionCard(
-                    title: 'Monitoring',
-                    padding: EdgeInsets.zero,
-                    children: ruledList(context, [
-                      _MenuTile(
-                        icon: Icons.calendar_month_outlined,
-                        title: 'Timetable',
-                        subtitle: 'Class schedule for this laboratory',
-                        onTap: () => _open(context, const TimetableScreen()),
-                      ),
-                      _MenuTile(
-                        icon: Icons.history,
-                        title: 'History and Logs',
-                        subtitle: 'Sample trends and system action records',
-                        onTap: () => _open(context, const HistoryScreen()),
-                      ),
-                      _MenuTile(
-                        icon: Icons.report_problem_outlined,
-                        title: 'Diagnostics',
-                        subtitle: 'Sensor faults, refused commands, downtime',
-                        onTap: () => _open(context, const DiagnosticsScreen()),
-                      ),
-                      _MenuTile(
-                        icon: Icons.tune_outlined,
-                        title: 'Threshold Settings',
-                        subtitle: 'Warning and critical limits',
-                        onTap: () =>
-                            _open(context, const ThresholdSettingsScreen()),
-                      ),
-                      _MenuTile(
-                        icon: Icons.notifications_outlined,
-                        title: 'Notification Settings',
-                        subtitle: 'Where alerts are delivered',
-                        onTap: () =>
-                            _open(context, const NotificationSettingsScreen()),
-                      ),
-                    ]),
-                  ),
-                  const SizedBox(height: 26),
+                  const SizedBox(height: 28),
+                  // Grouped by what a person comes here to do; one line per
+                  // item, the icon and title say enough.
                   SectionCard(
                     title: 'Laboratory',
                     padding: EdgeInsets.zero,
@@ -135,25 +79,78 @@ class MoreScreen extends StatelessWidget {
                       _MenuTile(
                         icon: Icons.meeting_room_outlined,
                         title: 'Laboratory Information',
-                        subtitle: LabScope.of(context).lab.name,
+                        hue: AppHue.blue,
                         onTap: () =>
                             _open(context, const LaboratoryInfoScreen()),
                       ),
+                      _MenuTile(
+                        icon: Icons.calendar_month_outlined,
+                        title: 'Timetable',
+                        hue: AppHue.purple,
+                        onTap: () => _open(context, const TimetableScreen()),
+                      ),
+                      _MenuTile(
+                        icon: Icons.people_outline,
+                        title: 'People',
+                        hue: AppHue.teal,
+                        onTap: () => _open(context, const PeopleScreen()),
+                      ),
                     ]),
                   ),
-                  const SizedBox(height: 26),
+                  const SizedBox(height: 28),
                   SectionCard(
-                    title: 'Session',
+                    title: 'Records',
                     padding: EdgeInsets.zero,
-                    children: [
+                    children: ruledList(context, [
                       _MenuTile(
-                        icon: Icons.logout,
-                        title: 'Sign out',
-                        subtitle: 'End this session on your device',
-                        destructive: true,
-                        onTap: () => _signOut(context),
+                        icon: Icons.history,
+                        title: 'History and Logs',
+                        hue: AppHue.indigo,
+                        onTap: () => _open(context, const HistoryScreen()),
                       ),
-                    ],
+                      _MenuTile(
+                        icon: Icons.report_problem_outlined,
+                        title: 'Diagnostics',
+                        hue: AppHue.orange,
+                        onTap: () => _open(context, const DiagnosticsScreen()),
+                      ),
+                    ]),
+                  ),
+                  const SizedBox(height: 28),
+                  SectionCard(
+                    title: 'Settings',
+                    padding: EdgeInsets.zero,
+                    children: ruledList(context, [
+                      _MenuTile(
+                        icon: Icons.edit_outlined,
+                        title: 'Laboratory Settings',
+                        hue: AppHue.blue,
+                        onTap: () => _open(context, const LabSettingsScreen()),
+                      ),
+                      _MenuTile(
+                        icon: Icons.tune_outlined,
+                        title: 'Threshold Settings',
+                        hue: AppHue.rose,
+                        onTap: () =>
+                            _open(context, const ThresholdSettingsScreen()),
+                      ),
+                      _MenuTile(
+                        icon: Icons.notifications_outlined,
+                        title: 'Notification Settings',
+                        hue: AppHue.pink,
+                        onTap: () =>
+                            _open(context, const NotificationSettingsScreen()),
+                      ),
+                    ]),
+                  ),
+                  const SizedBox(height: 28),
+                  Card(
+                    child: _MenuTile(
+                      icon: Icons.logout,
+                      title: 'Sign out',
+                      destructive: true,
+                      onTap: () => _signOut(context),
+                    ),
                   ),
                   const SizedBox(height: 22),
                   Center(
@@ -176,15 +173,17 @@ class _MenuTile extends StatelessWidget {
   const _MenuTile({
     required this.icon,
     required this.title,
-    required this.subtitle,
     required this.onTap,
+    this.hue = AppHue.blue,
     this.destructive = false,
   });
 
   final IconData icon;
   final String title;
-  final String subtitle;
   final VoidCallback onTap;
+
+  /// Tells the items apart at a glance.
+  final AppHue hue;
   final bool destructive;
 
   @override
@@ -192,36 +191,34 @@ class _MenuTile extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final muted = AppTheme.muted(context);
-    final color = destructive ? scheme.error : scheme.onSurface;
+    final color = destructive ? scheme.error : AppTheme.hue(context, hue);
 
     return InkWell(
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Row(
           children: [
-            Icon(icon, size: 19, color: muted),
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Icon(icon, size: 22, color: color),
+            ),
             const SizedBox(width: 14),
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: theme.textTheme.bodyLarge?.copyWith(
-                      fontWeight: FontWeight.w500,
-                      color: color,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    subtitle,
-                    style: theme.textTheme.bodySmall?.copyWith(color: muted),
-                  ),
-                ],
+              child: Text(
+                title,
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  fontWeight: FontWeight.w600,
+                  color: destructive ? scheme.error : scheme.onSurface,
+                ),
               ),
             ),
-            Icon(Icons.arrow_forward, size: 16, color: muted),
+            if (!destructive) Icon(Icons.chevron_right, size: 26, color: muted),
           ],
         ),
       ),
@@ -257,7 +254,7 @@ class _AccountCard extends StatelessWidget {
                   child: Text(
                     user.initials,
                     style: theme.textTheme.titleMedium?.copyWith(
-                      color: Colors.white,
+                      color: scheme.onPrimary,
                     ),
                   ),
                 ),
@@ -297,14 +294,16 @@ class _AccountCard extends StatelessWidget {
                       UserRole.technician => Icons.build_outlined,
                       UserRole.viewer => Icons.visibility_outlined,
                     },
-                    size: 16,
+                    size: 20,
                     color: scheme.primary,
                   ),
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      user.role.description,
-                      style: theme.textTheme.bodySmall?.copyWith(color: muted),
+                      user.role.label,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ],

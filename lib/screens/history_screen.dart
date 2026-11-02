@@ -331,7 +331,7 @@ class _Figure extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(label.toUpperCase(), style: AppTheme.label(context)),
+          Text(label, style: AppTheme.label(context)),
           const SizedBox(height: 4),
           Text(
             value,
