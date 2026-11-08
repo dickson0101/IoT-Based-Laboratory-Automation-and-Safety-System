@@ -166,7 +166,7 @@ class DecisionEngine {
     required RoomConditions conditions,
     required RoomSettings settings,
   }) {
-    final isLight = item.id.contains('light');
+    final isLight = item.isLight;
     final temp = conditions.temperatureC.toStringAsFixed(1);
 
     // 1. Safety. No saving is worth ignoring smoke, so automatic control

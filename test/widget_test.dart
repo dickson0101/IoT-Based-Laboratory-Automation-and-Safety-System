@@ -5,7 +5,11 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:lab_monitoring_system/main.dart';
 
+import 'package:lab_monitoring_system/widgets/floating_nav_bar.dart';
+
 import 'fake_auth.dart';
+
+import 'package:lab_monitoring_system/widgets/camera_view.dart';
 import 'package:lab_monitoring_system/widgets/ui_kit.dart';
 import 'package:lab_monitoring_system/screens/dashboard_screen.dart';
 import 'package:lab_monitoring_system/screens/login_screen.dart';
@@ -32,25 +36,10 @@ Future<void> enterApp(WidgetTester tester) async {
   await dismissAlertInterrupt(tester);
 }
 
-/// Timetable moved off the tab bar into More when Cameras took its place.
+/// The timetable is the Schedule tab.
 Future<void> openTimetable(WidgetTester tester) async {
-  await tester.tap(
-    find.descendant(
-      of: find.byType(NavigationBar),
-      matching: find.text('Profile'),
-    ),
-  );
-  await tester.pump(const Duration(milliseconds: 400));
-  await tester.scrollUntilVisible(
-    find.text('Timetable'),
-    120,
-    scrollable: find.byType(Scrollable).first,
-  );
+  await tester.tap(find.byTooltip('Schedule'));
   await tester.pump();
-  await tester.tap(find.text('Timetable'));
-  // The push transition needs to finish before the day chips exist.
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 500));
   await tester.pump(const Duration(milliseconds: 400));
 }
 
@@ -72,12 +61,7 @@ Future<void> dismissAlertInterrupt(WidgetTester tester) async {
 /// Signing in now asks for that person's password first, so the dialog has to
 /// be completed rather than the row simply tapped.
 Future<void> signInAsPerson(WidgetTester tester, String name) async {
-  await tester.tap(
-    find.descendant(
-      of: find.byType(NavigationBar),
-      matching: find.text('Profile'),
-    ),
-  );
+  await tester.tap(find.byTooltip('Settings'));
   await tester.pump(const Duration(milliseconds: 400));
 
   await tester.drag(find.byType(ListView).last, const Offset(0, -260));
@@ -113,12 +97,7 @@ Future<void> signInAsPerson(WidgetTester tester, String name) async {
 void main() {
   testWidgets('Diagnostics records every failure branch', (tester) async {
     await enterApp(tester);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Profile'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Settings'));
     await tester.pump(const Duration(milliseconds: 400));
 
     await tester.scrollUntilVisible(
@@ -143,12 +122,7 @@ void main() {
     tester,
   ) async {
     await enterApp(tester);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Profile'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Settings'));
     await tester.pump(const Duration(milliseconds: 400));
 
     await tester.scrollUntilVisible(
@@ -169,23 +143,30 @@ void main() {
     expect(find.text('No reading returned'), findsNothing);
   });
 
-  testWidgets('The score explains itself in one plain sentence', (
+  testWidgets('Home shows status, readings and camera, nothing repeated', (
     tester,
   ) async {
     await enterApp(tester);
+
+    // Each feature has one place; Home no longer repeats the other tabs.
+    expect(find.text('Room comfort score'), findsNothing);
+    expect(find.widgetWithText(FilterChips, 'Devices'), findsNothing);
+    expect(find.byTooltip('History and logs'), findsNothing);
+
     await tester.scrollUntilVisible(
-      find.text('Room comfort score'),
+      find.text('Live readings'),
       200,
       scrollable: find.byType(Scrollable).first,
     );
-    await tester.pump();
+    // Without the board the readings say they are demo values.
+    expect(find.textContaining('Demo values'), findsOneWidget);
 
-    // The card says in words what the score means; the full arithmetic is
-    // one tap away under Details rather than crowding the dashboard. The demo
-    // opens with smoke present, so the sentence names it.
-    expect(find.textContaining('Check: Smoke'), findsOneWidget);
-    expect(find.text('Details'), findsOneWidget);
-    expect(find.text('Starts at 100'), findsNothing);
+    await tester.scrollUntilVisible(
+      find.byType(CameraSurface).first,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.byType(CameraSurface), findsOneWidget);
   });
 
   testWidgets('Occupancy reports presence, never an invented head count', (
@@ -193,16 +174,15 @@ void main() {
   ) async {
     await enterApp(tester);
 
-    // A PIR cannot count people, so the card reports presence and how long
-    // it has held rather than a number the hardware cannot produce.
+    // A PIR cannot count people, so the reading is presence, not a number.
     await tester.scrollUntilVisible(
-      find.textContaining('For the last'),
+      find.text('Occupancy'),
       200,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pump();
-    expect(find.text('Occupied (movement)'), findsWidgets);
-    expect(find.textContaining('For the last'), findsOneWidget);
+    expect(find.text('In use'), findsOneWidget);
+    expect(find.textContaining('people'), findsNothing);
   });
 
   testWidgets('A critical alert interrupts whatever you were doing', (
@@ -240,12 +220,7 @@ void main() {
 
   testWidgets('Notifications are addressed to real accounts', (tester) async {
     await enterApp(tester);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Profile'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Settings'));
     await tester.pump(const Duration(milliseconds: 400));
 
     await tester.scrollUntilVisible(
@@ -280,12 +255,7 @@ void main() {
 
   testWidgets('Profile can add a person and sign in as them', (tester) async {
     await enterApp(tester);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Profile'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Settings'));
     await tester.pump(const Duration(milliseconds: 400));
 
     await tester.scrollUntilVisible(
@@ -332,12 +302,7 @@ void main() {
     tester,
   ) async {
     await enterApp(tester);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Profile'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Settings'));
     await tester.pump(const Duration(milliseconds: 400));
 
     await tester.scrollUntilVisible(
@@ -366,12 +331,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
 
     // The dashboard heading reads the edited name, not a constant.
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Dashboard'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Home'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('Physics Lab A-01'), findsWidgets);
   });
@@ -386,12 +346,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
 
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Dashboard'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Home'));
     await tester.pump(const Duration(milliseconds: 400));
 
     // The acknowledge action is withheld rather than shown and broken.
@@ -406,71 +361,63 @@ void main() {
     // The seeded smoke alert is still unhandled after "Not now", so the
     // verdict at the top must say so in words, not only in colour.
     expect(find.text('Danger'), findsOneWidget);
-    expect(find.text('View alerts'), findsOneWidget);
-    expect(find.textContaining('need attention'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('View all alerts'),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('View all alerts'), findsOneWidget);
 
     // Hardware evidence moved off the main view into Diagnostics.
     expect(find.textContaining('Last packet'), findsNothing);
   });
 
-  testWidgets('Cameras tab shows the installed camera and its state', (
-    tester,
-  ) async {
+  testWidgets('Home shows the installed camera and its state', (tester) async {
     await enterApp(tester);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Cameras'),
-      ),
+    // The camera is reached from its card on Home.
+    await tester.scrollUntilVisible(
+      find.byType(CameraSurface).first,
+      200,
+      scrollable: find.byType(Scrollable).first,
     );
-    await tester.pump(const Duration(milliseconds: 400));
-
-    // One board is installed, so there is one view.
-    expect(find.text('Front of lab'), findsWidgets);
+    await tester.pump();
 
     // Its state is still shown, because "cannot see" and "nothing is
     // happening" must not look the same.
     expect(find.text('LIVE'), findsWidgets);
 
-    // Which zone the camera can actually see is on its own page, one tap
-    // away, so an unwatched corner is still visible as a gap.
-    await tester.tap(find.text('Front of lab').first);
+    // One board is installed, so there is one view. Which zone it can see is
+    // on its own page, one tap away, so an unwatched corner is still a gap.
+    await tester.tap(find.byType(CameraSurface).first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Front of lab'), findsWidgets);
     expect(find.text('Overall classroom'), findsWidgets);
   });
 
   testWidgets('The demo never claims to be showing real video', (tester) async {
     await enterApp(tester);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Cameras'),
-      ),
+    // The camera is reached from its card on Home.
+    await tester.scrollUntilVisible(
+      find.byType(CameraSurface).first,
+      200,
+      scrollable: find.byType(Scrollable).first,
     );
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
 
-    // Opening a camera is where the build states what it cannot do.
-    await tester.tap(find.text('Front of lab').first);
+    // Until the board sends a photo, the view says there is no picture.
+    expect(find.textContaining('Live view unavailable'), findsWidgets);
+
+    await tester.tap(find.byType(CameraSurface).first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.textContaining('Live view unavailable'), findsWidgets);
-
-    // The explanation of what the build cannot do sits below the diagnostics.
-    await tester.drag(find.byType(ListView).last, const Offset(0, -600));
-    await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('unavailable in demo'), findsWidgets);
   });
 
   testWidgets('An alert can be verified against the camera', (tester) async {
     await enterApp(tester);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Alerts'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Alerts'));
     await tester.pump(const Duration(milliseconds: 400));
 
     await tester.tap(find.text('Smoke detected').first);
@@ -517,23 +464,25 @@ void main() {
     await enterApp(tester);
 
     expect(find.byType(MainShell), findsOneWidget);
-    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.byType(FloatingNavBar), findsOneWidget);
     expect(find.textContaining('Engineering Lab B-03'), findsWidgets);
   });
 
   testWidgets('Bottom navigation reaches every destination', (tester) async {
     await enterApp(tester);
 
-    for (final tab in ['Cameras', 'Control', 'Alerts', 'Profile']) {
-      await tester.tap(
-        find.descendant(
-          of: find.byType(NavigationBar),
-          matching: find.text(tab),
-        ),
-      );
+    // Tab label -> the heading of the page it opens.
+    const headings = {
+      'Control': 'Control',
+      'Alerts': 'Alerts',
+      'Schedule': 'Timetable',
+      'Settings': 'Settings',
+    };
+    for (final MapEntry(key: tab, value: heading) in headings.entries) {
+      await tester.tap(find.byTooltip(tab));
       await tester.pump(const Duration(milliseconds: 400));
       expect(
-        find.widgetWithText(PageHeading, tab),
+        find.widgetWithText(PageHeading, heading),
         findsOneWidget,
         reason: 'Expected the $tab page to be visible',
       );
@@ -542,12 +491,7 @@ void main() {
 
   testWidgets('Alert filters narrow the visible list', (tester) async {
     await enterApp(tester);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Alerts'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Alerts'));
     await tester.pump(const Duration(milliseconds: 400));
 
     expect(find.text('Smoke detected'), findsOneWidget);
@@ -565,12 +509,7 @@ void main() {
 
   testWidgets('Acknowledging an alert updates its status', (tester) async {
     await enterApp(tester);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Alerts'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Alerts'));
     await tester.pump(const Duration(milliseconds: 400));
 
     final before = find.widgetWithText(FilledButton, 'Acknowledge');
@@ -591,12 +530,7 @@ void main() {
     tester,
   ) async {
     await enterApp(tester);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Control'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Control'));
     await tester.pump(const Duration(milliseconds: 400));
 
     // Device switches are disabled while automatic control owns the room.
@@ -627,12 +561,7 @@ void main() {
 
   testWidgets('Sign out returns to the sign-in screen', (tester) async {
     await enterApp(tester);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Profile'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Settings'));
     await tester.pump(const Duration(milliseconds: 400));
 
     // The sign-out tile sits below the fold on a phone.
@@ -668,12 +597,7 @@ void main() {
     tester,
   ) async {
     await enterApp(tester);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Alerts'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Alerts'));
     await tester.pump(const Duration(milliseconds: 400));
 
     expect(find.textContaining('Handled by Dickson Lee'), findsNothing);
@@ -702,10 +626,18 @@ void main() {
     expect(brightness(), Brightness.light);
   });
 
-  testWidgets('History is reachable from the dashboard', (tester) async {
+  testWidgets('History is reachable from Settings', (tester) async {
     await enterApp(tester);
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pump(const Duration(milliseconds: 400));
 
-    await tester.tap(find.byTooltip('History and logs'));
+    await tester.scrollUntilVisible(
+      find.text('History and Logs'),
+      140,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    await tester.tap(find.text('History and Logs'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 600));
 
@@ -714,12 +646,7 @@ void main() {
 
   testWidgets('About has been removed from More', (tester) async {
     await enterApp(tester);
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Profile'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Settings'));
     await tester.pump(const Duration(milliseconds: 400));
 
     expect(find.text('About'), findsNothing);
@@ -729,12 +656,7 @@ void main() {
     await enterApp(tester);
     expect(find.textContaining('Ventilation'), findsNothing);
 
-    await tester.tap(
-      find.descendant(
-        of: find.byType(NavigationBar),
-        matching: find.text('Control'),
-      ),
-    );
+    await tester.tap(find.byTooltip('Control'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('Ventilation'), findsNothing);
     expect(find.textContaining('Lighting'), findsWidgets);

@@ -13,9 +13,9 @@ import 'notification_settings_screen.dart';
 import 'lab_settings_screen.dart';
 import 'people_screen.dart';
 import 'threshold_settings_screen.dart';
-import 'timetable_screen.dart';
 
-/// Menu page giving access to the secondary screens.
+/// The Settings tab: the account, the laboratory's details, records, and the
+/// rules behind automation and alerts. The timetable has its own tab.
 class MoreScreen extends StatelessWidget {
   const MoreScreen({super.key});
 
@@ -61,7 +61,7 @@ class MoreScreen extends StatelessWidget {
         bottom: false,
         child: Column(
           children: [
-            const PageHeading(title: 'Profile'),
+            const PageHeading(title: 'Settings'),
             Expanded(
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
@@ -84,10 +84,10 @@ class MoreScreen extends StatelessWidget {
                             _open(context, const LaboratoryInfoScreen()),
                       ),
                       _MenuTile(
-                        icon: Icons.calendar_month_outlined,
-                        title: 'Timetable',
-                        hue: AppHue.purple,
-                        onTap: () => _open(context, const TimetableScreen()),
+                        icon: Icons.edit_outlined,
+                        title: 'Laboratory Settings',
+                        hue: AppHue.blue,
+                        onTap: () => _open(context, const LabSettingsScreen()),
                       ),
                       _MenuTile(
                         icon: Icons.people_outline,
@@ -118,15 +118,9 @@ class MoreScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 28),
                   SectionCard(
-                    title: 'Settings',
+                    title: 'Automation and alerts',
                     padding: EdgeInsets.zero,
                     children: ruledList(context, [
-                      _MenuTile(
-                        icon: Icons.edit_outlined,
-                        title: 'Laboratory Settings',
-                        hue: AppHue.blue,
-                        onTap: () => _open(context, const LabSettingsScreen()),
-                      ),
                       _MenuTile(
                         icon: Icons.tune_outlined,
                         title: 'Threshold Settings',

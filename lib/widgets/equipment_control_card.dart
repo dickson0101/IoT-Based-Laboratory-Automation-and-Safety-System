@@ -31,7 +31,7 @@ class EquipmentControlCard extends StatelessWidget {
     // whether automatic or manual control is in charge.
     final hue = AppTheme.hue(
       context,
-      item.id.contains('light') ? AppHue.yellow : AppHue.blue,
+      item.isLight ? AppHue.yellow : AppHue.blue,
     );
 
     return Padding(

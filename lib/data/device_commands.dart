@@ -1,28 +1,24 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
-import '../models/lab_models.dart';
 import '../state/lab_state.dart';
 
-/// Sends the wanted state of the physical outputs to the controller.
+/// Sends the wanted state of every wired output to the controller.
 ///
-/// Whenever the main lighting or the air conditioner changes in [LabState],
-/// whether by a person or by the automation rules, the new state is written to
-/// `labs/{labId}/control/outputs`. The ESP32 reads that document every few
-/// seconds and switches the demonstration LED and the fan relay to match.
+/// Whenever a device changes in [LabState], whether by a person or by the
+/// automation rules, the on/off state of each output slot is written to
+/// `labs/{labId}/control/outputs` as `{"slots": {"1": true, "4": false}}`.
+/// The ESP32 reads that one document every few seconds and switches its
+/// slots to match, so it never needs to know device names: a new device only
+/// has to be given a free slot.
 class DeviceCommandWriter {
   DeviceCommandWriter(this._state, {this.labId = 'lab-b03'});
 
   final LabState _state;
   final String labId;
 
-  /// Which app equipment drives which physical output on the prototype board.
-  static const lightEquipmentId = 'eq-main-light';
-  static const fanEquipmentId = 'eq-aircon';
-
   bool _running = false;
-  bool? _sentLed;
-  bool? _sentFan;
+  Map<String, bool>? _sent;
 
   void start() {
     if (_running) return;
@@ -35,39 +31,28 @@ class DeviceCommandWriter {
     if (!_running) return;
     _running = false;
     _state.removeListener(_onStateChanged);
-    _sentLed = null;
-    _sentFan = null;
-  }
-
-  bool? _isOn(String id) {
-    for (final EquipmentItem item in _state.equipment) {
-      if (item.id == id) return item.isOn;
-    }
-    return null;
+    _sent = null;
   }
 
   void _onStateChanged() {
-    final led = _isOn(lightEquipmentId);
-    final fan = _isOn(fanEquipmentId);
-    if (led == null || fan == null) return;
+    final slots = <String, bool>{
+      for (final item in _state.equipment)
+        if (item.slot case final slot?) '$slot': item.isOn,
+    };
     // The state notifies for every reading; only write when an output changed.
-    if (led == _sentLed && fan == _sentFan) return;
-    _sentLed = led;
-    _sentFan = fan;
+    if (mapEquals(slots, _sent)) return;
+    _sent = slots;
 
     FirebaseFirestore.instance
         .doc('labs/$labId/control/outputs')
         .set({
-          'ledOn': led,
-          'fanOn': fan,
+          'slots': slots,
           'requestedBy': _state.currentUser.name,
           'requestedAt': FieldValue.serverTimestamp(),
         })
         .catchError((Object error) {
           debugPrint('Could not send output command: $error');
-          // Forget what was sent so the next change tries again.
-          _sentLed = null;
-          _sentFan = null;
+          _sent = null; // try again on the next change
         });
   }
 }

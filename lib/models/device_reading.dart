@@ -1,3 +1,6 @@
+/// Which way a reading has moved over the last minute.
+enum ReadingTrend { rising, falling, steady }
+
 /// One set of readings sent by the ESP32-S3 controller.
 ///
 /// The field names match the Firestore document the firmware writes at

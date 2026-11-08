@@ -91,6 +91,26 @@ void main() {
       expect(lab.cameras.single.lastFrame, '5 min ago');
     });
 
+    test('a reading says it is rising once there is a minute of history', () {
+      final lab = LabState();
+      double? temperature(DeviceReading r) => r.temperatureC;
+
+      lab.applyDeviceReading(reading(temperature: 23.0));
+      lab.applyDeviceReading(reading(temperature: 23.4));
+      // Two uploads are not enough to call a direction.
+      expect(lab.trendOf(temperature, deadband: 0.3), isNull);
+
+      lab.applyDeviceReading(reading(temperature: 23.8));
+      expect(lab.trendOf(temperature, deadband: 0.3), ReadingTrend.rising);
+
+      // Small wobbles inside the deadband are steady, not a trend.
+      final calm = LabState();
+      for (final t in [23.0, 23.1, 23.0]) {
+        calm.applyDeviceReading(reading(temperature: t));
+      }
+      expect(calm.trendOf(temperature, deadband: 0.3), ReadingTrend.steady);
+    });
+
     test('a high MQ-2 voltage raises smoke, and clean air clears it', () {
       final lab = LabState();
       lab.applyDeviceReading(reading());

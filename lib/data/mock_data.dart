@@ -292,6 +292,8 @@ class MockData {
       zone: 'Whole room',
       isOn: true,
       isAutomatic: true,
+      kind: DeviceKind.light,
+      slot: 1,
     ),
     EquipmentItem(
       id: 'eq-front-light',
@@ -300,6 +302,8 @@ class MockData {
       zone: 'Front of lab',
       isOn: true,
       isAutomatic: true,
+      kind: DeviceKind.light,
+      slot: 2,
     ),
     EquipmentItem(
       id: 'eq-rear-light',
@@ -308,6 +312,8 @@ class MockData {
       zone: 'Rear of lab',
       isOn: false,
       isAutomatic: true,
+      kind: DeviceKind.light,
+      slot: 3,
     ),
     EquipmentItem(
       id: 'eq-aircon',
@@ -316,6 +322,8 @@ class MockData {
       zone: 'Whole room',
       isOn: true,
       isAutomatic: true,
+      kind: DeviceKind.cooling,
+      slot: 4,
       setPoint: 24,
     ),
   ];

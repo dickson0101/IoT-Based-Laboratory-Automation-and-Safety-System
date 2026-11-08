@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import 'data/app_auth.dart';
 import 'data/device_commands.dart';
+import 'data/device_registry.dart';
 import 'data/live_sensor_feed.dart';
 import 'firebase_options.dart';
 import 'screens/splash_screen.dart';
@@ -33,6 +34,7 @@ class _SmartLabAppState extends State<SmartLabApp> {
 
   late final LiveSensorFeed _sensorFeed = LiveSensorFeed(_labState);
   late final DeviceCommandWriter _commands = DeviceCommandWriter(_labState);
+  late final DeviceRegistry _devices = DeviceRegistry(_labState);
   StreamSubscription<bool>? _authSubscription;
 
   @override
@@ -43,9 +45,11 @@ class _SmartLabAppState extends State<SmartLabApp> {
     _authSubscription = widget.auth.signedInChanges.listen((signedIn) {
       if (signedIn) {
         _sensorFeed.start();
+        _devices.start();
         _commands.start();
       } else {
         _sensorFeed.stop();
+        _devices.stop();
         _commands.stop();
       }
     });
@@ -55,6 +59,7 @@ class _SmartLabAppState extends State<SmartLabApp> {
   void dispose() {
     _authSubscription?.cancel();
     _sensorFeed.stop();
+    _devices.stop();
     _commands.stop();
     _labState.dispose();
     super.dispose();

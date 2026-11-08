@@ -2,11 +2,12 @@ import 'package:flutter/material.dart';
 
 /// Product theme for Smart Lab Administrator.
 ///
-/// Light, high-contrast surface by default: white cards with a visible outline
-/// on a pale ground, dark slate text, one blue accent reserved for selection
-/// and progress, and semantic status colour kept separate from that accent so
-/// a red row always means something is wrong. Sizes follow a readable scale
-/// (body 16+, touch targets 48+) so older staff can use it comfortably.
+/// Large, borderless white cards with generous rounding on a soft grey
+/// ground, pill-shaped buttons and chips, and one light-blue accent taken from
+/// the university's colours. The accent marks selection and "on" only;
+/// red, amber and green stay reserved for status so a red row always means
+/// something is wrong. Sizes follow a readable scale (body 16+, touch targets
+/// 48+) so older staff can use it comfortably.
 ///
 /// The dark theme is the same structure inverted, kept for anyone who prefers
 /// it.
@@ -15,26 +16,27 @@ class AppTheme {
 
   // --- Accent -------------------------------------------------------------
   // One accent, used for primary actions, selection, and progress only.
-  static const Color accentLight = Color(0xFF2563EB);
-  static const Color accentDark = Color(0xFF38BDF8);
+  // Light blue, the university's colour.
+  static const Color accentLight = Color(0xFF2E9BF0);
+  static const Color accentDark = Color(0xFF6CC0FF);
 
   // --- Neutral layers -----------------------------------------------------
   // Cards sit *above* the ground: lighter in dark, white in light.
-  static const Color groundLight = Color(0xFFF1F5F9);
+  static const Color groundLight = Color(0xFFF0F1F3);
   static const Color surfaceLight = Color(0xFFFFFFFF);
-  static const Color raisedLight = Color(0xFFE2E8F0);
-  static const Color lineLight = Color(0xFFCBD5E1);
-  static const Color textLight = Color(0xFF0F172A);
-  static const Color mutedLight = Color(0xFF475569);
+  static const Color raisedLight = Color(0xFFF0F1F3);
+  static const Color lineLight = Color(0xFFE4E6EA);
+  static const Color textLight = Color(0xFF15171B);
+  static const Color mutedLight = Color(0xFF666B74);
 
   // Dark is deep slate, not black: each layer is a clear step lighter than
   // the one below, so cards read as objects instead of melting together.
-  static const Color groundDark = Color(0xFF0F172A);
-  static const Color surfaceDark = Color(0xFF1E293B);
-  static const Color raisedDark = Color(0xFF334155);
-  static const Color lineDark = Color(0xFF475569);
-  static const Color textDark = Color(0xFFF8FAFC);
-  static const Color mutedDark = Color(0xFFCBD5E1);
+  static const Color groundDark = Color(0xFF0E1013);
+  static const Color surfaceDark = Color(0xFF1B1E23);
+  static const Color raisedDark = Color(0xFF272B32);
+  static const Color lineDark = Color(0xFF30353D);
+  static const Color textDark = Color(0xFFF3F4F6);
+  static const Color mutedDark = Color(0xFFA6ACB6);
 
   // --- Category hues -----------------------------------------------------
   // Colour that tells kinds of things apart (temperature is orange, humidity
@@ -75,10 +77,10 @@ class AppTheme {
   }
 
   /// Cards are soft and borderless, so the radius carries the shape.
-  static const double radius = 16;
+  static const double radius = 26;
 
   /// Smaller tiles inside a card.
-  static const double radiusSmall = 14;
+  static const double radiusSmall = 18;
 
   static const double pagePadding = 16;
 
@@ -151,6 +153,13 @@ class AppTheme {
     // for older staff without changing their phone settings.
     final text = base.textTheme
         .copyWith(
+          // The large two-line page title on Home.
+          headlineMedium: base.textTheme.headlineMedium?.copyWith(
+            fontSize: 32,
+            height: 1.15,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.8,
+          ),
           headlineSmall: base.textTheme.headlineSmall?.copyWith(
             fontSize: 26,
             fontWeight: FontWeight.w700,
@@ -210,11 +219,9 @@ class AppTheme {
         margin: EdgeInsets.zero,
         color: surface,
         surfaceTintColor: Colors.transparent,
-        // An outline in both themes, so a card always reads as a separate
-        // object from the ground behind it.
+        // No outline: white on soft grey is enough to separate a card.
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radius),
-          side: BorderSide(color: line),
         ),
       ),
       listTileTheme: ListTileThemeData(
@@ -229,12 +236,12 @@ class AppTheme {
       ),
       // Fully rounded chips, matching the reference's room switcher.
       chipTheme: base.chipTheme.copyWith(
-        backgroundColor: isLight ? raisedLight : surfaceDark,
+        backgroundColor: surface,
         selectedColor: accent,
         checkmarkColor: onAccent,
         showCheckmark: false,
         shape: const StadiumBorder(),
-        side: BorderSide(color: line),
+        side: BorderSide.none,
         labelStyle: text.bodyMedium?.copyWith(
           fontWeight: FontWeight.w600,
           color: onSurface,
@@ -253,15 +260,15 @@ class AppTheme {
           vertical: 15,
         ),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(16),
           borderSide: BorderSide(color: line),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(16),
           borderSide: BorderSide(color: line),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(16),
           borderSide: BorderSide(color: accent, width: 2),
         ),
         labelStyle: TextStyle(fontSize: 16, color: muted),
@@ -273,11 +280,9 @@ class AppTheme {
           backgroundColor: accent,
           foregroundColor: onAccent,
           disabledBackgroundColor: raised,
-          minimumSize: const Size.fromHeight(52),
+          minimumSize: const Size.fromHeight(54),
           elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
+          shape: const StadiumBorder(),
           textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
         ),
       ),
@@ -285,11 +290,9 @@ class AppTheme {
         style: OutlinedButton.styleFrom(
           foregroundColor: onSurface,
           backgroundColor: surface,
-          minimumSize: const Size.fromHeight(52),
+          minimumSize: const Size.fromHeight(54),
           side: BorderSide(color: line),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
+          shape: const StadiumBorder(),
           textStyle: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
         ),
       ),
@@ -358,6 +361,15 @@ class AppTheme {
               : (isLight ? const Color(0xFFCBD2DC) : lineDark);
         }),
         trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+        // A power symbol on the knob, so the switch reads as on/off for a
+        // device rather than a generic setting.
+        thumbIcon: WidgetStateProperty.resolveWith(
+          (states) => Icon(
+            Icons.power_settings_new,
+            size: 16,
+            color: states.contains(WidgetState.selected) ? accent : muted,
+          ),
+        ),
       ),
       sliderTheme: SliderThemeData(
         activeTrackColor: accent,
@@ -383,7 +395,7 @@ class AppTheme {
         backgroundColor: surface,
         surfaceTintColor: Colors.transparent,
         elevation: 0,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
         titleTextStyle: text.titleMedium,
         contentTextStyle: text.bodyMedium?.copyWith(color: muted),
       ),
@@ -392,7 +404,7 @@ class AppTheme {
         surfaceTintColor: Colors.transparent,
         elevation: 0,
         shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
         ),
         showDragHandle: true,
       ),

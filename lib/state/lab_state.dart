@@ -355,10 +355,35 @@ class LabState extends ChangeNotifier {
 
   DateTime? _occupancyChangedAt;
 
+  /// The latest MQ-2 voltage; null until the board reports one.
+  int? smokeMilliVolts;
+
+  /// The last minute or so of uploads (one every 10 s), oldest first, so a
+  /// reading can say whether it is rising or falling.
+  final List<DeviceReading> recentReadings = [];
+  static const _recentLimit = 7;
+
+  /// Which way [valueOf] has moved across [recentReadings]. Changes smaller
+  /// than [deadband] count as steady, so sensor noise does not flicker.
+  ReadingTrend? trendOf(
+    double? Function(DeviceReading reading) valueOf, {
+    required double deadband,
+  }) {
+    final values = [for (final r in recentReadings) ?valueOf(r)];
+    if (values.length < 3) return null; // not enough history yet
+    final change = values.last - values.first;
+    if (change > deadband) return ReadingTrend.rising;
+    if (change < -deadband) return ReadingTrend.falling;
+    return ReadingTrend.steady;
+  }
+
   /// Takes one upload from the ESP32 and runs it through the same automation
   /// as the simulation inputs above.
   void applyDeviceReading(DeviceReading reading) {
     liveUpdatedAt = reading.recordedAt;
+    smokeMilliVolts = reading.smokeMilliVolts;
+    recentReadings.add(reading);
+    if (recentReadings.length > _recentLimit) recentReadings.removeAt(0);
 
     // A failed sensor read arrives as null; keep the last good value.
     temperatureC = reading.temperatureC ?? temperatureC;
@@ -448,6 +473,66 @@ class LabState extends ChangeNotifier {
 
   void setEquipmentSetPoint(EquipmentItem item, double value) {
     item.setPoint = value;
+    notifyListeners();
+  }
+
+  /// Controller output slots no device is using yet, lowest first.
+  List<int> get freeSlots {
+    final used = {for (final e in equipment) ?e.slot};
+    return [
+      for (final slot in outputSlots.keys)
+        if (!used.contains(slot)) slot,
+    ];
+  }
+
+  /// Registers a newly wired device. It starts on automatic, so the rules
+  /// decide straight away whether it should be on.
+  EquipmentItem addEquipment({
+    required String name,
+    required DeviceKind kind,
+    required String zone,
+    required int slot,
+  }) {
+    assert(freeSlots.contains(slot), 'Slot $slot is already in use');
+    final item = EquipmentItem(
+      id: 'eq-${DateTime.now().millisecondsSinceEpoch}',
+      name: name,
+      icon: kind.icon,
+      zone: zone,
+      isOn: false,
+      isAutomatic: true,
+      kind: kind,
+      slot: slot,
+      setPoint: kind == DeviceKind.cooling ? 24 : null,
+    );
+    equipment.add(item);
+    _runAutomation();
+    notifyListeners();
+    return item;
+  }
+
+  void removeEquipment(EquipmentItem item) {
+    equipment.remove(item);
+    notifyListeners();
+  }
+
+  /// Makes the device list match the one stored in the cloud, keeping the
+  /// on/off and mode of devices that were already here.
+  void syncEquipment(List<EquipmentItem> stored) {
+    final previous = {for (final e in equipment) e.id: e};
+    equipment
+      ..clear()
+      ..addAll([
+        for (final s in stored)
+          if (previous[s.id] case final old?)
+            (s
+              ..isOn = old.isOn
+              ..isAutomatic = old.isAutomatic
+              ..setPoint = old.setPoint ?? s.setPoint)
+          else
+            s,
+      ]);
+    _runAutomation();
     notifyListeners();
   }
 

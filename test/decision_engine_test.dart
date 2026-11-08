@@ -20,6 +20,7 @@ EquipmentItem light({bool isOn = false, bool isAutomatic = true}) =>
       zone: 'Whole room',
       isOn: isOn,
       isAutomatic: isAutomatic,
+      kind: DeviceKind.light,
     );
 
 EquipmentItem cooler({bool isOn = false, bool isAutomatic = true}) =>
@@ -28,6 +29,7 @@ EquipmentItem cooler({bool isOn = false, bool isAutomatic = true}) =>
       name: 'Cooling',
       icon: Icons.ac_unit,
       zone: 'Whole room',
+      kind: DeviceKind.cooling,
       isOn: isOn,
       isAutomatic: isAutomatic,
     );
@@ -324,7 +326,7 @@ void main() {
       lab.setLightLux(120);
       lab.setOccupancy(OccupancyState.occupiedStill);
 
-      final lights = lab.equipment.where((e) => e.id.contains('light'));
+      final lights = lab.equipment.where((e) => e.isLight);
       expect(lights.every((e) => e.isOn), isTrue);
       expect(lab.activeRule, DecisionRule.occupancy);
     });

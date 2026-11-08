@@ -9,7 +9,10 @@ import '../widgets/schedule_card.dart';
 
 /// Weekly teaching schedule for the laboratory.
 class TimetableScreen extends StatefulWidget {
-  const TimetableScreen({super.key});
+  const TimetableScreen({super.key, this.showBack = true});
+
+  /// False when shown as the Schedule tab rather than pushed as a page.
+  final bool showBack;
 
   @override
   State<TimetableScreen> createState() => _TimetableScreenState();
@@ -169,7 +172,7 @@ class _TimetableScreenState extends State<TimetableScreen> {
             PageHeading(
               title: 'Timetable',
               subtitle: _weekRange,
-              showBack: true,
+              showBack: widget.showBack,
               actions: [
                 IconButton(
                   onPressed: () => setState(() => _weekOffset--),

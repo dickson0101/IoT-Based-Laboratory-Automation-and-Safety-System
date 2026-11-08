@@ -122,6 +122,35 @@ extension ScheduleStatusDisplay on ScheduleStatus {
   };
 }
 
+/// What a device does, which decides the rules that drive it.
+enum DeviceKind {
+  light,
+  cooling;
+
+  String get label => switch (this) {
+    DeviceKind.light => 'Light',
+    DeviceKind.cooling => 'Fan / cooling',
+  };
+
+  IconData get icon => switch (this) {
+    DeviceKind.light => Icons.lightbulb_outline,
+    DeviceKind.cooling => Icons.ac_unit_outlined,
+  };
+}
+
+/// The controller's output terminals a device can be wired to.
+///
+/// Must match the slot table in the ESP32 firmware. A person picks a slot
+/// rather than a raw GPIO number, so a device can never be pointed at a pin
+/// the camera or memory is using.
+const Map<int, String> outputSlots = {
+  1: 'GPIO 39',
+  2: 'GPIO 38',
+  3: 'GPIO 2',
+  4: 'GPIO 40 (relay)',
+  5: 'GPIO 3',
+};
+
 /// A controllable piece of laboratory equipment.
 class EquipmentItem {
   EquipmentItem({
@@ -131,6 +160,8 @@ class EquipmentItem {
     required this.zone,
     required this.isOn,
     required this.isAutomatic,
+    required this.kind,
+    this.slot,
     this.setPoint,
   });
 
@@ -140,7 +171,14 @@ class EquipmentItem {
   final String zone;
   bool isOn;
   bool isAutomatic;
+  final DeviceKind kind;
+
+  /// Which [outputSlots] terminal it is wired to; null for a device that only
+  /// exists in the app and has no hardware behind it.
+  final int? slot;
   double? setPoint;
+
+  bool get isLight => kind == DeviceKind.light;
 
   String get modeLabel => isAutomatic ? 'Automatic' : 'Manual';
   String get stateLabel => isOn ? 'On' : 'Off';

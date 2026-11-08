@@ -2,19 +2,19 @@ import 'package:flutter/material.dart';
 
 import '../models/lab_models.dart';
 import '../state/lab_state.dart';
-import '../theme/app_theme.dart';
 import '../widgets/alert_interrupt.dart';
+import '../widgets/floating_nav_bar.dart';
 import '../widgets/ui_kit.dart';
 import 'alerts_screen.dart';
 import 'camera_detail_screen.dart';
-import 'cameras_screen.dart';
 import 'control_screen.dart';
 import 'dashboard_screen.dart';
 import 'more_screen.dart';
 import 'timetable_screen.dart';
 
-/// Hosts the five bottom-navigation destinations. An IndexedStack keeps each
-/// page's local demo state alive while switching tabs.
+/// Hosts the five bottom-navigation destinations, one per job: Home (is the
+/// lab all right?), Control, Alerts, Schedule and Settings. Each feature has
+/// exactly one place. An IndexedStack keeps each page's state while switching.
 ///
 /// It also watches for a critical alert and interrupts with a dialog, which is
 /// what lets the dashboard list alerts below the readings: you never have to be
@@ -119,56 +119,43 @@ class _MainShellState extends State<MainShell> {
   @override
   Widget build(BuildContext context) {
     final pages = [
-      DashboardScreen(
-        onOpenControl: () => _goToTab(2),
-        onOpenAlerts: () => _goToTab(3),
-        onOpenCameras: () => _goToTab(1),
-        onOpenTimetable: () => Navigator.of(context).push(
-          MaterialPageRoute<void>(builder: (_) => const TimetableScreen()),
-        ),
-      ),
-      const CamerasScreen(),
+      DashboardScreen(onOpenAlerts: () => _goToTab(2)),
       const ControlScreen(),
       const AlertsScreen(),
+      const TimetableScreen(showBack: false),
       const MoreScreen(),
     ];
 
     return Scaffold(
       body: IndexedStack(index: _index, children: pages),
-      bottomNavigationBar: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Divider(height: 1, color: AppTheme.line(context)),
-          NavigationBar(
-            selectedIndex: _index,
-            onDestinationSelected: _goToTab,
-            destinations: const [
-              NavigationDestination(
-                icon: Icon(Icons.dashboard_outlined),
-                selectedIcon: Icon(Icons.dashboard),
-                label: 'Dashboard',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.videocam_outlined),
-                selectedIcon: Icon(Icons.videocam),
-                label: 'Cameras',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.tune_outlined),
-                selectedIcon: Icon(Icons.tune),
-                label: 'Control',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.notifications_outlined),
-                selectedIcon: Icon(Icons.notifications),
-                label: 'Alerts',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.person_outline),
-                selectedIcon: Icon(Icons.person),
-                label: 'Profile',
-              ),
-            ],
+      bottomNavigationBar: FloatingNavBar(
+        selectedIndex: _index,
+        onSelected: _goToTab,
+        items: const [
+          FloatingNavItem(
+            icon: Icons.home_outlined,
+            selectedIcon: Icons.home_rounded,
+            label: 'Home',
+          ),
+          FloatingNavItem(
+            icon: Icons.tune_outlined,
+            selectedIcon: Icons.tune,
+            label: 'Control',
+          ),
+          FloatingNavItem(
+            icon: Icons.notifications_outlined,
+            selectedIcon: Icons.notifications,
+            label: 'Alerts',
+          ),
+          FloatingNavItem(
+            icon: Icons.calendar_month_outlined,
+            selectedIcon: Icons.calendar_month,
+            label: 'Schedule',
+          ),
+          FloatingNavItem(
+            icon: Icons.settings_outlined,
+            selectedIcon: Icons.settings,
+            label: 'Settings',
           ),
         ],
       ),

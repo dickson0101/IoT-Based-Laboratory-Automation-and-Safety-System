@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:lab_monitoring_system/main.dart';
 
+import 'package:lab_monitoring_system/widgets/camera_view.dart';
+
 import 'fake_auth.dart';
 
 const _sizes = <String, Size>{
@@ -38,25 +40,10 @@ Future<void> _enterApp(WidgetTester tester) async {
   await dismissAlertInterrupt(tester);
 }
 
-/// Timetable moved off the tab bar into More when Cameras took its place.
+/// The timetable is the Schedule tab.
 Future<void> openTimetable(WidgetTester tester) async {
-  await tester.tap(
-    find.descendant(
-      of: find.byType(NavigationBar),
-      matching: find.text('Profile'),
-    ),
-  );
-  await tester.pump(const Duration(milliseconds: 400));
-  await tester.scrollUntilVisible(
-    find.text('Timetable'),
-    120,
-    scrollable: find.byType(Scrollable).first,
-  );
+  await tester.tap(find.byTooltip('Schedule'));
   await tester.pump();
-  await tester.tap(find.text('Timetable'));
-  // The push transition needs to finish before the day chips exist.
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 500));
   await tester.pump(const Duration(milliseconds: 400));
 }
 
@@ -85,27 +72,25 @@ void main() {
         await _setSize(tester, entry.value);
         await _enterApp(tester);
 
-        for (final tab in ['Cameras', 'Control', 'Alerts', 'Profile']) {
-          await tester.tap(
-            find.descendant(
-              of: find.byType(NavigationBar),
-              matching: find.text(tab),
-            ),
-          );
+        for (final tab in ['Control', 'Alerts', 'Schedule', 'Settings']) {
+          await tester.tap(find.byTooltip(tab));
           await tester.pump(const Duration(milliseconds: 400));
         }
       });
 
-      testWidgets('Cameras page renders without overflow', (tester) async {
+      testWidgets('Camera page renders without overflow', (tester) async {
         await _setSize(tester, entry.value);
         await _enterApp(tester);
-        await tester.tap(
-          find.descendant(
-            of: find.byType(NavigationBar),
-            matching: find.text('Cameras'),
-          ),
+        // The camera is reached from its card on Home.
+        await tester.scrollUntilVisible(
+          find.byType(CameraSurface).first,
+          200,
+          scrollable: find.byType(Scrollable).first,
         );
-        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pump();
+        await tester.tap(find.byType(CameraSurface).first);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 500));
         // Scroll the whole page to surface any overflow further down.
         await tester.drag(find.byType(ListView).last, const Offset(0, -1200));
         await tester.pump(const Duration(milliseconds: 400));
@@ -114,12 +99,7 @@ void main() {
       testWidgets('More sub-pages render without overflow', (tester) async {
         await _setSize(tester, entry.value);
         await _enterApp(tester);
-        await tester.tap(
-          find.descendant(
-            of: find.byType(NavigationBar),
-            matching: find.text('Profile'),
-          ),
-        );
+        await tester.tap(find.byTooltip('Settings'));
         await tester.pump(const Duration(milliseconds: 400));
 
         // In menu order, top to bottom, since the scroll only goes down.
@@ -152,12 +132,7 @@ void main() {
       ) async {
         await _setSize(tester, entry.value);
         await _enterApp(tester);
-        await tester.tap(
-          find.descendant(
-            of: find.byType(NavigationBar),
-            matching: find.text('Alerts'),
-          ),
-        );
+        await tester.tap(find.byTooltip('Alerts'));
         await tester.pump(const Duration(milliseconds: 400));
 
         // Tapping a card opens its details.
