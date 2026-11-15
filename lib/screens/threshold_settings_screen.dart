@@ -96,8 +96,8 @@ class _ThresholdSettingsScreenState extends State<ThresholdSettingsScreen> {
               title: 'Temperature',
               children: ruledList(context, [
                 _SliderRow(
-                  title: 'High-temperature warning',
-                  subtitle: 'Yellow warning above this.',
+                  title: 'Cooling turns on at',
+                  subtitle: 'Automatic cooling starts above this. No alert.',
                   value: _warningTemp,
                   min: 20,
                   max: 35,
@@ -107,7 +107,7 @@ class _ThresholdSettingsScreenState extends State<ThresholdSettingsScreen> {
                     _warningTemp = value;
                     // Keep the critical limit above the warning limit.
                     if (_criticalTemp <= _warningTemp) {
-                      _criticalTemp = (_warningTemp + 1).clamp(20.0, 45.0);
+                      _criticalTemp = (_warningTemp + 1).clamp(20.0, 50.0);
                     }
                   }),
                 ),
@@ -128,11 +128,13 @@ class _ThresholdSettingsScreenState extends State<ThresholdSettingsScreen> {
                   }),
                 ),
                 _SliderRow(
-                  title: 'Critical temperature',
-                  subtitle: 'Red alert above this.',
+                  title: 'Danger temperature',
+                  subtitle:
+                      'Red alert above this: overheating or fire. The DHT11 '
+                      'reads up to 50 °C.',
                   value: _criticalTemp,
-                  min: 25,
-                  max: 45,
+                  min: 30,
+                  max: 50,
                   divisions: 40,
                   valueLabel: '${_criticalTemp.toStringAsFixed(1)} °C',
                   onChanged: (value) => setState(() {

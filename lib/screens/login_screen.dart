@@ -41,8 +41,11 @@ class _LoginScreenState extends State<LoginScreen> {
       _authError = null;
     });
     try {
-      await AuthScope.of(context)
-          .signIn(_emailController.text.trim(), _passwordController.text);
+      await AuthScope.of(context).signIn(
+        _emailController.text.trim(),
+        _passwordController.text,
+        remember: _rememberMe,
+      );
     } on SignInFailure catch (e) {
       if (!mounted) return;
       setState(() {

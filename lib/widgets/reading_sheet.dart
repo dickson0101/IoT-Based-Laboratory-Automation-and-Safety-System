@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
-import '../data/mock_data.dart';
+import '../data/reading_history.dart';
+import '../logic/history_buckets.dart';
+import '../models/device_reading.dart';
 import '../models/lab_models.dart';
 import '../theme/app_theme.dart';
 import 'bar_chart.dart';
@@ -9,10 +11,10 @@ import 'ui_kit.dart';
 
 /// One sensor's readings in full, opened by tapping its tile.
 ///
-/// The tile shows a sparkline, which says the shape but not the numbers. This
-/// is where the numbers live: a labelled chart, the thresholds it is judged
+/// This is where the numbers live: today's hourly averages from the records
+/// the board stores once a minute, the thresholds the reading is judged
 /// against, and what the current value means.
-class ReadingSheet extends StatelessWidget {
+class ReadingSheet extends StatefulWidget {
   const ReadingSheet({
     super.key,
     required this.reading,
@@ -43,44 +45,86 @@ class ReadingSheet extends StatelessWidget {
     );
   }
 
-  /// The recorded series this reading belongs to, if any.
-  List<BarDatum>? _series() {
-    final trend = MockData.trend;
+  @override
+  State<ReadingSheet> createState() => _ReadingSheetState();
+}
 
-    switch (reading.label) {
-      case 'Temperature':
-        final values = trend.map((p) => p.temperature).toList();
-        final peak = values.reduce((a, b) => a > b ? a : b);
-        return [
-          for (var i = 0; i < trend.length; i++)
-            BarDatum(
-              label: trend[i].label.split(':').first,
-              value: values[i],
-              highlight: values[i] == peak,
-            ),
-        ];
-      case 'Occupancy':
-        final values = trend.map((p) => p.occupancy.toDouble()).toList();
-        final peak = values.reduce((a, b) => a > b ? a : b);
-        return [
-          for (var i = 0; i < trend.length; i++)
-            BarDatum(
-              label: trend[i].label.split(':').first,
-              value: values[i],
-              highlight: values[i] == peak,
-            ),
-        ];
-      default:
-        return null;
-    }
+class _ReadingSheetState extends State<ReadingSheet> {
+  /// Which recorded series this reading's chart draws, by its tile label.
+  late final HistoryMetric? _metric = switch (widget.reading.label) {
+    'Temperature' => HistoryMetric.temperature,
+    'Humidity' => HistoryMetric.humidity,
+    'Light intensity' => HistoryMetric.light,
+    'Smoke' => HistoryMetric.smoke,
+    'Occupancy' => HistoryMetric.occupancy,
+    _ => null,
+  };
+
+  late final Future<List<DeviceReading>> _today = loadReadings(
+    since: HistoryRange.today.start(DateTime.now()),
+  );
+
+  SensorReading get reading => widget.reading;
+  double? get warningAt => widget.warningAt;
+  double? get criticalAt => widget.criticalAt;
+
+  /// Today's hourly bars, or a line saying why there are none.
+  Widget _todayChart(BuildContext context, HistoryMetric metric) {
+    final muted = AppTheme.muted(context);
+    return FutureBuilder<List<DeviceReading>>(
+      future: _today,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const Padding(
+            padding: EdgeInsets.all(24),
+            child: Center(child: CircularProgressIndicator()),
+          );
+        }
+        final buckets = bucketReadings(
+          snapshot.data ?? const [],
+          HistoryRange.today,
+          metric,
+        );
+        if (buckets.isEmpty) {
+          return Text(
+            snapshot.hasError
+                ? "Today's records could not be loaded."
+                : 'No records yet today. The board stores one every minute '
+                      'while it is connected.',
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: muted),
+          );
+        }
+        final peak = buckets
+            .map((b) => b.value)
+            .reduce((a, b) => a > b ? a : b);
+        return BarChart(
+          data: [
+            for (final b in buckets)
+              BarDatum(
+                label: b.label,
+                value: b.value,
+                highlight: b.value == peak,
+              ),
+          ],
+          unit: metric.unit,
+          height: 190,
+          yAxisTitle: metric == HistoryMetric.occupancy
+              ? '% of time in use'
+              : 'Average (${metric.unit.trim()})',
+          xAxisTitle: 'Hour of the day (each bar = 1 hour)',
+          baselineAtZero: metric != HistoryMetric.temperature,
+          highlightColor: StatusLevel.warning.color(context),
+        );
+      },
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final muted = AppTheme.muted(context);
-    final series = _series();
-    final isCount = reading.label == 'Occupancy';
+    final metric = _metric;
 
     return SafeArea(
       child: SingleChildScrollView(
@@ -171,23 +215,18 @@ class ReadingSheet extends StatelessWidget {
             ),
             const SizedBox(height: 22),
 
-            if (series != null) ...[
+            if (metric != null) ...[
               SectionHeader(title: 'Today'),
               Card(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(14, 16, 14, 12),
-                  child: BarChart(
-                    data: series,
-                    unit: isCount ? '' : ' °C',
-                    height: 190,
-                    baselineAtZero: isCount,
-                    highlightColor: StatusLevel.warning.color(context),
-                  ),
+                  child: _todayChart(context, metric),
                 ),
               ),
               const SizedBox(height: 10),
               Text(
-                'Each bar is one hour. Hold a bar for its value.',
+                'Each bar is the average for one hour, from the board.'
+                '${metric == HistoryMetric.occupancy ? ' Occupancy is the share of the hour the room was in use.' : ''}',
                 style: theme.textTheme.bodySmall?.copyWith(color: muted),
               ),
               const SizedBox(height: 22),
@@ -199,20 +238,20 @@ class ReadingSheet extends StatelessWidget {
                 children: ruledList(context, [
                   if (warningAt != null)
                     DataRow2(
-                      label: 'Warning above',
+                      label: 'Cooling turns on above',
                       value: '${warningAt!.toStringAsFixed(0)} °C',
                       trailing: StatusPill(
-                        level: StatusLevel.warning,
-                        text: 'Warning',
+                        level: StatusLevel.normal,
+                        text: 'No alert',
                       ),
                     ),
                   if (criticalAt != null)
                     DataRow2(
-                      label: 'Critical above',
+                      label: 'Danger above',
                       value: '${criticalAt!.toStringAsFixed(0)} °C',
                       trailing: StatusPill(
                         level: StatusLevel.critical,
-                        text: 'Critical',
+                        text: 'Red alert',
                       ),
                     ),
                 ]),

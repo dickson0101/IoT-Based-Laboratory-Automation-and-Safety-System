@@ -552,7 +552,7 @@ class MockData {
   /// values, because a lamp changes the reading that judges it.
   static const int darkBelowLux = 300;
   static const int brightAboveLux = 500;
-  static const double criticalTemperature = 32;
+  static const double criticalTemperature = 45;
   static const double smokeSensitivity = 60;
   static const int vacancyTimeoutMinutes = 10;
 

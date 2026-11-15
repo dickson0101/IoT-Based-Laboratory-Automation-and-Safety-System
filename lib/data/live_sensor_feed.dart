@@ -54,6 +54,7 @@ class LiveSensorFeed {
     final data = snapshot.data();
     if (data == null) return; // the controller has not uploaded yet
     final recordedAt = (data['recordedAt'] as Timestamp?)?.toDate();
+    _state.cameraLiveUrl = data['cameraUrl'] as String?;
     _state.applyDeviceReading(
       DeviceReading.fromMap(data, recordedAt: recordedAt ?? DateTime.now()),
     );

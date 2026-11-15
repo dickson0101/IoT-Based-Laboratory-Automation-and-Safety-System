@@ -1,1 +1,25 @@
-{"flutter":{"platforms":{"android":{"default":{"projectId":"lab-monitoring-ed7cb","appId":"1:812521048051:android:52860f86b67293acab7486","fileOutput":"android/app/google-services.json"}},"dart":{"lib/firebase_options.dart":{"projectId":"lab-monitoring-ed7cb","configurations":{"android":"1:812521048051:android:52860f86b67293acab7486","web":"1:812521048051:web:7b37a1f9834d1d2fab7486"}}}}}}
+{
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "lab-monitoring-ed7cb",
+          "appId": "1:812521048051:android:52860f86b67293acab7486",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "lab-monitoring-ed7cb",
+          "configurations": {
+            "android": "1:812521048051:android:52860f86b67293acab7486",
+            "web": "1:812521048051:web:7b37a1f9834d1d2fab7486"
+          }
+        }
+      }
+    }
+  },
+  "firestore": {
+    "rules": "firestore.rules"
+  }
+}

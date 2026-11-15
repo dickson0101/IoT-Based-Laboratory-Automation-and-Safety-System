@@ -7,14 +7,33 @@ import 'package:lab_monitoring_system/data/app_auth.dart';
 /// Never reports a sign-in on [signedInChanges], which keeps the live
 /// Firestore feed switched off during tests.
 class FakeAuth implements AppAuth {
+  FakeAuth({this.savedSession = false});
+
+  /// Pretends somebody stayed signed in from an earlier visit.
+  final bool savedSession;
+
   @override
   Stream<bool> get signedInChanges => const Stream.empty();
 
   @override
-  Future<void> signIn(String email, String password) async {}
+  Future<bool> hasSavedSession() async => savedSession;
+
+  @override
+  Future<void> signIn(
+    String email,
+    String password, {
+    bool remember = true,
+  }) async {}
 
   @override
   Future<void> signOut() async {}
+
+  @override
+  ({String id, String email})? get account => null;
+
+  @override
+  Future<String> createAccount(String email, String password) async =>
+      'account-$email';
 }
 
 /// The sign-in form starts empty, so tests type a valid-looking account.

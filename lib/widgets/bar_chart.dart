@@ -36,7 +36,15 @@ class BarChart extends StatelessWidget {
     this.highlightColor,
     this.showValues = true,
     this.baselineAtZero = false,
+    this.xAxisTitle,
+    this.yAxisTitle,
   });
+
+  /// Says what the labels under the bars are, e.g. "Hour of the day".
+  final String? xAxisTitle;
+
+  /// Says what the numbers on the left are, e.g. "°C".
+  final String? yAxisTitle;
 
   final List<BarDatum> data;
 
@@ -96,6 +104,10 @@ class BarChart extends StatelessWidget {
     final bottom = rawBottom < 0 ? 0.0 : rawBottom;
     final span = (top - bottom) <= 0 ? 1.0 : top - bottom;
 
+    // Whole numbers repeat ("30, 30, 29") when the range is small, so show one
+    // decimal whenever a step between gridlines is less than one unit.
+    final tickDecimals = span / tickCount < 1 ? 1 : 0;
+
     final axisStyle = theme.textTheme.bodySmall?.copyWith(
       color: muted,
       fontSize: 13,
@@ -105,6 +117,14 @@ class BarChart extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (yAxisTitle != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4),
+            child: Text(
+              yAxisTitle!,
+              style: axisStyle?.copyWith(fontWeight: FontWeight.w600),
+            ),
+          ),
         // --- value labels, above the plot so they never steal its height ---
         if (showValues)
           SizedBox(
@@ -155,7 +175,9 @@ class BarChart extends StatelessWidget {
                       Padding(
                         padding: const EdgeInsets.only(right: 8),
                         child: Text(
-                          (bottom + span * i / tickCount).toStringAsFixed(0),
+                          (bottom + span * i / tickCount).toStringAsFixed(
+                            tickDecimals,
+                          ),
                           style: axisStyle,
                         ),
                       ),
@@ -223,6 +245,16 @@ class BarChart extends StatelessWidget {
             ],
           ),
         ),
+        if (xAxisTitle != null)
+          Padding(
+            padding: const EdgeInsets.only(left: _axisWidth, top: 2),
+            child: Center(
+              child: Text(
+                xAxisTitle!,
+                style: axisStyle?.copyWith(fontWeight: FontWeight.w600),
+              ),
+            ),
+          ),
       ],
     );
   }

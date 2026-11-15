@@ -443,6 +443,15 @@ void main() {
     expect(find.byType(LoginScreen), findsOneWidget);
   });
 
+  testWidgets('A kept sign-in skips the sign-in page', (tester) async {
+    await tester.pumpWidget(SmartLabApp(auth: FakeAuth(savedSession: true)));
+    await tester.pump(const Duration(milliseconds: 2200));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.byType(LoginScreen), findsNothing);
+    expect(find.byType(MainShell), findsOneWidget);
+  });
+
   testWidgets('Sign-in rejects an empty password', (tester) async {
     await passSplash(tester);
 

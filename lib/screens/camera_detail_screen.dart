@@ -4,6 +4,7 @@ import '../models/lab_models.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/camera_view.dart';
+import '../widgets/live_camera_view.dart';
 import '../widgets/sensor_status_card.dart';
 import '../widgets/ui_kit.dart';
 
@@ -38,7 +39,12 @@ class CameraDetailScreen extends StatelessWidget {
           children: [
             Stack(
               children: [
-                CameraSurface(feed: feed, aspectRatio: 16 / 9),
+                // Near-live video while the board is reachable on this Wi-Fi;
+                // otherwise the latest photo from the cloud.
+                if (state.cameraLiveUrl case final url?)
+                  LiveCameraView(url: url, fallback: feed)
+                else
+                  CameraSurface(feed: feed, aspectRatio: 16 / 9),
                 // Expand rather than filling the page by default, so the
                 // diagnostics below stay reachable without scrolling.
                 Positioned(
@@ -226,7 +232,14 @@ class _FullscreenCamera extends StatelessWidget {
       body: Center(
         child: Padding(
           padding: const EdgeInsets.all(12),
-          child: CameraSurface(feed: feed, aspectRatio: 4 / 3),
+          child: switch (LabScope.of(context).cameraLiveUrl) {
+            final url? => LiveCameraView(
+              url: url,
+              fallback: feed,
+              aspectRatio: 4 / 3,
+            ),
+            null => CameraSurface(feed: feed, aspectRatio: 4 / 3),
+          },
         ),
       ),
     );

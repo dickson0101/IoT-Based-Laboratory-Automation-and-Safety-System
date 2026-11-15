@@ -303,13 +303,16 @@ class _AccountCard extends StatelessWidget {
                 ],
               ),
             ),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton(
-                onPressed: onManagePeople,
-                child: const Text('Switch account'),
+            // With real accounts, switching means Sign out below; the
+            // People page is for administrators managing others.
+            if (!LabScope.of(context).liveAccounts)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: onManagePeople,
+                  child: const Text('Switch account'),
+                ),
               ),
-            ),
           ],
         ),
       ),

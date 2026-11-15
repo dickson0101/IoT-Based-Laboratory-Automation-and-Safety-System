@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../data/app_auth.dart';
 import '../models/lab_models.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
@@ -147,7 +148,11 @@ class PeopleScreen extends StatelessWidget {
                 canManage: canManage,
                 onEdit: () => _edit(context, user: user),
                 onRemove: () => _confirmRemove(context, user),
-                onSignIn: () => _signIn(context, user),
+                // Real accounts change hands by signing out and in with
+                // the person's own password, never from here.
+                onSignIn: state.liveAccounts
+                    ? null
+                    : () => _signIn(context, user),
               ),
               const SizedBox(height: 10),
             ],
@@ -187,7 +192,7 @@ class _PersonCard extends StatelessWidget {
   final bool canManage;
   final VoidCallback onEdit;
   final VoidCallback onRemove;
-  final VoidCallback onSignIn;
+  final VoidCallback? onSignIn;
 
   @override
   Widget build(BuildContext context) {
@@ -306,7 +311,7 @@ class _PersonCard extends StatelessWidget {
             const SizedBox(height: 4),
             Row(
               children: [
-                if (!user.isSignedIn && canManage)
+                if (!user.isSignedIn && canManage && onSignIn != null)
                   TextButton(
                     onPressed: onSignIn,
                     child: const Text('Sign in as'),
@@ -381,8 +386,14 @@ class _UserFormState extends State<_UserForm> {
   );
   final _password = TextEditingController();
   late UserRole _role = widget.user?.role ?? UserRole.technician;
+  bool _saving = false;
+  String? _error;
 
   bool get _isNew => widget.user == null;
+
+  /// With real accounts, a new person gets a sign-in account of their own;
+  /// otherwise the password field is only part of the demo.
+  bool get _createsAccount => _isNew && widget.state.liveAccounts;
 
   @override
   void dispose() {
@@ -393,12 +404,32 @@ class _UserFormState extends State<_UserForm> {
     super.dispose();
   }
 
-  void _save() {
+  Future<void> _save() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
     final name = _name.text.trim();
     if (_isNew) {
+      String? accountId;
+      if (_createsAccount) {
+        setState(() {
+          _saving = true;
+          _error = null;
+        });
+        try {
+          accountId = await AuthScope.of(context)
+              .createAccount(_email.text.trim(), _password.text);
+        } on SignInFailure catch (e) {
+          if (!mounted) return;
+          setState(() {
+            _saving = false;
+            _error = e.message;
+          });
+          return;
+        }
+        if (!mounted) return;
+      }
       widget.state.addUser(
+        id: accountId,
         name: name,
         email: _email.text.trim(),
         role: _role,
@@ -536,7 +567,16 @@ class _UserFormState extends State<_UserForm> {
                   hintText: _isNew
                       ? 'Set a sign-in password'
                       : 'Leave blank to keep the current one',
+                  helperText: _createsAccount
+                      ? 'At least 6 characters. Give it to the person; they '
+                            'sign in with this email and password.'
+                      : null,
+                  helperMaxLines: 3,
                 ),
+                validator: (value) =>
+                    _createsAccount && (value ?? '').length < 6
+                    ? 'Use at least 6 characters.'
+                    : null,
               ),
               const SizedBox(height: 20),
 
@@ -577,12 +617,25 @@ class _UserFormState extends State<_UserForm> {
                   const SizedBox(width: 12),
                   Expanded(
                     child: FilledButton(
-                      onPressed: _save,
-                      child: Text(_isNew ? 'Add' : 'Save'),
+                      onPressed: _saving ? null : _save,
+                      child: Text(
+                        _saving
+                            ? 'Creating…'
+                            : _isNew
+                            ? 'Add'
+                            : 'Save',
+                      ),
                     ),
                   ),
                 ],
               ),
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  _error!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ],
             ],
           ),
         ),

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../data/mock_data.dart';
 import '../logic/decision_engine.dart';
 import '../logic/environment_score.dart';
+import '../logic/timetable_csv.dart';
 import '../models/device_reading.dart';
 import '../models/lab_models.dart';
 
@@ -17,7 +18,14 @@ import '../models/lab_models.dart';
 /// system they would arrive from the controller; here they can be moved by
 /// hand from the simulation screen so the decision logic can be demonstrated.
 class LabState extends ChangeNotifier {
-  LabState() {
+  /// [demoData] seeds the built-in example alerts and timetable, for the
+  /// tests and the screenshot preview. The real app starts with neither and
+  /// loads the shared ones from the cloud, so nothing fake ever shows up.
+  LabState({bool demoData = true}) {
+    if (!demoData) {
+      alerts.clear();
+      schedule.clear();
+    }
     // The smoke reading and the smoke alert describe one event, so they start
     // in agreement: an unresolved safety alert means smoke is still present.
     smokeDetected = alerts.any(
@@ -30,6 +38,10 @@ class LabState extends ChangeNotifier {
   final List<AlertItem> alerts = MockData.alerts();
   final List<EquipmentItem> equipment = MockData.equipment();
   final List<LabUser> users = MockData.users();
+
+  /// The weekly timetable: 0 is Monday ... 6 is Sunday, each day's classes
+  /// in start-time order. The same week repeats.
+  final Map<int, List<ScheduleEntry>> schedule = MockData.schedule();
 
   /// The camera on the installed board. One board is in scope for this
   /// project, so there is one view. Until the board sends a photo this is the
@@ -63,6 +75,10 @@ class LabState extends ChangeNotifier {
   /// The current view of one camera, for screens opened with an older copy.
   CameraFeed cameraById(String id) =>
       cameras.firstWhere((c) => c.id == id, orElse: () => cameras.first);
+
+  /// Where the board serves a fresh picture on the local network, e.g.
+  /// http://10.23.199.123/capture; null until the board reports it.
+  String? cameraLiveUrl;
 
   Uint8List? cameraSnapshot;
   DateTime? cameraCapturedAt;
@@ -185,14 +201,15 @@ class LabState extends ChangeNotifier {
       value: temperatureC.toStringAsFixed(1),
       unit: '°C',
       icon: Icons.thermostat_outlined,
+      // A warm room is normal here; only the danger level is a problem.
       status: temperatureC >= criticalTemperature
           ? StatusLevel.critical
-          : temperatureC >= warningTemperature
-          ? StatusLevel.warning
           : StatusLevel.normal,
-      detail: temperatureC >= warningTemperature
-          ? 'Above the ${warningTemperature.toStringAsFixed(0)} °C warning threshold'
-          : 'Below ${warningTemperature.toStringAsFixed(0)} °C warning threshold',
+      detail: temperatureC >= criticalTemperature
+          ? 'Above the ${criticalTemperature.toStringAsFixed(0)} °C danger level'
+          : temperatureC >= warningTemperature
+          ? 'Cooling runs above ${warningTemperature.toStringAsFixed(0)} °C'
+          : 'Below the ${warningTemperature.toStringAsFixed(0)} °C cooling level',
     ),
     SensorReading(
       label: 'Humidity',
@@ -304,10 +321,14 @@ class LabState extends ChangeNotifier {
     );
     if (alreadyOpen) return;
 
+    final mv = smokeMilliVolts;
+    final now = DateTime.now();
     alerts.insert(
       0,
       AlertItem(
-        id: 'al-smoke-${DateTime.now().millisecondsSinceEpoch}',
+        // One id per minute, so two phones raising the same event share a
+        // record instead of creating two.
+        id: 'smoke-${alertMinuteKey(now)}',
         title: 'Smoke detected',
         description:
             'The smoke sensor reading passed the configured safety '
@@ -316,24 +337,176 @@ class LabState extends ChangeNotifier {
         category: AlertCategory.safety,
         level: StatusLevel.critical,
         lab: lab.name,
-        timestamp: _clockLabel(),
-        reading: 'Sensitivity set to ${smokeSensitivity.toStringAsFixed(0)}%',
+        timestamp: clockLabel(now),
+        reading: mv == null
+            ? 'Sensitivity set to ${smokeSensitivity.toStringAsFixed(0)}%'
+            : 'MQ-2 reading $mv mV (alarm at $smokeAlarmMilliVolts mV)',
+        createdAt: now,
       ),
     );
   }
 
-  /// A wall-clock label in the same shape as the seeded records.
-  String _clockLabel() {
+  /// Raises or resolves the temperature alert for a new reading.
+  ///
+  /// A warm room is ordinary in Malaysia, so passing the cooling level only
+  /// switches the cooling on; it raises no alert. Only the danger level,
+  /// which a normal room never reaches (overheating equipment or a fire),
+  /// raises a red alert. Dropping two degrees below it resolves the alert, so
+  /// a reading hovering on the line does not flicker.
+  void _checkTemperature() {
+    final t = temperatureC;
+    final open = alerts
+        .where((a) => a.category == AlertCategory.temperature && !a.resolved)
+        .firstOrNull;
+
+    if (t < criticalTemperature) {
+      if (open != null && t < criticalTemperature - 2) open.resolved = true;
+      return;
+    }
+    if (open != null) return; // already raised
+
     final now = DateTime.now();
-    final hour12 = now.hour % 12 == 0 ? 12 : now.hour % 12;
-    final minute = now.minute.toString().padLeft(2, '0');
-    return 'Today, $hour12:$minute ${now.hour < 12 ? 'AM' : 'PM'}';
+    alerts.insert(
+      0,
+      AlertItem(
+        id: 'temp-critical-${alertMinuteKey(now)}',
+        title: 'Temperature danger',
+        description:
+            'Room temperature passed the danger level. Check for a fire or '
+            'overheating equipment.',
+        category: AlertCategory.temperature,
+        level: StatusLevel.critical,
+        lab: lab.name,
+        timestamp: clockLabel(now),
+        reading:
+            '${t.toStringAsFixed(1)} °C '
+            '(danger level ${criticalTemperature.toStringAsFixed(0)} °C)',
+        createdAt: now,
+      ),
+    );
+  }
+
+  /// Year to minute, e.g. 202611081542, for alert ids.
+  static String alertMinuteKey(DateTime t) =>
+      '${t.year}${_two(t.month)}${_two(t.day)}${_two(t.hour)}${_two(t.minute)}';
+
+  static String _two(int n) => n.toString().padLeft(2, '0');
+
+  /// A wall-clock label, "Today, 3:42 PM" or "8 Nov, 3:42 PM".
+  static String clockLabel(DateTime time) {
+    final now = DateTime.now();
+    final hour12 = time.hour % 12 == 0 ? 12 : time.hour % 12;
+    final minute = _two(time.minute);
+    final clock = '$hour12:$minute ${time.hour < 12 ? 'AM' : 'PM'}';
+    final sameDay =
+        time.year == now.year && time.month == now.month && time.day == now.day;
+    if (sameDay) return 'Today, $clock';
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    return '${time.day} ${months[time.month - 1]}, $clock';
+  }
+
+  /// Replaces the alert list with the shared one from the cloud.
+  ///
+  /// Alerts raised here but not stored yet are kept so they are not lost;
+  /// the built-in demo alerts (no [AlertItem.createdAt]) are dropped.
+  void syncAlerts(List<AlertItem> stored) {
+    final storedIds = {for (final a in stored) a.id};
+    final pendingLocal = [
+      for (final a in alerts)
+        if (a.createdAt != null && !storedIds.contains(a.id)) a,
+    ];
+    alerts
+      ..clear()
+      ..addAll([...pendingLocal, ...stored]);
+    // Until the board reports, the smoke state follows the stored alerts
+    // rather than the demo data it started from.
+    if (liveUpdatedAt == null) {
+      smokeDetected = alerts.any(
+        (a) => a.category == AlertCategory.safety && !a.resolved,
+      );
+      _runAutomation();
+    }
+    notifyListeners();
   }
 
   void setClassInProgress(bool value) {
     classInProgress = value;
     _runAutomation();
     notifyListeners();
+  }
+
+  // --- Timetable -----------------------------------------------------------
+
+  /// Adds a class to [day], or replaces the one with the same id.
+  void putClass(int day, ScheduleEntry entry) {
+    final list = [...?schedule[day]];
+    final index = list.indexWhere((e) => e.id == entry.id);
+    if (index >= 0) {
+      list[index] = entry;
+    } else {
+      list.add(entry);
+    }
+    list.sort(_byStart);
+    schedule[day] = list;
+    notifyListeners();
+  }
+
+  void removeClass(int day, String id) {
+    schedule[day] = [
+      for (final e in schedule[day] ?? const <ScheduleEntry>[])
+        if (e.id != id) e,
+    ];
+    notifyListeners();
+  }
+
+  /// Replaces the whole week, e.g. from an imported file or the cloud copy.
+  void setSchedule(Map<int, List<ScheduleEntry>> week) {
+    schedule
+      ..clear()
+      ..addAll({
+        for (final entry in week.entries)
+          entry.key: [...entry.value]..sort(_byStart),
+      });
+    notifyListeners();
+  }
+
+  /// Adds every class in [week] to the existing timetable.
+  void addToSchedule(Map<int, List<ScheduleEntry>> week) {
+    for (final entry in week.entries) {
+      schedule[entry.key] = [...?schedule[entry.key], ...entry.value]
+        ..sort(_byStart);
+    }
+    notifyListeners();
+  }
+
+  static int _byStart(ScheduleEntry a, ScheduleEntry b) =>
+      (TimetableCsv.minutesOf(a.startTime) ?? 0).compareTo(
+        TimetableCsv.minutesOf(b.startTime) ?? 0,
+      );
+
+  /// Works out from the timetable whether a class is on at [now] and how
+  /// long until the next one starts today, which the automation rules use
+  /// to prepare the room and to keep it running during a class.
+  void updateClassTiming(DateTime now) {
+    final today = schedule[now.weekday - 1] ?? const <ScheduleEntry>[];
+    final minute = now.hour * 60 + now.minute;
+    var inClass = false;
+    int? untilNext;
+    for (final e in today) {
+      final start = TimetableCsv.minutesOf(e.startTime);
+      final end = TimetableCsv.minutesOf(e.endTime);
+      if (start == null || end == null) continue;
+      if (start <= minute && minute < end) inClass = true;
+      if (start > minute && (untilNext == null || start - minute < untilNext)) {
+        untilNext = start - minute;
+      }
+    }
+    classInProgress = inClass;
+    // No more classes today counts as a long way off.
+    minutesUntilNextClass = untilNext ?? 24 * 60;
   }
 
   void setMinutesUntilNextClass(int value) {
@@ -344,10 +517,12 @@ class LabState extends ChangeNotifier {
 
   // --- Readings from the controller ----------------------------------------
 
-  /// MQ-2 output at or above this counts as smoke. Provisional: clean air
-  /// reads about 100-180 mV, and the value is to be re-tuned once the 10 kΩ
-  /// divider resistors are fitted.
-  static const int smokeAlarmMilliVolts = 400;
+  /// MQ-2 output at or above this counts as smoke. Set from a gas test with
+  /// the 10 kΩ divider: clean air read 526-616 mV, a 2 s puff of lighter gas
+  /// read 2,036 mV within seconds and peaked at 2,596 mV. 1,200 mV is about
+  /// twice the clean-air level, so humidity drift does not trip it but gas
+  /// does at once.
+  static const int smokeAlarmMilliVolts = 1200;
 
   /// When the last reading from the ESP32 was taken; null until one arrives,
   /// which means the values on screen are still the built-in demo values.
@@ -382,6 +557,7 @@ class LabState extends ChangeNotifier {
   void applyDeviceReading(DeviceReading reading) {
     liveUpdatedAt = reading.recordedAt;
     smokeMilliVolts = reading.smokeMilliVolts;
+    updateClassTiming(DateTime.now());
     recentReadings.add(reading);
     if (recentReadings.length > _recentLimit) recentReadings.removeAt(0);
 
@@ -412,6 +588,8 @@ class LabState extends ChangeNotifier {
       minutesEmpty = minutesInState;
       minutesOccupied = 0;
     }
+
+    if (reading.temperatureC != null) _checkTemperature();
 
     final smoke = reading.smokeMilliVolts >= smokeAlarmMilliVolts;
     if (smoke != smokeDetected) {
@@ -553,7 +731,45 @@ class LabState extends ChangeNotifier {
   /// Whoever is signed in. Falls back to the first account so the app always
   /// has somebody to attribute an action to.
   LabUser get currentUser =>
-      users.firstWhere((u) => u.isSignedIn, orElse: () => users.first);
+      users.where((u) => u.isSignedIn).firstOrNull ??
+      users.firstOrNull ??
+      _guest;
+
+  /// Stands in before the signed-in person's profile has loaded, with the
+  /// least access, so nothing is ever allowed by accident.
+  static final _guest = LabUser(
+    id: 'guest',
+    name: 'Guest',
+    email: '',
+    role: UserRole.viewer,
+    isSignedIn: true,
+  );
+
+  /// True once the people list comes from real accounts in the cloud. The
+  /// demo-only "Sign in as" switch is hidden then: changing who you are means
+  /// signing out and in with your own password.
+  bool liveAccounts = false;
+
+  /// Makes [me], the profile of the account that just signed in, the person
+  /// using the app. Their role decides what they may do.
+  void setAccount(LabUser me) {
+    liveAccounts = true;
+    users.removeWhere((u) => u.id == me.id);
+    for (final u in users) {
+      u.isSignedIn = false;
+    }
+    users.insert(0, me..isSignedIn = true);
+    notifyListeners();
+  }
+
+  /// Replaces the people list with the accounts stored in the cloud.
+  void syncUsers(List<LabUser> stored, {required String myId}) {
+    liveAccounts = true;
+    users
+      ..clear()
+      ..addAll([for (final u in stored) u..isSignedIn = u.id == myId]);
+    notifyListeners();
+  }
 
   /// Whether the signed-in account may operate equipment.
   bool get canControl => currentUser.role.canControlEquipment;
@@ -576,15 +792,18 @@ class LabState extends ChangeNotifier {
     return true;
   }
 
+  /// Adds a person. [id] is their account id when a real account was just
+  /// created for them.
   void addUser({
     required String name,
     required String email,
     required UserRole role,
     String phone = '',
+    String? id,
   }) {
     users.add(
       LabUser(
-        id: 'user-${DateTime.now().microsecondsSinceEpoch}',
+        id: id ?? 'user-${DateTime.now().microsecondsSinceEpoch}',
         name: name,
         email: email,
         role: role,

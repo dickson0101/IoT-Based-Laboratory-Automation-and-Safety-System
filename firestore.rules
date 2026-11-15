@@ -1,0 +1,105 @@
+rules_version = '2';
+
+// Who may read and change what in the Smart Lab database.
+//
+// Every signed-in account has a profile at users/{uid} with a role:
+//   administrator - everything, including people and roles
+//   technician    - operates equipment, acknowledges alerts, edits timetable
+//   viewer        - the Lecturer role: reads everything, changes nothing
+//   device        - the ESP32's own sign-in: writes readings, reads commands
+//
+// An account with no profile can do nothing except create its own profile,
+// and only with the lowest role. Roles are raised by an administrator (the
+// first one is set by hand in the Firebase console).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function profile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function hasProfile() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function hasRole(roles) {
+      return hasProfile() && profile().role in roles;
+    }
+
+    function isMember() {
+      return hasProfile();
+    }
+
+    function isAdmin() {
+      return hasRole(['administrator']);
+    }
+
+    function isStaff() {
+      return hasRole(['administrator', 'technician']);
+    }
+
+    // The board. An administrator may also run the board's account while
+    // testing, so their writes are accepted too.
+    function isBoard() {
+      return hasRole(['device', 'administrator']);
+    }
+
+    // --- People ---------------------------------------------------------
+    match /users/{uid} {
+      allow read: if isMember() || (signedIn() && request.auth.uid == uid);
+      // Anyone may create their own profile, but only as a Lecturer.
+      allow create: if (signedIn()
+                        && request.auth.uid == uid
+                        && request.resource.data.role == 'viewer')
+                    || isAdmin();
+      allow update, delete: if isAdmin();
+    }
+
+    match /labs/{lab} {
+      // --- Written by the board, read by everyone -----------------------
+      match /status/{doc} {
+        allow read: if isMember();
+        allow write: if isBoard();
+      }
+      match /readings/{doc} {
+        allow read: if isMember();
+        allow write: if isBoard();
+      }
+      match /camera/{doc} {
+        allow read: if isMember();
+        allow write: if isBoard();
+      }
+
+      // --- Commands for the board's outputs -----------------------------
+      match /control/{doc} {
+        allow read: if isMember();
+        allow write: if isStaff();
+      }
+
+      // --- Which device is wired to which output -------------------------
+      match /devices/{doc} {
+        allow read: if isMember();
+        allow write: if isAdmin();
+      }
+
+      // --- Alerts: any member's app may raise one from the live readings;
+      //     only staff may acknowledge, resolve or delete ---------------------
+      match /alerts/{doc} {
+        allow read: if isMember();
+        allow create: if isMember();
+        allow update, delete: if isStaff();
+      }
+
+      // --- Weekly timetable ----------------------------------------------
+      match /timetable/{doc} {
+        allow read: if isMember();
+        allow write: if isStaff();
+      }
+    }
+  }
+}

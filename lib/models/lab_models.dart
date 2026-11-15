@@ -207,7 +207,12 @@ class AlertItem {
     required this.reading,
     this.acknowledged = false,
     this.resolved = false,
+    this.createdAt,
+    this.acknowledgedBy,
   });
+
+  /// When it was raised; null for the built-in demo alerts.
+  final DateTime? createdAt;
 
   final String id;
   final String title;
@@ -329,7 +334,7 @@ extension UserRoleDisplay on UserRole {
   String get label => switch (this) {
     UserRole.administrator => 'Administrator',
     UserRole.technician => 'Technician',
-    UserRole.viewer => 'Viewer',
+    UserRole.viewer => 'Lecturer',
   };
 
   String get description => switch (this) {

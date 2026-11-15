@@ -1,15 +1,17 @@
 import 'package:flutter/material.dart';
 
-import '../data/mock_data.dart';
-import '../state/lab_state.dart';
+import '../data/reading_history.dart';
+import '../logic/history_buckets.dart';
+import '../models/device_reading.dart';
 import '../models/lab_models.dart';
+import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/bar_chart.dart';
-import '../widgets/ui_kit.dart';
 import '../widgets/sensor_status_card.dart';
+import '../widgets/ui_kit.dart';
 
-/// Static history page. Trends are drawn with plain containers so that no
-/// charting package is required.
+/// What the room did over the last hour or today, from the records the
+/// controller stores once a minute, plus the alerts raised in that time.
 class HistoryScreen extends StatefulWidget {
   const HistoryScreen({super.key});
 
@@ -18,16 +20,33 @@ class HistoryScreen extends StatefulWidget {
 }
 
 class _HistoryScreenState extends State<HistoryScreen> {
-  String _range = MockData.dateRanges.first;
-  String _category = MockData.sensorCategories.first;
+  HistoryRange _range = HistoryRange.today;
+  HistoryMetric _metric = HistoryMetric.temperature;
+  late Future<List<DeviceReading>> _records = _load();
+
+  Future<List<DeviceReading>> _load() =>
+      loadReadings(since: _range.start(DateTime.now()));
+
+  void _setRange(HistoryRange range) {
+    setState(() {
+      _range = range;
+      _records = _load();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final muted = AppTheme.muted(context);
-
     return Scaffold(
-      appBar: AppBar(title: const Text('History and Logs')),
+      appBar: AppBar(
+        title: const Text('History and Logs'),
+        actions: [
+          IconButton(
+            onPressed: () => setState(() => _records = _load()),
+            tooltip: 'Refresh',
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
       body: SafeArea(
         top: false,
         child: ListView(
@@ -41,26 +60,26 @@ class _HistoryScreenState extends State<HistoryScreen> {
               children: [
                 LayoutBuilder(
                   builder: (context, constraints) {
-                    final dateField = _FilterField(
+                    final rangeField = _FilterField<HistoryRange>(
                       label: 'Date range',
                       value: _range,
-                      options: MockData.dateRanges,
-                      onChanged: (value) => setState(() => _range = value),
+                      options: HistoryRange.values,
+                      labelOf: (r) => r.label,
+                      onChanged: _setRange,
                     );
-                    final sensorField = _FilterField(
+                    final sensorField = _FilterField<HistoryMetric>(
                       label: 'Sensor',
-                      value: _category,
-                      options: MockData.sensorCategories,
-                      onChanged: (value) => setState(() => _category = value),
+                      value: _metric,
+                      options: HistoryMetric.values,
+                      labelOf: (m) => m.label,
+                      onChanged: (m) => setState(() => _metric = m),
                     );
-                    // Both series are drawn below; this filter narrows the
-                    // log rather than swapping the chart.
 
                     // Side by side only when both fields stay legible.
                     if (constraints.maxWidth < 380) {
                       return Column(
                         children: [
-                          dateField,
+                          rangeField,
                           const SizedBox(height: 14),
                           sensorField,
                         ],
@@ -69,7 +88,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     return Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(child: dateField),
+                        Expanded(child: rangeField),
                         const SizedBox(width: 14),
                         Expanded(child: sensorField),
                       ],
@@ -79,106 +98,89 @@ class _HistoryScreenState extends State<HistoryScreen> {
               ],
             ),
             const SizedBox(height: 20),
-            SectionCard(
-              title: 'Temperature',
-              action: Text(
-                _range,
-                style: theme.textTheme.bodySmall?.copyWith(color: muted),
-              ),
-              padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
-              children: const [_TrendChart(showTemperature: true)],
-            ),
-            const SizedBox(height: 20),
-            SectionCard(
-              title: 'Occupancy',
-              action: Text(
-                _range,
-                style: theme.textTheme.bodySmall?.copyWith(color: muted),
-              ),
-              padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
-              children: const [_TrendChart(showTemperature: false)],
-            ),
-            const SizedBox(height: 26),
-            SectionCard(
-              title: 'Daily summary',
-              children: ruledList(context, const [
-                DataRow2(
-                  label: 'Peak temperature',
-                  value: '29.5 °C',
-                  emphasis: true,
-                  trailing: StatusPill(
-                    level: StatusLevel.warning,
-                    text: 'High',
-                  ),
-                ),
-                DataRow2(
-                  label: 'Peak occupancy',
-                  value: '22 people',
-                  emphasis: true,
-                  trailing: StatusPill(
-                    level: StatusLevel.normal,
-                    text: 'Normal',
-                  ),
-                ),
-                DataRow2(label: 'Average temperature', value: '25.9 °C'),
-                DataRow2(label: 'Vacant duration', value: '3 h 40 min'),
-              ]),
-            ),
-            const SizedBox(height: 26),
-            SectionHeader(
-              title: 'System action log',
-              action: Text(
-                '${MockData.systemLog.length} entries',
-                style: theme.textTheme.bodySmall?.copyWith(color: muted),
-              ),
-            ),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(14, 4, 14, 4),
-                child: Column(
-                  children: ruledList(context, [
-                    for (final entry in MockData.systemLog.reversed)
-                      _LogRow(entry: entry),
-                  ]),
-                ),
-              ),
-            ),
-            const SizedBox(height: 26),
-            SectionCard(
-              title: 'Alert history',
-              children: ruledList(context, [
-                for (final alert in LabScope.of(context).alerts)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+            FutureBuilder<List<DeviceReading>>(
+              future: _records,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState != ConnectionState.done) {
+                  return const Padding(
+                    padding: EdgeInsets.all(32),
+                    child: Center(child: CircularProgressIndicator()),
+                  );
+                }
+                if (snapshot.hasError) {
+                  return _Notice(
+                    icon: Icons.cloud_off_outlined,
+                    text:
+                        'Records could not be loaded. Check the connection '
+                        'and tap refresh.',
+                  );
+                }
+                final records = snapshot.data ?? const <DeviceReading>[];
+                if (records.isEmpty) {
+                  return _Notice(
+                    icon: Icons.hourglass_empty,
+                    text:
+                        'No records for ${_range.label.toLowerCase()} yet. '
+                        'The board stores one every minute while it is '
+                        'connected.',
+                  );
+                }
+                return Column(
+                  children: [
+                    SectionCard(
+                      title: _metric.label,
+                      action: Text(
+                        _range.label,
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: AppTheme.muted(context)),
+                      ),
+                      padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
                       children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                alert.title,
-                                style: theme.textTheme.bodyLarge?.copyWith(
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                alert.timestamp,
-                                style: theme.textTheme.bodySmall?.copyWith(
-                                  color: muted,
-                                ),
-                              ),
-                            ],
-                          ),
+                        _TrendChart(
+                          buckets: bucketReadings(records, _range, _metric),
+                          metric: _metric,
+                          range: _range,
                         ),
-                        const SizedBox(width: 12),
-                        StatusPill(level: alert.level, text: alert.statusLabel),
                       ],
                     ),
-                  ),
-              ]),
+                    const SizedBox(height: 20),
+                    _Summary(records: records, range: _range),
+                  ],
+                );
+              },
+            ),
+            const SizedBox(height: 26),
+            _AlertHistory(alerts: LabScope.of(context).alerts),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A short message in place of the chart.
+class _Notice extends StatelessWidget {
+  const _Notice({required this.icon, required this.text});
+
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final muted = AppTheme.muted(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Row(
+          children: [
+            Icon(icon, color: muted),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Text(
+                text,
+                style: Theme.of(context).textTheme.bodyMedium
+                    ?.copyWith(color: muted),
+              ),
             ),
           ],
         ),
@@ -187,21 +189,125 @@ class _HistoryScreenState extends State<HistoryScreen> {
   }
 }
 
-/// Simple bar presentation drawn with sized containers.
+/// Counts that answer "how was the room used": each record is one minute.
+class _Summary extends StatelessWidget {
+  const _Summary({required this.records, required this.range});
+
+  final List<DeviceReading> records;
+  final HistoryRange range;
+
+  static String _duration(int minutes) =>
+      minutes < 60 ? '$minutes min' : '${minutes ~/ 60} h ${minutes % 60} min';
+
+  @override
+  Widget build(BuildContext context) {
+    final inUse = records.where((r) => r.radarPresent || r.pirMotion).length;
+    final temps = [for (final r in records) ?r.temperatureC];
+    final peakTemp = temps.isEmpty
+        ? null
+        : temps.reduce((a, b) => a > b ? a : b);
+    final lab = LabScope.of(context);
+    final hot = peakTemp != null && peakTemp >= lab.criticalTemperature;
+
+    return SectionCard(
+      title: 'Summary · ${range.label.toLowerCase()}',
+      children: ruledList(context, [
+        DataRow2(
+          label: 'Peak temperature',
+          value: peakTemp == null ? '—' : '${peakTemp.toStringAsFixed(1)} °C',
+          emphasis: true,
+          trailing: StatusPill(
+            level: hot ? StatusLevel.critical : StatusLevel.normal,
+            text: hot ? 'Danger' : 'Normal',
+          ),
+        ),
+        DataRow2(label: 'In use', value: _duration(inUse)),
+        DataRow2(label: 'Empty', value: _duration(records.length - inUse)),
+        DataRow2(label: 'Records', value: '${records.length}'),
+      ]),
+    );
+  }
+}
+
+/// The alerts on record, newest first.
+class _AlertHistory extends StatelessWidget {
+  const _AlertHistory({required this.alerts});
+
+  final List<AlertItem> alerts;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = AppTheme.muted(context);
+
+    return SectionCard(
+      title: 'Alert history',
+      children: alerts.isEmpty
+          ? [
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                child: Text(
+                  'No alerts on record.',
+                  style: theme.textTheme.bodyMedium?.copyWith(color: muted),
+                ),
+              ),
+            ]
+          : ruledList(context, [
+              for (final alert in alerts)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              alert.title,
+                              style: theme.textTheme.bodyLarge?.copyWith(
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              alert.acknowledgedBy == null
+                                  ? alert.timestamp
+                                  : '${alert.timestamp} · '
+                                        '${alert.acknowledgedBy}',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      StatusPill(level: alert.level, text: alert.statusLabel),
+                    ],
+                  ),
+                ),
+            ]),
+    );
+  }
+}
+
 /// A labelled dropdown whose label sits above the field rather than floating
 /// on its border, so it can never clip against a container edge.
-class _FilterField extends StatelessWidget {
+class _FilterField<T> extends StatelessWidget {
   const _FilterField({
     required this.label,
     required this.value,
     required this.options,
+    required this.labelOf,
     required this.onChanged,
   });
 
   final String label;
-  final String value;
-  final List<String> options;
-  final ValueChanged<String> onChanged;
+  final T value;
+  final List<T> options;
+  final String Function(T) labelOf;
+  final ValueChanged<T> onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -210,7 +316,7 @@ class _FilterField extends StatelessWidget {
       children: [
         Text(label, style: AppTheme.label(context)),
         const SizedBox(height: 6),
-        DropdownButtonFormField<String>(
+        DropdownButtonFormField<T>(
           initialValue: value,
           isExpanded: true,
           decoration: const InputDecoration(
@@ -220,7 +326,7 @@ class _FilterField extends StatelessWidget {
             for (final option in options)
               DropdownMenuItem(
                 value: option,
-                child: Text(option, overflow: TextOverflow.ellipsis),
+                child: Text(labelOf(option), overflow: TextOverflow.ellipsis),
               ),
           ],
           onChanged: (selected) {
@@ -232,82 +338,81 @@ class _FilterField extends StatelessWidget {
   }
 }
 
-/// The selected series as a proper bar chart, with the peak called out.
+/// The selected reading as a bar chart, with the peak called out.
 class _TrendChart extends StatelessWidget {
-  const _TrendChart({required this.showTemperature});
+  const _TrendChart({
+    required this.buckets,
+    required this.metric,
+    required this.range,
+  });
 
-  final bool showTemperature;
+  final List<HistoryBucket> buckets;
+  final HistoryMetric metric;
+  final HistoryRange range;
+
+  String _format(double v) => metric == HistoryMetric.temperature
+      ? '${v.toStringAsFixed(1)}${metric.unit}'
+      : '${v.toStringAsFixed(0)}${metric.unit}';
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final muted = AppTheme.muted(context);
-    const points = MockData.trend;
+    if (buckets.isEmpty) {
+      return Text(
+        'No ${metric.label.toLowerCase()} readings in this range.',
+        style: theme.textTheme.bodyMedium?.copyWith(color: muted),
+      );
+    }
 
-    final values = [
-      for (final p in points)
-        showTemperature ? p.temperature : p.occupancy.toDouble(),
-    ];
+    final values = [for (final b in buckets) b.value];
     final peak = values.reduce((a, b) => a > b ? a : b);
     final lowest = values.reduce((a, b) => a < b ? a : b);
     final average = values.reduce((a, b) => a + b) / values.length;
-    final unit = showTemperature ? ' °C' : ' people';
+    final peakColor = metric == HistoryMetric.temperature
+        ? StatusLevel.warning.color(context)
+        : theme.colorScheme.primary;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         BarChart(
           data: [
-            for (var i = 0; i < points.length; i++)
+            for (final b in buckets)
               BarDatum(
-                // Hours only; the minutes are always :00 in this series.
-                label: points[i].label.split(':').first,
-                value: values[i],
-                highlight: values[i] == peak,
+                label: b.label,
+                value: b.value,
+                highlight: b.value == peak,
               ),
           ],
-          unit: unit,
+          unit: metric.unit,
           height: 200,
-          highlightColor: showTemperature
-              ? StatusLevel.warning.color(context)
-              : theme.colorScheme.primary,
-          // Occupancy is a count, so zero is a meaningful floor; temperature
-          // is not, and plotting it from zero would flatten the whole series.
-          baselineAtZero: !showTemperature,
+          yAxisTitle: metric == HistoryMetric.occupancy
+              ? '% of time in use'
+              : 'Average ${metric.label.toLowerCase()} (${metric.unit.trim()})',
+          xAxisTitle: range == HistoryRange.lastHour
+              ? 'Time (each bar = 5 minutes)'
+              : 'Hour of the day (each bar = 1 hour)',
+          highlightColor: peakColor,
+          // Shares and counts start at zero; temperature does not, and
+          // plotting it from zero would flatten the whole series.
+          baselineAtZero: metric != HistoryMetric.temperature,
         ),
         const SizedBox(height: 14),
         Divider(height: 1, color: AppTheme.line(context)),
         const SizedBox(height: 12),
         Row(
           children: [
-            _Figure(
-              label: 'Peak',
-              value: showTemperature
-                  ? '${peak.toStringAsFixed(1)} °C'
-                  : peak.toStringAsFixed(0),
-              color: showTemperature
-                  ? StatusLevel.warning.color(context)
-                  : theme.colorScheme.primary,
-            ),
-            _Figure(
-              label: 'Average',
-              value: showTemperature
-                  ? '${average.toStringAsFixed(1)} °C'
-                  : average.toStringAsFixed(1),
-            ),
-            _Figure(
-              label: 'Lowest',
-              value: showTemperature
-                  ? '${lowest.toStringAsFixed(1)} °C'
-                  : lowest.toStringAsFixed(0),
-            ),
+            _Figure(label: 'Peak', value: _format(peak), color: peakColor),
+            _Figure(label: 'Average', value: _format(average)),
+            _Figure(label: 'Lowest', value: _format(lowest)),
           ],
         ),
         const SizedBox(height: 10),
         Text(
-          showTemperature
-              ? 'Hourly room temperature \u00b7 sample readings'
-              : 'People counted each hour \u00b7 sample readings',
+          '${range == HistoryRange.lastHour ? '5-minute' : 'Hourly'} '
+          'averages from the board'
+          '${metric == HistoryMetric.occupancy ? ' · share of time in use' : ''}',
           style: theme.textTheme.bodySmall?.copyWith(color: muted),
         ),
       ],
@@ -338,42 +443,6 @@ class _Figure extends StatelessWidget {
             style: theme.textTheme.titleSmall?.copyWith(
               color: color,
               fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _LogRow extends StatelessWidget {
-  const _LogRow({required this.entry});
-
-  final LogEntry entry;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final muted = AppTheme.muted(context);
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 14),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 52,
-            child: Text(
-              entry.time,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-          Expanded(
-            child: Text(
-              entry.message,
-              style: theme.textTheme.bodyMedium?.copyWith(color: muted),
             ),
           ),
         ],

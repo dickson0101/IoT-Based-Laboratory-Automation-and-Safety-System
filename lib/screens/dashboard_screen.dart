@@ -233,13 +233,8 @@ class _ReadingsGrid extends StatelessWidget {
         max: 40,
         position: state.temperatureC,
         zones: [
-          GaugeZone(15, state.warningTemperature, StatusLevel.normal),
-          GaugeZone(
-            state.warningTemperature,
-            state.criticalTemperature,
-            StatusLevel.warning,
-          ),
-          GaugeZone(state.criticalTemperature, 40, StatusLevel.critical),
+          GaugeZone(-40, state.criticalTemperature, StatusLevel.normal),
+          GaugeZone(state.criticalTemperature, 80, StatusLevel.critical),
         ],
         trend: state.trendOf((r) => r.temperatureC, deadband: 0.3),
         onTap: () => explain('Temperature'),
@@ -249,15 +244,7 @@ class _ReadingsGrid extends StatelessWidget {
         label: 'Humidity',
         value: state.humidityPercent.toStringAsFixed(0),
         unit: '%',
-        min: 0,
-        max: 100,
-        position: state.humidityPercent,
-        // A fixed comfort band; the app has no humidity threshold setting.
-        zones: const [
-          GaugeZone(0, 30, StatusLevel.warning),
-          GaugeZone(30, 70, StatusLevel.normal),
-          GaugeZone(70, 100, StatusLevel.warning),
-        ],
+        // No colour band: 80 % is ordinary in Malaysia and nothing acts on it.
         trend: state.trendOf((r) => r.humidityPercent, deadband: 2),
         onTap: () => explain('Humidity'),
       ),
@@ -266,13 +253,10 @@ class _ReadingsGrid extends StatelessWidget {
         label: 'Light',
         value: '${state.lightLux}',
         unit: ' lux',
-        min: 0,
-        max: 1000,
-        position: state.lightLux.toDouble(),
-        zones: [
-          GaugeZone(0, dark, StatusLevel.warning),
-          GaugeZone(dark, 1000, StatusLevel.normal),
-        ],
+        // A dim room is not a fault: it only tells the lamp to come on.
+        caption: state.lightLux < dark
+            ? 'Dim · lamp turns on'
+            : 'Bright enough',
         trend: state.trendOf((r) => r.lightLux, deadband: 20),
         onTap: () => explain('Light intensity'),
       ),

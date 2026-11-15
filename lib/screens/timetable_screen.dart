@@ -1,6 +1,10 @@
+import 'dart:convert';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../data/mock_data.dart';
+import '../logic/timetable_csv.dart';
 import '../models/lab_models.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
@@ -19,12 +23,11 @@ class TimetableScreen extends StatefulWidget {
 }
 
 class _TimetableScreenState extends State<TimetableScreen> {
-  final Map<int, List<ScheduleEntry>> _schedule = MockData.schedule();
-
   int _selectedDay = 0;
   int _weekOffset = 0;
 
-  List<ScheduleEntry> get _entriesForDay => _schedule[_selectedDay] ?? const [];
+  List<ScheduleEntry> get _entriesForDay =>
+      LabScope.of(context).schedule[_selectedDay] ?? const [];
 
   String get _weekLabel {
     if (_weekOffset == 0) return 'This week';
@@ -101,16 +104,7 @@ class _TimetableScreenState extends State<TimetableScreen> {
     );
     if (result == null || !mounted) return;
 
-    setState(() {
-      final list = List<ScheduleEntry>.from(_entriesForDay);
-      final index = list.indexWhere((e) => e.id == result.id);
-      if (index >= 0) {
-        list[index] = result;
-      } else {
-        list.add(result);
-      }
-      _schedule[_selectedDay] = list;
-    });
+    LabScope.of(context).putClass(_selectedDay, result);
 
     showAppSnackBar(
       context,
@@ -119,6 +113,118 @@ class _TimetableScreenState extends State<TimetableScreen> {
           : '"${result.subject}" updated.',
     );
   }
+
+  /// Reads a CSV file, shows what it found, and replaces or adds to the
+  /// timetable only once the person confirms.
+  Future<void> _importCsv() async {
+    final lab = LabScope.of(context);
+    final PlatformFile? file;
+    try {
+      file = await FilePicker.pickFile(
+        dialogTitle: 'Choose a timetable CSV file',
+        type: FileType.custom,
+        allowedExtensions: const ['csv'],
+      );
+    } catch (error) {
+      if (mounted) showAppSnackBar(context, 'Could not open the file.');
+      return;
+    }
+    if (file == null || !mounted) return;
+
+    final text = utf8.decode(await file.readAsBytes(), allowMalformed: true);
+    final result = TimetableCsv.parse(text, room: lab.lab.name);
+    if (!mounted) return;
+
+    final dayCount = result.schedule.keys.length;
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(
+          result.count == 0
+              ? 'No classes found'
+              : '${result.count} classes on $dayCount '
+                    'day${dayCount == 1 ? '' : 's'}',
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (result.count > 0)
+                const Text(
+                  'Replace the whole timetable with this file, or add these '
+                  'classes to the ones already there?',
+                ),
+              if (result.problems.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text(
+                  '${result.problems.length} '
+                  'row${result.problems.length == 1 ? '' : 's'} skipped:',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 4),
+                for (final problem in result.problems.take(6))
+                  Text(problem, style: const TextStyle(fontSize: 14)),
+                if (result.problems.length > 6)
+                  Text('… and ${result.problems.length - 6} more'),
+              ],
+              if (result.count == 0) ...[
+                const SizedBox(height: 12),
+                const Text(
+                  'Check the file uses the template columns: day, start, '
+                  'end, subject, lecturer, group, enrolled.',
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel'),
+          ),
+          if (result.count > 0) ...[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop('add'),
+              child: const Text('Add'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop('replace'),
+              child: const Text('Replace'),
+            ),
+          ],
+        ],
+      ),
+    );
+    if (choice == null || !mounted) return;
+    if (choice == 'replace') {
+      lab.setSchedule(result.schedule);
+    } else {
+      lab.addToSchedule(result.schedule);
+    }
+    showAppSnackBar(context, '${result.count} classes imported.');
+  }
+
+  Future<void> _saveCsv(String fileName, String text) async {
+    try {
+      await FilePicker.saveFile(
+        dialogTitle: 'Save timetable',
+        fileName: fileName,
+        bytes: utf8.encode(text),
+        mimeType: 'text/csv',
+      );
+    } catch (error) {
+      if (mounted) showAppSnackBar(context, 'Could not save the file.');
+    }
+  }
+
+  Future<void> _exportCsv() => _saveCsv(
+    'timetable.csv',
+    TimetableCsv.export(LabScope.of(context).schedule),
+  );
+
+  Future<void> _downloadTemplate() =>
+      _saveCsv('timetable-template.csv', TimetableCsv.template());
 
   Future<void> _confirmDelete(ScheduleEntry entry) async {
     final confirmed = await showDialog<bool>(
@@ -143,11 +249,7 @@ class _TimetableScreenState extends State<TimetableScreen> {
     );
 
     if (confirmed != true || !mounted) return;
-    setState(() {
-      _schedule[_selectedDay] = _entriesForDay
-          .where((e) => e.id != entry.id)
-          .toList();
-    });
+    LabScope.of(context).removeClass(_selectedDay, entry.id);
     if (!mounted) return;
     showAppSnackBar(context, '"${entry.subject}" removed from the timetable.');
   }
@@ -183,6 +285,38 @@ class _TimetableScreenState extends State<TimetableScreen> {
                   onPressed: () => setState(() => _weekOffset++),
                   icon: const Icon(Icons.chevron_right),
                   tooltip: 'Next week',
+                ),
+                PopupMenuButton<String>(
+                  tooltip: 'Import or export',
+                  icon: const Icon(Icons.more_vert),
+                  onSelected: (action) => switch (action) {
+                    'import' => _importCsv(),
+                    'export' => _exportCsv(),
+                    _ => _downloadTemplate(),
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'import',
+                      child: ListTile(
+                        leading: Icon(Icons.upload_file_outlined),
+                        title: Text('Import CSV'),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'export',
+                      child: ListTile(
+                        leading: Icon(Icons.download_outlined),
+                        title: Text('Export CSV'),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'template',
+                      child: ListTile(
+                        leading: Icon(Icons.description_outlined),
+                        title: Text('Download template'),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
