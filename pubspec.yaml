@@ -1,5 +1,5 @@
 name: lab_monitoring_system
-description: "Smart Lab Administrator - Flutter UI prototype for a university teaching laboratory IoT monitoring system. Demo mode only; no backend or hardware integration."
+description: "Smart Lab: monitoring and automation for a university teaching laboratory."
 # The following line prevents the package from being accidentally published to
 # pub.dev using `flutter pub publish`. This is preferred for private packages.
 publish_to: 'none' # Remove this line if you wish to publish to pub.dev

@@ -120,7 +120,6 @@ class TimetableCsv {
           endTime: clock12(end),
           lecturer: cells[4],
           room: room,
-          status: ScheduleStatus.upcoming,
           group: cells.length > 5 && cells[5].isNotEmpty ? cells[5] : null,
           enrolled: enrolled,
         ),

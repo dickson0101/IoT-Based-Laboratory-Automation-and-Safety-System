@@ -4,57 +4,68 @@ import '../data/app_auth.dart';
 import '../models/lab_models.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/action_feedback.dart';
 import '../widgets/ui_kit.dart';
-import 'diagnostics_screen.dart';
+import 'automation_settings_screen.dart';
+import 'booking_requests_screen.dart';
+import 'demo_screen.dart';
+import 'device_setup_screen.dart';
+import 'health_screen.dart';
 import 'history_screen.dart';
-import 'laboratory_info_screen.dart';
+import 'lab_settings_screen.dart';
 import 'login_screen.dart';
 import 'notification_settings_screen.dart';
-import 'lab_settings_screen.dart';
 import 'people_screen.dart';
-import 'threshold_settings_screen.dart';
 
-/// The Settings tab: the account, the laboratory's details, records, and the
-/// rules behind automation and alerts. The timetable has its own tab.
+Future<void> confirmSignOut(BuildContext context) async {
+  final yes = await confirmAction(
+    context,
+    title: 'Sign out?',
+    message: 'You will be returned to the sign-in screen.',
+    action: 'Sign out',
+  );
+  if (!yes || !context.mounted) return;
+  await signOutNow(context);
+}
+
+Future<void> signOutNow(BuildContext context) async {
+  final auth = AuthScope.of(context);
+  final navigator = Navigator.of(context);
+  await auth.signOut();
+  navigator.pushAndRemoveUntil(
+    MaterialPageRoute<void>(builder: (_) => const LoginScreen()),
+    (route) => false,
+  );
+}
+
+/// The Settings tab. Each role only sees what it can use: lecturers and
+/// students have their own account, staff also the lab's records, and
+/// administrators the set-up.
 class MoreScreen extends StatelessWidget {
   const MoreScreen({super.key});
 
-  void _open(BuildContext context, Widget page) {
-    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
-  }
-
-  Future<void> _signOut(BuildContext context) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Sign out?'),
-        content: const Text('You will be returned to the sign-in screen.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Sign out'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed != true || !context.mounted) return;
-    await AuthScope.of(context).signOut();
-    if (!context.mounted) return;
-    Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute<void>(builder: (_) => const LoginScreen()),
-      (route) => false,
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final muted = AppTheme.muted(context);
+    final lab = LabScope.of(context);
+
+    Widget tile(IconData icon, String title, String subtitle, Widget page) =>
+        _MenuTile(
+          icon: icon,
+          title: title,
+          subtitle: subtitle,
+          onTap: () =>
+              Navigator.of(context)
+                  .push(MaterialPageRoute<void>(builder: (_) => page)),
+        );
+
+    Widget group(String title, List<Widget> tiles) => Padding(
+      padding: const EdgeInsets.only(top: 28),
+      child: SectionCard(
+        title: title,
+        padding: EdgeInsets.zero,
+        children: ruledList(context, tiles),
+      ),
+    );
 
     return Scaffold(
       body: SafeArea(
@@ -66,91 +77,86 @@ class MoreScreen extends StatelessWidget {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
                 children: [
-                  _AccountCard(
-                    onManagePeople: () => _open(context, const PeopleScreen()),
-                  ),
-                  const SizedBox(height: 28),
-                  // Grouped by what a person comes here to do; one line per
-                  // item, the icon and title say enough.
-                  SectionCard(
-                    title: 'Laboratory',
-                    padding: EdgeInsets.zero,
-                    children: ruledList(context, [
-                      _MenuTile(
-                        icon: Icons.meeting_room_outlined,
-                        title: 'Laboratory Information',
-                        hue: AppHue.blue,
-                        onTap: () =>
-                            _open(context, const LaboratoryInfoScreen()),
+                  if (lab.me case final me?) _AccountCard(user: me),
+                  if (lab.isStaff)
+                    group('Records', [
+                      tile(
+                        Icons.history,
+                        'History & reports',
+                        'Alarms, readings and missed classes',
+                        const HistoryScreen(),
                       ),
-                      _MenuTile(
-                        icon: Icons.edit_outlined,
-                        title: 'Laboratory Settings',
-                        hue: AppHue.blue,
-                        onTap: () => _open(context, const LabSettingsScreen()),
+                      tile(
+                        Icons.build_circle_outlined,
+                        'Equipment health',
+                        'What needs repair',
+                        const HealthScreen(),
                       ),
-                      _MenuTile(
-                        icon: Icons.people_outline,
-                        title: 'People',
-                        hue: AppHue.teal,
-                        onTap: () => _open(context, const PeopleScreen()),
+                      if (!lab.isAdmin)
+                        tile(
+                          Icons.people_outline,
+                          'People',
+                          'Who has access',
+                          const PeopleScreen(),
+                        ),
+                    ]),
+                  if (lab.isAdmin) ...[
+                    group('Laboratory', [
+                      tile(
+                        Icons.meeting_room_outlined,
+                        'Laboratory',
+                        'Name, room and booking rules',
+                        const LabSettingsScreen(),
+                      ),
+                      tile(
+                        Icons.event_available_outlined,
+                        'Booking requests',
+                        lab.waitingRequests.isEmpty
+                            ? 'None waiting'
+                            : '${lab.waitingRequests.length} waiting',
+                        const BookingRequestsScreen(),
+                      ),
+                      tile(
+                        Icons.people_outline,
+                        'People',
+                        'Who can sign in and what they can do',
+                        const PeopleScreen(),
+                      ),
+                      tile(
+                        Icons.power_outlined,
+                        'Devices',
+                        'Names and the outputs they use',
+                        const DeviceSetupScreen(),
                       ),
                     ]),
-                  ),
-                  const SizedBox(height: 28),
-                  SectionCard(
-                    title: 'Records',
-                    padding: EdgeInsets.zero,
-                    children: ruledList(context, [
-                      _MenuTile(
-                        icon: Icons.history,
-                        title: 'History and Logs',
-                        hue: AppHue.indigo,
-                        onTap: () => _open(context, const HistoryScreen()),
+                    group('Automation and alerts', [
+                      tile(
+                        Icons.tune_outlined,
+                        'Thresholds',
+                        'Waiting times and alarm levels',
+                        const AutomationSettingsScreen(),
                       ),
-                      _MenuTile(
-                        icon: Icons.report_problem_outlined,
-                        title: 'Diagnostics',
-                        hue: AppHue.orange,
-                        onTap: () => _open(context, const DiagnosticsScreen()),
+                      tile(
+                        Icons.notifications_outlined,
+                        'Notifications',
+                        'Not set up yet',
+                        const NotificationSettingsScreen(),
                       ),
-                    ]),
-                  ),
-                  const SizedBox(height: 28),
-                  SectionCard(
-                    title: 'Automation and alerts',
-                    padding: EdgeInsets.zero,
-                    children: ruledList(context, [
-                      _MenuTile(
-                        icon: Icons.tune_outlined,
-                        title: 'Threshold Settings',
-                        hue: AppHue.rose,
-                        onTap: () =>
-                            _open(context, const ThresholdSettingsScreen()),
-                      ),
-                      _MenuTile(
-                        icon: Icons.notifications_outlined,
-                        title: 'Notification Settings',
-                        hue: AppHue.pink,
-                        onTap: () =>
-                            _open(context, const NotificationSettingsScreen()),
+                      tile(
+                        Icons.play_circle_outline,
+                        'Demo mode',
+                        'Show automation without waiting',
+                        const DemoScreen(),
                       ),
                     ]),
-                  ),
+                  ],
                   const SizedBox(height: 28),
                   Card(
                     child: _MenuTile(
                       icon: Icons.logout,
                       title: 'Sign out',
                       destructive: true,
-                      onTap: () => _signOut(context),
-                    ),
-                  ),
-                  const SizedBox(height: 22),
-                  Center(
-                    child: Text(
-                      'Smart Lab · Version 1.0.0',
-                      style: theme.textTheme.bodySmall?.copyWith(color: muted),
+                      onTap: () => confirmSignOut(context),
                     ),
                   ),
                 ],
@@ -168,16 +174,16 @@ class _MenuTile extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.onTap,
-    this.hue = AppHue.blue,
+    this.subtitle,
     this.destructive = false,
   });
 
   final IconData icon;
   final String title;
-  final VoidCallback onTap;
 
-  /// Tells the items apart at a glance.
-  final AppHue hue;
+  /// One plain line on what the page is for.
+  final String? subtitle;
+  final VoidCallback onTap;
   final bool destructive;
 
   @override
@@ -185,34 +191,34 @@ class _MenuTile extends StatelessWidget {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final muted = AppTheme.muted(context);
-    final color = destructive ? scheme.error : AppTheme.hue(context, hue);
 
     return InkWell(
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
         child: Row(
           children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Icon(icon, size: 22, color: color),
-            ),
-            const SizedBox(width: 14),
+            Icon(icon, size: 24, color: destructive ? scheme.error : muted),
+            const SizedBox(width: 16),
             Expanded(
-              child: Text(
-                title,
-                style: theme.textTheme.bodyLarge?.copyWith(
-                  fontWeight: FontWeight.w600,
-                  color: destructive ? scheme.error : scheme.onSurface,
-                ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: theme.textTheme.bodyLarge?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: destructive ? scheme.error : scheme.onSurface,
+                    ),
+                  ),
+                  if (subtitle case final text?) ...[
+                    const SizedBox(height: 2),
+                    Hint(text),
+                  ],
+                ],
               ),
             ),
-            if (!destructive) Icon(Icons.chevron_right, size: 26, color: muted),
+            if (!destructive) Icon(Icons.chevron_right, size: 24, color: muted),
           ],
         ),
       ),
@@ -220,99 +226,46 @@ class _MenuTile extends StatelessWidget {
   }
 }
 
-/// The signed-in account, with its role and a way to switch or manage people.
+/// The signed-in account and its role.
 class _AccountCard extends StatelessWidget {
-  const _AccountCard({required this.onManagePeople});
+  const _AccountCard({required this.user});
 
-  final VoidCallback onManagePeople;
+  final LabUser user;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final muted = AppTheme.muted(context);
-    final state = LabScope.of(context);
-    final user = state.currentUser;
 
     return Card(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 14, 10, 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        padding: const EdgeInsets.all(14),
+        child: Row(
           children: [
-            Row(
-              children: [
-                CircleAvatar(
-                  radius: 24,
-                  backgroundColor: scheme.primary,
-                  child: Text(
-                    user.initials,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: scheme.onPrimary,
+            UserAvatar(user: user, highlighted: true, radius: 24),
+            const SizedBox(width: 13),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(user.name, style: theme.textTheme.titleMedium),
+                  Text(
+                    user.email,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: AppTheme.muted(context),
                     ),
                   ),
-                ),
-                const SizedBox(width: 13),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(user.name, style: theme.textTheme.titleMedium),
-                      const SizedBox(height: 2),
-                      Text(
-                        user.email,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: muted,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 13),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
-              decoration: BoxDecoration(
-                color: AppTheme.raised(context),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Row(
-                children: [
-                  Icon(
-                    switch (user.role) {
-                      UserRole.administrator => Icons.shield_outlined,
-                      UserRole.technician => Icons.build_outlined,
-                      UserRole.viewer => Icons.visibility_outlined,
-                    },
-                    size: 20,
-                    color: scheme.primary,
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      user.role.label,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
+                  Text(
+                    user.role.label,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: theme.colorScheme.primary,
                     ),
                   ),
                 ],
               ),
             ),
-            // With real accounts, switching means Sign out below; the
-            // People page is for administrators managing others.
-            if (!LabScope.of(context).liveAccounts)
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton(
-                  onPressed: onManagePeople,
-                  child: const Text('Switch account'),
-                ),
-              ),
           ],
         ),
       ),

@@ -1,0 +1,76 @@
+// Pins, timings and limits. The alarm levels are in lib/lab_core (lab_safety.h).
+#pragma once
+
+#include <Arduino.h>
+
+#define LAB_ID "lab-b03"
+#define LAB_LABEL "LAB B-03"
+
+// --- Sensors ----------------------------------------------------------------
+const int PIN_DHT = 21;
+const int PIN_PIR = 14;
+// Still the LD2410C's OUT (HIGH = someone there) until the radar's TX wire is
+// moved here (spec H2); zones come with that.
+const int PIN_RADAR = 47;
+// MQ-2 AO through a 1:1 divider, so the pin sees half of the real voltage.
+const int PIN_MQ2 = 1;
+const int PIN_I2C_SDA = 41;
+const int PIN_I2C_SCL = 42;
+
+// --- Outputs, by slot (the app only ever names a slot) ----------------------
+const int OUTPUT_PINS[] = {
+    39,  // slot 1: Main light
+    38,  // slot 2: Front light
+    2,   // slot 3: Rear light (the onboard LED shares this pin)
+    40,  // slot 4: relay -> fan standing in for the air conditioner (HIGH = on)
+    3,   // slot 5: spare
+};
+
+// --- Panel: buttons read HIGH while pressed ---------------------------------
+const int BUTTON_PINS[] = {
+    19,  // 1: next page
+    20,  // 2: cooling on/off
+    45,  // 3: back to automatic (do not hold it while the board starts)
+    48,  // 4: lights: all -> front -> front + main -> off
+};
+const int BUTTON_COUNT = 4;
+
+// --- Onboard OV5640 -----------------------------------------------------------
+#define CAM_XCLK 15
+#define CAM_SIOD 4
+#define CAM_SIOC 5
+#define CAM_Y2 11
+#define CAM_Y3 9
+#define CAM_Y4 8
+#define CAM_Y5 10
+#define CAM_Y6 12
+#define CAM_Y7 18
+#define CAM_Y8 17
+#define CAM_Y9 16
+#define CAM_VSYNC 6
+#define CAM_HREF 7
+#define CAM_PCLK 13
+
+// --- Timings ----------------------------------------------------------------
+const uint32_t SAFETY_EVERY_MS = 1000;
+const uint32_t DHT_EVERY_MS = 2000;
+const uint32_t WATCHDOG_SECONDS = 10;
+
+// About 8,600 writes and 27,000 reads a day, inside Firestore's free
+// 20,000 and 50,000. Changes are also sent straight away.
+const uint32_t LIVE_EVERY_MS = 15000;
+const uint32_t LIVE_SOONEST_MS = 2000;
+const uint32_t HISTORY_EVERY_MS = 60000;
+const uint32_t PHOTO_EVERY_MS = 60000;
+const uint32_t COMMANDS_EVERY_MS = 10000;
+const uint32_t SCHEDULE_EVERY_MS = 300000;
+const uint32_t RETRY_EVERY_MS = 10000;
+const uint32_t TOKEN_LIFETIME_MS = 50UL * 60 * 1000;
+const int32_t COMMAND_MAX_AGE_S = 120;
+
+// Demo mode: automation waits 20 seconds, and it switches itself off.
+const uint32_t DEMO_WAIT_S = 20;
+const uint32_t DEMO_LASTS_S = 10 * 60;
+
+const int32_t LAB_UTC_OFFSET_S = 8 * 3600;
+const time_t CLOCK_IS_SET_AFTER = 1700000000;

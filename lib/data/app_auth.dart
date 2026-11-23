@@ -109,7 +109,9 @@ class FirebaseAppAuth implements AppAuth {
       return created.user!.uid;
     } on FirebaseAuthException catch (e) {
       throw SignInFailure(switch (e.code) {
-        'email-already-in-use' => 'That email already has an account.',
+        'email-already-in-use' =>
+          'That email already has a sign-in. Delete it in the Firebase '
+              'console, or use another email.',
         'invalid-email' => 'That does not look like an email address.',
         'weak-password' => 'Use a password of at least 6 characters.',
         'network-request-failed' => 'No internet connection.',

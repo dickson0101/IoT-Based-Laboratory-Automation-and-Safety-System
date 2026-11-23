@@ -1,442 +1,485 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lab_monitoring_system/logic/decision_engine.dart';
-import 'package:lab_monitoring_system/logic/environment_score.dart';
+import 'package:lab_monitoring_system/data/lab_backend.dart';
 import 'package:lab_monitoring_system/models/lab_models.dart';
+import 'package:lab_monitoring_system/models/lab_records.dart';
+import 'package:lab_monitoring_system/models/lab_status.dart';
 import 'package:lab_monitoring_system/state/lab_state.dart';
 
+import 'support/example_lab.dart';
+
 void main() {
-  group('LabState', () {
-    test('acknowledging one alert lowers the active count', () {
+  late FakeBackend backend;
+  setUp(() => backend = FakeBackend());
+
+  group('No invented data', () {
+    test('a fresh app knows nothing', () {
       final lab = LabState();
-      final before = lab.activeAlertCount;
-      final target = lab.alerts.firstWhere(
-        (a) => !a.acknowledged && !a.resolved,
-      );
-
-      lab.acknowledgeAlert(target);
-
-      expect(lab.activeAlertCount, before - 1);
-      // Acknowledging records which colleague took it, which is the whole
-      // point of the action.
-      expect(target.acknowledgedBy, lab.currentUser.name);
+      expect(lab.status, isNull);
+      expect(lab.me, isNull);
+      expect(lab.devices, isEmpty);
+      expect(lab.alerts, isEmpty);
+      expect(lab.users, isEmpty);
+      expect(lab.schedule, isEmpty);
+      expect(lab.look, HomeLook.loading);
+      expect(lab.isStaff, isFalse);
     });
 
-    test('acknowledging records whoever is signed in', () {
-      final lab = LabState();
-      final other = lab.users.firstWhere((u) => !u.isSignedIn);
-      lab.signInAs(other);
-
-      final target = lab.alerts.firstWhere(
-        (a) => !a.acknowledged && !a.resolved,
-      );
-      lab.acknowledgeAlert(target);
-
-      expect(target.acknowledgedBy, other.name);
+    test('a board that never uploaded is not safe', () {
+      final lab = LabState(clock: () => exampleNow)..applyNoStatus();
+      expect(lab.look, HomeLook.attention);
+      expect(lab.safety, isNull);
     });
 
-    test('the signed-in account cannot be removed', () {
-      final lab = LabState();
-      final me = lab.currentUser;
-
-      expect(lab.removeUser(me), isFalse);
-      expect(lab.users, contains(me));
-    });
-
-    test('adding a person makes them available to sign in as', () {
-      final lab = LabState();
-      final before = lab.users.length;
-
-      lab.addUser(
-        name: 'Chan Wei',
-        email: 'wei@university.edu',
-        role: UserRole.technician,
-      );
-
-      expect(lab.users.length, before + 1);
-      final added = lab.users.last;
-      lab.signInAs(added);
-      expect(lab.currentUser.name, 'Chan Wei');
-    });
-
-    test('a viewer may not operate equipment', () {
-      final lab = LabState();
-      final viewer = lab.users.firstWhere((u) => u.role == UserRole.viewer);
-      lab.signInAs(viewer);
-
-      expect(lab.canControl, isFalse);
-      expect(lab.canAcknowledge, isFalse);
-    });
-
-    test('editing the laboratory changes what the app reports', () {
-      final lab = LabState();
-
-      final fixedCapacity = lab.lab.maxCapacity;
-
-      lab.saveLabProfile(
-        name: 'Physics Lab A-01',
-        building: 'Block A, Level 1',
-        roomNumber: 'A-01',
-      );
-
-      expect(lab.lab.name, 'Physics Lab A-01');
-      // Capacity is the sensor's, not the administrator's, so it is untouched.
-      expect(lab.lab.maxCapacity, fixedCapacity);
-    });
-
-    test('capacity and controller are not the administrator\'s to change', () {
-      final lab = LabState();
-      final capacity = lab.lab.maxCapacity;
-      final controller = lab.lab.controller;
-
-      lab.saveLabProfile(
-        name: 'Renamed',
-        building: 'Elsewhere',
-        roomNumber: 'X-01',
-      );
-
-      // Both are fixed by the hardware, so renaming the room leaves them.
-      expect(lab.lab.maxCapacity, capacity);
-      expect(lab.lab.controller, controller);
-    });
-
-    test('only an administrator may manage people or the laboratory', () {
-      final lab = LabState();
-      expect(lab.canManagePeople, isTrue);
-
-      final tech = lab.users.firstWhere((u) => u.role == UserRole.technician);
-      lab.signInAs(tech);
-
-      expect(lab.canManagePeople, isFalse);
-      expect(lab.canEditLaboratory, isFalse);
-      // A technician can still take ownership of an alert.
-      expect(lab.canAcknowledge, isTrue);
-    });
-
-    test('lecturers come from the staff roster', () {
-      final lab = LabState();
-
-      expect(lab.teachingStaff, isNotEmpty);
-      expect(lab.teachingStaff.every((u) => u.role == UserRole.viewer), isTrue);
-    });
-
-    test('a person without a number cannot be sent WhatsApp', () {
-      final lab = LabState();
-      final lecturer = lab.users.firstWhere((u) => u.phone.isEmpty);
-
-      lab.setUserChannels(lecturer, whatsApp: true);
-
-      // Asking for it does not make the channel reachable.
-      expect(lecturer.notifyByWhatsApp, isFalse);
-    });
-
-    test('clearing a number turns its WhatsApp alerts off', () {
-      final lab = LabState();
-      final withPhone = lab.users.firstWhere((u) => u.canReceiveWhatsApp);
-      expect(withPhone.notifyByWhatsApp, isTrue);
-
-      lab.updateUser(withPhone, phone: '');
-
-      expect(withPhone.notifyByWhatsApp, isFalse);
-    });
-
-    test('the offline grace period is configurable', () {
-      final lab = LabState();
-
-      lab.setOfflineGraceMinutes(12);
-
-      expect(lab.offlineGraceMinutes, 12);
-    });
-
-    test('only an administrator can switch account', () {
-      final lab = LabState();
-      final tech = lab.users.firstWhere((u) => u.role == UserRole.technician);
-
-      expect(lab.signInAs(tech), isTrue);
-      expect(lab.currentUser.name, tech.name);
-
-      // A technician cannot then assume anybody else's identity, which is
-      // what keeps an acknowledgement worth reading.
-      final admin = lab.users.firstWhere(
-        (u) => u.role == UserRole.administrator,
-      );
-      expect(lab.signInAs(admin), isFalse);
-      expect(lab.currentUser.name, tech.name);
-    });
-
-    test('nobody is notified until an administrator picks them', () {
-      final lab = LabState();
-
-      // Adding somebody does not subscribe them.
-      lab.addUser(
-        name: 'Chan Wei',
-        email: 'wei@university.edu',
-        role: UserRole.technician,
-        phone: '+60 11-111 1111',
-      );
-      final added = lab.users.last;
-      expect(added.notifyByEmail, isFalse);
-      expect(added.notifyByWhatsApp, isFalse);
-      expect(lab.alertRecipients, isNot(contains(added)));
-
-      lab.setUserChannels(added, email: true);
-      expect(lab.alertRecipients, contains(added));
-    });
-
-    test('a technician cannot change who is notified', () {
-      final lab = LabState();
-      final lecturer = lab.users.firstWhere((u) => u.role == UserRole.viewer);
-      final tech = lab.users.firstWhere((u) => u.role == UserRole.technician);
-      lab.signInAs(tech);
-
-      lab.setUserChannels(lecturer, email: true);
-
-      expect(lecturer.notifyByEmail, isFalse);
-    });
-
-    test('an alert already waiting suppresses a duplicate', () {
-      final lab = LabState();
-      // The seeded smoke alert is unacknowledged, so a fresh reading of the
-      // same condition must not stack another on top of it.
-      final before = lab.activeAlertCount;
-
-      lab.setSmokeDetected(true);
-
-      expect(lab.activeAlertCount, before);
-    });
-
-    test('detecting smoke raises an alert as well as suspending control', () {
-      final lab = LabState();
-      // The seeded data opens with smoke present and its alert waiting; clear
-      // both so the new event is what is being measured.
-      lab.acknowledgeAllAlerts();
-      lab.setSmokeDetected(false);
-      final before = lab.activeAlertCount;
-
-      lab.setSmokeDetected(true);
-
-      // Without the alert the system knows the room is unsafe, stops acting
-      // on it, and tells nobody.
-      expect(lab.activeAlertCount, before + 1);
-      expect(lab.alerts.first.level, StatusLevel.critical);
-      expect(lab.alerts.first.category, AlertCategory.safety);
-    });
-
-    test('the smoke reading and the smoke alert start in agreement', () {
-      final lab = LabState();
-
-      // The seeded smoke alert is unresolved, so the room must read as smoky:
-      // a "Normal" smoke tile beside a smoke alarm would contradict itself.
-      final openSmoke = lab.alerts.any(
-        (a) => a.category == AlertCategory.safety && !a.resolved,
-      );
-      expect(openSmoke, isTrue);
-      expect(lab.smokeDetected, isTrue);
-      expect(lab.activeRule, DecisionRule.smoke);
-    });
-
-    test('clearing the smoke resolves its alert', () {
-      final lab = LabState();
-
-      lab.setSmokeDetected(false);
-
-      final safety = lab.alerts.where(
-        (a) => a.category == AlertCategory.safety,
-      );
-      expect(safety.every((a) => a.resolved), isTrue);
-      expect(lab.activeRule, isNot(DecisionRule.smoke));
-    });
-
-    test('a flickering smoke reading does not bury the list', () {
-      final lab = LabState();
-      lab.acknowledgeAllAlerts();
-      final before = lab.activeAlertCount;
-
-      lab.setSmokeDetected(true);
-      lab.setSmokeDetected(false);
-      lab.setSmokeDetected(true);
-
-      // One event, one alert, however unsteady the reading.
-      expect(lab.activeAlertCount, before + 1);
-    });
-
-    test('the comfort floor and lamp thresholds reach the engine', () {
-      final lab = LabState();
-
-      lab.saveThresholds(
-        warning: 28,
-        critical: 32,
-        smoke: 60,
-        vacancy: 10,
-        preparation: 15,
-        comfortLow: 19,
-        darkBelow: 200,
-        brightAbove: 700,
-      );
-
-      expect(lab.settings.comfortLowC, 19);
-      expect(lab.settings.darkBelowLux, 200);
-      expect(lab.settings.brightAboveLux, 700);
-    });
-
-    test('acknowledge all clears every active alert', () {
-      final lab = LabState();
-      expect(lab.activeAlertCount, greaterThan(0));
-
-      final cleared = lab.acknowledgeAllAlerts();
-
-      expect(cleared, greaterThan(0));
-      expect(lab.activeAlertCount, 0);
-    });
-
-    test('putting one device on manual drops the master switch', () {
-      final lab = LabState();
-      expect(lab.automaticMaster, isTrue);
-
-      lab.setEquipmentAutomatic(lab.equipment.first, false);
-
-      expect(lab.automaticMaster, isFalse);
-    });
-
-    test('returning to automatic hands every device back', () {
-      final lab = LabState();
-      for (final item in lab.equipment) {
-        item.isAutomatic = false;
-      }
-
-      lab.setAutomaticMaster(true);
-
-      expect(lab.equipment.every((e) => e.isAutomatic), isTrue);
-    });
-
-    test('saved thresholds are kept', () {
-      final lab = LabState();
-      lab.saveThresholds(
-        warning: 26,
-        critical: 30,
-        smoke: 75,
-        vacancy: 5,
-        preparation: 20,
-      );
-
-      expect(lab.warningTemperature, 26);
-      expect(lab.smokeSensitivity, 75);
-
-      lab.resetThresholds();
-      expect(lab.warningTemperature, isNot(26));
+    test('the program from before v2.1 is never called safe', () {
+      final lab = exampleLab(status: exampleStatus(oldProgram: true));
+      expect(lab.look, HomeLook.attention);
+      expect(lab.attention.first.kind, AttentionKind.unknown);
     });
   });
 
-  testWidgets('two screens under one LabScope see the same change', (
-    tester,
-  ) async {
-    final lab = LabState();
+  group('Old data decides nothing', () {
+    test('offline after 60 seconds, not before', () {
+      var now = exampleNow;
+      final lab = exampleLab(
+        clock: () => now,
+        status: exampleStatus(at: exampleNow),
+      );
+      now = exampleNow.add(const Duration(seconds: 59));
+      expect(lab.online, isTrue);
+      now = exampleNow.add(const Duration(seconds: 61));
+      expect(lab.online, isFalse);
+      expect(lab.attention.first.kind, AttentionKind.offline);
+    });
 
-    // Stands in for the Control tab and the Dashboard badge: two separate
-    // widgets that both read the shared state.
-    await tester.pumpWidget(
-      LabScope(
-        state: lab,
-        child: MaterialApp(
-          home: Scaffold(
-            body: Column(
-              children: [
-                Builder(
-                  builder: (context) => Text(
-                    'lights on: ${LabScope.of(context).equipmentOnCount}',
-                  ),
-                ),
-                Builder(
-                  builder: (context) => Text(
-                    'active alerts: ${LabScope.of(context).activeAlertCount}',
-                  ),
-                ),
-              ],
+    test('a stale alarm is not a current one, but is not safe either', () {
+      final lab = exampleLab(
+        status: exampleStatus(
+          at: exampleNow.subtract(const Duration(days: 2)),
+          level: SafetyLevel.confirmed,
+          eventId: 'evt-2',
+        ),
+      );
+      expect(lab.safety, isNull);
+      expect(lab.look, HomeLook.attention);
+      expect(lab.attention.first.title, contains('21 Nov'));
+      expect(lab.attention.first.detail, contains('alarm was active'));
+    });
+
+    test('a phone with a wrong clock sees the board once it uploads again', () {
+      final boardTime = exampleNow.subtract(const Duration(minutes: 5));
+      final lab = exampleLab(status: exampleStatus(at: boardTime));
+      expect(lab.online, isFalse);
+      lab.applyStatus(
+        exampleStatus(at: boardTime.add(const Duration(seconds: 15))),
+      );
+      expect(lab.online, isTrue);
+    });
+
+    test('a cached copy does not count as a new upload', () {
+      final old = exampleNow.subtract(const Duration(hours: 3));
+      final lab = exampleLab(status: exampleStatus(at: old));
+      lab.applyStatus(
+        exampleStatus(at: old.add(const Duration(minutes: 1))),
+        fromCache: true,
+      );
+      expect(lab.online, isFalse);
+    });
+
+    test('nothing is sent to an offline board', () async {
+      final lab = exampleLab(
+        backend: backend,
+        status: exampleStatus(
+          at: exampleNow.subtract(const Duration(minutes: 3)),
+        ),
+      );
+      expect(await lab.switchSlot(1, on: false), isNotNull);
+      expect(backend.writes, isEmpty);
+    });
+  });
+
+  group('The board decides', () {
+    test('readings never write anything', () {
+      final lab = exampleLab(backend: backend);
+      lab.applyStatus(exampleStatus(level: SafetyLevel.confirmed));
+      lab.applyStatus(exampleStatus(temperature: 50));
+      lab.applyStatus(exampleStatus());
+      lab.tick();
+      expect(backend.writes, isEmpty);
+      expect(lab.alerts, isEmpty);
+    });
+
+    test('a hot reading alone is not an alarm', () {
+      final lab = exampleLab(status: exampleStatus(temperature: 50));
+      expect(lab.look, HomeLook.normal);
+    });
+
+    test('an ordinary Malaysian room is calm', () {
+      final lab = exampleLab(status: exampleStatus(temperature: 30));
+      expect(lab.look, HomeLook.normal);
+      expect(lab.attention, isEmpty);
+    });
+
+    test('confirmed and clear are both the danger page', () {
+      for (final level in [SafetyLevel.confirmed, SafetyLevel.clear]) {
+        final lab = exampleLab(status: exampleStatus(level: level));
+        expect(lab.look, HomeLook.danger);
+      }
+    });
+
+    test('suspected, warm-up, fault and a silent sensor are yellow', () {
+      for (final status in [
+        exampleStatus(level: SafetyLevel.suspected),
+        exampleStatus(warmingUp: true),
+        exampleStatus(fault: true),
+        exampleStatus(temperature: null),
+      ]) {
+        expect(exampleLab(status: status).look, HomeLook.attention);
+      }
+    });
+
+    test('a fault does not cancel an alarm', () {
+      final lab = exampleLab(
+        status: exampleStatus(level: SafetyLevel.confirmed, fault: true),
+      );
+      expect(lab.look, HomeLook.danger);
+    });
+
+    test('something to repair is yellow until fixed', () {
+      final lab = exampleLab();
+      HealthItem item({required bool open}) => HealthItem(
+        id: 'h1',
+        fromBoard: false,
+        location: 'Rear bench',
+        note: 'Loose socket',
+        open: open,
+        createdAt: exampleNow,
+      );
+      lab.applyHealth([item(open: true)]);
+      expect(lab.look, HomeLook.attention);
+      lab.applyHealth([item(open: false)]);
+      expect(lab.look, HomeLook.normal);
+    });
+  });
+
+  group('Alarms', () {
+    test('an unresolved old record does not block a new event', () {
+      final lab = exampleLab(
+        status: exampleStatus(level: SafetyLevel.confirmed, eventId: 'evt-2'),
+      );
+      lab.applyAlerts([
+        exampleAlert(
+          id: 'smoke-202611081542',
+          stage: AlertStage.legacy,
+          at: exampleNow.subtract(const Duration(days: 15)),
+        ),
+        exampleAlert(),
+      ]);
+      expect(lab.look, HomeLook.danger);
+      expect(lab.currentAlert!.id, 'evt-2');
+    });
+
+    test('old records alone raise nothing', () {
+      final lab = exampleLab()
+        ..applyAlerts([exampleAlert(stage: AlertStage.legacy)]);
+      expect(lab.look, HomeLook.normal);
+      expect(lab.currentAlert, isNull);
+    });
+
+    test('room check is refused while readings are high', () async {
+      final lab = exampleLab(
+        backend: backend,
+        status: exampleStatus(level: SafetyLevel.confirmed, eventId: 'evt-2'),
+      );
+      expect(await lab.checkRoom(CheckOutcome.test), isNotNull);
+      expect(backend.writes, isEmpty);
+    });
+
+    test('room check names the event, the reason and the person', () async {
+      final lab = exampleLab(
+        role: UserRole.technician,
+        backend: backend,
+        status: exampleStatus(
+          level: SafetyLevel.clear,
+          canCheck: true,
+          eventId: 'evt-2',
+        ),
+      );
+      expect(await lab.checkRoom(CheckOutcome.falseAlarm), isNull);
+      final (what, value) = backend.writes.single;
+      expect(what, 'command:roomCheck');
+      final fields = value! as Map<String, Object?>;
+      expect(fields['eventId'], 'evt-2');
+      expect(fields['outcome'], 'false');
+      expect(fields['byName'], 'Example Technician');
+    });
+
+    test('only the first person takes an alarm', () async {
+      final lab = exampleLab(backend: backend);
+      expect(
+        await lab.acknowledge(exampleAlert(acknowledged: true)),
+        isNotNull,
+      );
+      expect(backend.writes, isEmpty);
+      expect(await lab.acknowledge(exampleAlert()), isNull);
+      expect(backend.writes.single.$1, 'acknowledge');
+    });
+
+    test('response time is worked out from the records', () {
+      expect(
+        exampleAlert(acknowledged: true).responseTime,
+        const Duration(seconds: 90),
+      );
+    });
+  });
+
+  group('Requests', () {
+    test('a switch waits for the board, then follows its answer', () async {
+      final lab = exampleLab(backend: backend);
+      expect(await lab.switchSlot(2, on: false), isNull);
+
+      final (what, value) = backend.writes.single;
+      expect(what, 'command:slot2');
+      final fields = value! as Map<String, Object?>;
+      expect(fields['mode'], 'manual');
+      expect(fields['on'], false);
+      // The app does not pretend it has switched.
+      expect(lab.status!.slots[2]!.on, isTrue);
+      expect(lab.commandState('slot2'), CommandState.waiting);
+
+      lab.applyStatus(
+        exampleStatus(
+          lastCommands: {
+            'slot2': CommandResult(
+              id: fields['id']! as String,
+              accepted: false,
+            ),
+          },
+        ),
+      );
+      expect(lab.commandState('slot2'), CommandState.refused);
+    });
+
+    test('an answer to an earlier request is not this answer', () async {
+      final lab = exampleLab(backend: backend);
+      await lab.switchSlot(2, on: false);
+      lab.applyStatus(
+        exampleStatus(
+          lastCommands: {
+            'slot2': const CommandResult(id: 'earlier', accepted: true),
+          },
+        ),
+      );
+      expect(lab.commandState('slot2'), CommandState.waiting);
+    });
+
+    test('no answer in 30 seconds says so', () async {
+      var now = exampleNow;
+      final lab = exampleLab(backend: backend, clock: () => now);
+      await lab.switchSlot(2, on: false);
+      now = exampleNow.add(const Duration(seconds: 31));
+      expect(lab.commandState('slot2'), CommandState.noAnswer);
+    });
+
+    test('a failed save is reported and not left waiting', () async {
+      backend.failure = const SaveFailure('No internet connection.');
+      final lab = exampleLab(backend: backend);
+      expect(await lab.setAllAutomatic(), 'No internet connection.');
+      expect(lab.commandState('allAuto'), CommandState.none);
+    });
+
+    test('two requests never share an id', () async {
+      final lab = exampleLab(backend: backend);
+      await lab.switchSlot(1, on: false);
+      await lab.switchSlot(1, on: true);
+      final ids = {
+        for (final (_, value) in backend.writes)
+          (value! as Map<String, Object?>)['id'],
+      };
+      expect(ids, hasLength(2));
+    });
+  });
+
+  group('Roles match the database rules', () {
+    for (final role in UserRole.values) {
+      test(role.label, () async {
+        final staff = role.isStaff;
+        final admin = role.isAdmin;
+        final lab = exampleLab(
+          role: role,
+          backend: backend,
+          status: exampleStatus(
+            level: SafetyLevel.clear,
+            canCheck: true,
+            eventId: 'evt-2',
+          ),
+        );
+        Future<void> check(
+          String what,
+          Future<String?> act,
+          bool allowed,
+        ) async {
+          expect(await act == null, allowed, reason: '${role.label}: $what');
+        }
+
+        await check('switch', lab.switchSlot(1, on: false), staff);
+        await check('automatic', lab.setSlotAutomatic(1), staff);
+        await check('all automatic', lab.setAllAutomatic(), staff);
+        await check('room check', lab.checkRoom(CheckOutcome.real), staff);
+        await check('acknowledge', lab.acknowledge(exampleAlert()), staff);
+        await check('report', lab.saveReport(exampleAlert(), 'ok'), staff);
+        await check('timetable', lab.removeClass(0, 'class-1'), staff);
+        await check(
+          'fixed',
+          lab.markFixed(
+            HealthItem(
+              id: 'h',
+              fromBoard: true,
+              location: 'MQ-2',
+              note: 'fault',
+              open: true,
+              createdAt: exampleNow,
             ),
           ),
-        ),
-      ),
-    );
-
-    final onBefore = lab.equipmentOnCount;
-    final alertsBefore = lab.activeAlertCount;
-    expect(find.text('lights on: $onBefore'), findsOneWidget);
-    expect(find.text('active alerts: $alertsBefore'), findsOneWidget);
-
-    // Change made "on the Control tab".
-    lab.setEquipmentOn(lab.equipment.firstWhere((e) => e.isOn), false);
-    // Change made "on the Alerts tab".
-    lab.acknowledgeAlert(
-      lab.alerts.firstWhere((a) => !a.acknowledged && !a.resolved),
-    );
-    await tester.pump();
-
-    // Both other widgets rebuilt without being told directly.
-    expect(find.text('lights on: ${onBefore - 1}'), findsOneWidget);
-    expect(find.text('active alerts: ${alertsBefore - 1}'), findsOneWidget);
-  });
-
-  group('EnvironmentScore', () {
-    EnvironmentScore build({
-      double temperature = 24,
-      double humidity = 50,
-      int lux = 420,
-      bool smoke = false,
-      bool occupied = true,
-    }) {
-      return EnvironmentScore.from(
-        temperatureC: temperature,
-        warningTemperature: 28,
-        criticalTemperature: 32,
-        humidityPercent: humidity,
-        lightLux: lux,
-        smokeDetected: smoke,
-        occupied: occupied,
-      );
+          staff,
+        );
+        await check('demo', lab.setDemo(on: true), admin);
+        await check('settings', lab.saveSettings(lab.settings), admin);
+        await check('device', lab.saveDevice(lab.devices.first), admin);
+        await check(
+          'cancel',
+          lab.cancelBooking(lab.bookings.first, reason: 'Repairs'),
+          // The example booking is the student's own, and has not started.
+          admin || role == UserRole.student,
+        );
+        await check(
+          'person',
+          lab.saveUser(person(UserRole.student).copyWith(name: 'New')),
+          admin,
+        );
+        await check(
+          'book',
+          lab.book(
+            day: lab.labNow,
+            start: 11 * 60,
+            end: 12 * 60,
+            purpose: 'Study',
+          ),
+          true,
+        );
+        await check(
+          'problem',
+          lab.reportProblem(location: 'Bench', note: 'Loose socket'),
+          true,
+        );
+      });
     }
 
-    test('a comfortable room scores full marks', () {
-      final score = build();
-
-      expect(score.value, 100);
-      expect(score.label, 'Excellent');
-      expect(score.problems, isEmpty);
+    test('an administrator cannot drop their own role or account', () async {
+      final lab = exampleLab(backend: backend);
+      final me = lab.me!;
+      expect(
+        await lab.saveUser(me.copyWith(role: UserRole.student)),
+        isNotNull,
+      );
+      expect(await lab.removeUser(me), isNotNull);
+      expect(backend.writes, isEmpty);
     });
 
-    test('every penalty names what caused it', () {
-      final score = build(temperature: 30, humidity: 80, lux: 100);
-
-      expect(score.value, lessThan(100));
-      // The score is only trustworthy if its working is visible.
-      expect(score.problems, isNotEmpty);
-      for (final factor in score.problems) {
-        expect(factor.note, isNotEmpty);
-        expect(factor.penalty, greaterThan(0));
-      }
+    test('signing out leaves nothing for the next person', () {
+      final lab = exampleLab()..applyAlerts([exampleAlert()]);
+      lab.clear();
+      expect(lab.me, isNull);
+      expect(lab.status, isNull);
+      expect(lab.alerts, isEmpty);
+      expect(lab.users, isEmpty);
+      expect(lab.bookings, isEmpty);
+      expect(lab.isStaff, isFalse);
     });
 
-    test('temperature is scaled across the warning band', () {
-      final justOver = build(temperature: 28.1);
-      final nearCritical = build(temperature: 31.9);
+    test('a removed profile leaves no data on screen', () {
+      final lab = exampleLab()..applyAccount(AccountState.noProfile);
+      expect(lab.status, isNull);
+      expect(lab.me, isNull);
+    });
+  });
 
-      // 28.1 and 31.9 are both warnings, but not the same problem.
-      expect(nearCritical.value, lessThan(justOver.value));
+  group('Devices', () {
+    test('the standard four come from what the board reports', () {
+      final lab = exampleLab();
+      expect(
+        [for (final d in lab.devices) d.name],
+        ['Main', 'Front', 'Rear', 'Cooling'],
+      );
+      expect(lab.freeSlots, [5]);
     });
 
-    test('smoke caps the score whatever else is fine', () {
-      final score = build(smoke: true);
-
-      expect(score.value, lessThanOrEqualTo(10));
-      expect(score.label, 'Unsafe');
-      expect(score.level, StatusLevel.critical);
+    test('renaming the first one stores the other three too', () async {
+      final lab = exampleLab(backend: backend);
+      await lab.saveDevice(lab.devices.first.copyWith(name: 'Centre'));
+      final saved = backend.writes.single.$2! as List<EquipmentItem>;
+      expect(saved, hasLength(4));
+      expect(saved.map((d) => d.name), contains('Centre'));
     });
 
-    test('a dark empty room is the system working, not a fault', () {
-      final empty = build(lux: 0, occupied: false);
-      final occupied = build(lux: 0, occupied: true);
+    test('two devices cannot share an output', () async {
+      final lab = exampleLab(backend: backend);
+      final error = await lab.saveDevice(
+        const EquipmentItem(
+          id: 'new',
+          name: 'Extra',
+          kind: DeviceKind.light,
+          slot: 1,
+        ),
+      );
+      expect(error, isNotNull);
+      expect(backend.writes, isEmpty);
+    });
+  });
 
-      expect(empty.value, 100);
-      expect(occupied.value, lessThan(100));
+  group('Timetable', () {
+    const added = ScheduleEntry(
+      id: 'class-9',
+      subject: 'Robotics',
+      startTime: '8:00 AM',
+      endTime: '9:00 AM',
+      lecturer: '',
+      room: 'B-03',
+    );
+
+    test('an edit is applied to what is stored, not to this copy', () async {
+      const someoneElses = ScheduleEntry(
+        id: 'class-7',
+        subject: 'Databases',
+        startTime: '4:00 PM',
+        endTime: '5:00 PM',
+        lecturer: '',
+        room: 'B-03',
+      );
+      backend.storedWeek = {
+        0: [someoneElses],
+      };
+      final lab = exampleLab(backend: backend);
+      await lab.putClass(0, added);
+      expect(
+        [for (final e in backend.storedWeek[0]!) e.id],
+        ['class-9', 'class-7'],
+      );
+    });
+
+    test('importing can add or replace', () async {
+      backend.storedWeek = {
+        1: [added],
+      };
+      final lab = exampleLab(backend: backend);
+      await lab.importClasses({
+        2: [added],
+      }, replace: false);
+      expect(backend.storedWeek[1], hasLength(1));
+      expect(backend.storedWeek[2], hasLength(1));
+      await lab.importClasses({
+        3: [added],
+      }, replace: true);
+      expect(backend.storedWeek.keys, [3]);
     });
   });
 }

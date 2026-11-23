@@ -3,13 +3,8 @@ import 'dart:async';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 
-import 'data/account_sync.dart';
-import 'data/alert_sync.dart';
 import 'data/app_auth.dart';
-import 'data/device_commands.dart';
-import 'data/device_registry.dart';
-import 'data/live_sensor_feed.dart';
-import 'data/timetable_sync.dart';
+import 'data/lab_cloud.dart';
 import 'firebase_options.dart';
 import 'screens/splash_screen.dart';
 import 'state/lab_state.dart';
@@ -18,64 +13,45 @@ import 'theme/app_theme.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
-  runApp(SmartLabApp(auth: FirebaseAppAuth(), demoData: false));
+  final state = LabState();
+  final cloud = LabCloud(state);
+  state.backend = cloud;
+  runApp(SmartLabApp(auth: FirebaseAppAuth(), state: state, cloud: cloud));
 }
 
-/// Root of the Smart Lab Administrator app.
+/// Root of the Smart Lab app.
+///
+/// Without a [cloud] it shows only what the caller put in [state], which is
+/// how the tests and the layout preview run without Firebase.
 class SmartLabApp extends StatefulWidget {
-  const SmartLabApp({super.key, required this.auth, this.demoData = true});
+  const SmartLabApp({
+    super.key,
+    required this.auth,
+    required this.state,
+    this.cloud,
+  });
 
   final AppAuth auth;
-
-  /// Whether to start with the built-in example data; see [LabState].
-  final bool demoData;
+  final LabState state;
+  final LabCloud? cloud;
 
   @override
   State<SmartLabApp> createState() => _SmartLabAppState();
 }
 
 class _SmartLabAppState extends State<SmartLabApp> {
-  /// Created once and kept for the life of the app, so every screen shares it.
-  late final LabState _labState = LabState(demoData: widget.demoData);
-
-  late final LiveSensorFeed _sensorFeed = LiveSensorFeed(_labState);
-  late final DeviceCommandWriter _commands = DeviceCommandWriter(_labState);
-  late final DeviceRegistry _devices = DeviceRegistry(_labState);
-  late final AlertSync _alerts = AlertSync(_labState);
-  late final TimetableSync _timetable = TimetableSync(_labState);
   StreamSubscription<bool>? _authSubscription;
-
-  /// The signed-in person's profile; replaced at each sign-in.
-  AccountSync? _account;
 
   @override
   void initState() {
     super.initState();
-    // Firestore only allows signed-in users to read and write, so the live
-    // feed and the output commands follow the sign-in state.
+    // Firestore only answers signed-in people, so the cloud follows sign-in.
     _authSubscription = widget.auth.signedInChanges.listen((signedIn) {
-      if (signedIn) {
-        final account = widget.auth.account;
-        if (account != null && _account == null) {
-          _account = AccountSync(
-            _labState,
-            uid: account.id,
-            email: account.email,
-          )..start();
-        }
-        _alerts.start();
-        _timetable.start();
-        _sensorFeed.start();
-        _devices.start();
-        _commands.start();
+      final account = widget.auth.account;
+      if (signedIn && account != null) {
+        widget.cloud?.start(account.id);
       } else {
-        _account?.stop();
-        _account = null;
-        _alerts.stop();
-        _timetable.stop();
-        _sensorFeed.stop();
-        _devices.stop();
-        _commands.stop();
+        widget.cloud?.stop();
       }
     });
   }
@@ -83,13 +59,6 @@ class _SmartLabAppState extends State<SmartLabApp> {
   @override
   void dispose() {
     _authSubscription?.cancel();
-    _account?.stop();
-    _alerts.stop();
-    _timetable.stop();
-    _sensorFeed.stop();
-    _devices.stop();
-    _commands.stop();
-    _labState.dispose();
     super.dispose();
   }
 
@@ -101,15 +70,14 @@ class _SmartLabAppState extends State<SmartLabApp> {
     return AuthScope(
       auth: widget.auth,
       child: LabScope(
-        state: _labState,
+        state: widget.state,
         child: ValueListenableBuilder<ThemeMode>(
-          valueListenable: _labState.themeMode,
+          valueListenable: widget.state.themeMode,
           builder: (context, themeMode, _) => MaterialApp(
-            title: 'Smart Lab Administrator',
+            title: 'Smart Lab',
             debugShowCheckedModeBanner: false,
             theme: AppTheme.light(),
             darkTheme: AppTheme.dark(),
-            // Chosen with the sun/moon button on the dashboard; light by default.
             themeMode: themeMode,
             home: const SplashScreen(),
             builder: (context, child) {
@@ -119,7 +87,17 @@ class _SmartLabAppState extends State<SmartLabApp> {
                   .clamp(minScaleFactor: 1.0, maxScaleFactor: 1.6);
               return MediaQuery(
                 data: MediaQuery.of(context).copyWith(textScaler: scale),
-                child: child!,
+                // Keeps a phone's column in Chrome on a laptop, so the
+                // alarm's photo cannot push its button off the screen.
+                child: ColoredBox(
+                  color: AppTheme.ground(context),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 520),
+                      child: child!,
+                    ),
+                  ),
+                ),
               );
             },
           ),

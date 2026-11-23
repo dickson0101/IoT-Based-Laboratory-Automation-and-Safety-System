@@ -1,0 +1,190 @@
+# Data contract v2.1
+
+The one description of what the board and the app exchange. Change it here, in
+`firestore.rules`, in the firmware's `cloud` files and in `lib/data` together.
+
+All paths are under `labs/lab-b03/` unless they start with `/`.
+
+## Who decides
+
+The board decides every output and every alarm. The app never works out an
+output; it shows what `status/live` says and sends requests.
+
+## Time
+
+- `occurredAt`, `...At` written by the board: when it happened, by the board's clock (UTC).
+- `receivedAt`, `updatedAt`: the server's clock.
+- Days and minutes in the timetable and bookings: UTC+8.
+- The app calls the board offline when `updatedAt` is over 60 s old. Stale data
+  is shown with its date and never triggers anything.
+
+## `status/live` (board, every 15 s and on every change)
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema` | int | 2 |
+| `temperatureC`, `humidityPercent`, `lightLux` | number or null | null: the read failed |
+| `smokeMilliVolts` | int | median of the last 5 |
+| `pirMotion`, `radarPresent`, `occupied` | bool | |
+| `safety` | map | `state` (normal, suspected, confirmed, clear), `warmingUp`, `fault`, `causes` (list of smoke, heat), `canCheck`, `eventId` |
+| `slots` | map | `"1"`..`"5"`: `{on, mode (auto, manual), reason, kind (light, cooling, none)}` |
+| `demo` | map | `active`; while active also `until` and `minute` (the pretended time of day, or -1) |
+| `lastCommands` | map | the last request handled: `{<key>: {id, accepted}}` |
+| `cameraUrl`, `wifiRssi` | | |
+| `occurredAt`, `updatedAt` | timestamp | |
+
+`reason`: safety, manual, noShow, timetable, occupancy, vacancy, waiting, unused.
+
+## `readings/{id}` (board, every 60 s; create only)
+
+`temperatureC`, `humidityPercent`, `lightLux`, `smokeMilliVolts`, `pirMotion`,
+`radarPresent`, `outputs` (slot to bool), `recordedAt`, `receivedAt`, and
+`demo: true` for records made in demo mode.
+
+`recordedAt` is the occurred-at time here: it keeps the name older records and
+History's query use.
+
+## `control/commands` (staff, merged field by field; board reads every 10 s)
+
+| Field | Value |
+|---|---|
+| `slot1`..`slot5` | `{id, mode (auto, manual), on, by, at}` |
+| `allAuto` | `{id, by, at}` |
+| `roomCheck` | `{id, eventId, outcome (real, false, test), by, byName, at}` |
+| `demo` | administrator only: `{id, on, minute (0..1439, or -1 for the real time), by, at}` |
+
+`id` is new for every request. `by` is the sender's uid and `byName` their
+profile name; the rules check both. `at` is the server
+time. The board handles each id once, ignores requests over 120 s old (so a
+restart replays nothing), and checks every request itself.
+
+`control/outputs` is retired: nobody writes it and the board does not read it.
+
+## `alerts/{eventId}` (board creates and advances; staff acknowledge)
+
+| Field | Writer | Value |
+|---|---|---|
+| `schema` | board, fixed | 2 |
+| `category` | board, fixed | safety, temperature, connectivity |
+| `title`, `occurredAt`, `receivedAt`, `smokeMilliVolts`, `temperatureC` | board, fixed | at the start of the event |
+| `stage` | board | suspected, confirmed, clear, dismissed, checked, fault, recovered |
+| `causes`, `confirmedAt`, `clearedAt`, `closedAt` | board | |
+| `demo` | board, fixed | true for an event that began in demo mode |
+| `outcome`, `checkedBy` | board, from an accepted room check | real, false, test |
+| `acknowledged`, `acknowledgedBy`, `acknowledgedById`, `acknowledgedAt` | staff, once | |
+| `report` | staff | |
+
+Records without `schema` predate v2.1. They are history only and never raise
+or block an alarm.
+
+## `devices/{id}` (administrator)
+
+`name`, `kind` (light, cooling), `zone`, `slot` (1..5).
+
+## `settings/lab` (administrator)
+
+`name`, `building`, `roomNumber`, `vacancyMinutes`, `preparationMinutes`,
+`openFromMinute`, `openToMinute`, `bookingLimitMinutes` (per person per
+booked day without approval; 120 if absent, 0 for no limit).
+
+`preparationMinutes` is for cooling only: lights wait for someone to be in
+(O4).
+
+The alarm levels are fixed in the firmware on purpose.
+
+## `timetable/week` (staff)
+
+`entries`: list of `{day (0 = Monday), id, subject, start, end, lecturer, room, group, enrolled}`.
+
+## `bookings/{date}_{slot}` (approved bookings only)
+
+One document per half hour, created in one transaction with its record, so
+two bookings cannot overlap.
+
+`date` ("2026-11-22"), `slot` (0..47), `bookingId` (letters, digits and
+hyphens, at most 28: the attendance ids are built from it), `purpose`, `byId`,
+`byName`, `createdAt`, and `approvedBy` when an administrator wrote it for
+somebody.
+
+- A person creates their own up to the daily limit, at most 14 days ahead,
+  only half hours still to come, with their `bookingUsage`.
+- An administrator creates without a limit, and for other people when
+  approving or giving to a lecturer (then with `approvedBy`).
+- It is written over only by an administrator, or by a person when it was
+  released: `attendance/{date}_{bookingId}` says `notArrived`, there is no
+  `..._arrived`, and 30 minutes have passed since that record's `start`. The
+  app also waits while the board is offline or sees someone in.
+- It is deleted by an administrator, or by its person before it starts.
+
+The board reads only this collection.
+
+## `bookingRecords/{bookingId}`
+
+`date`, `start`, `end`, `purpose`, `byId`, `byName`, `createdAt`: as booked,
+never changed. `changes` is only added to: `{kind (cancelled, moved, split),
+start, end, byName, reason, toName}`. `excusedBy`, `excusedAt`: an
+administrator.
+
+`start` and `end` of a change are the minutes it took out of the booking.
+After a partial handover the rest is a new booking (`split`) with a record of
+its own.
+
+Staff read everybody's; anyone else their own. From these and `attendance`
+the app works out Late and No-show, and whether someone needs approval: 3
+no-shows that are not excused, within 30 days, mean 14 days of approval. The
+rules cannot count, so only the app checks that last part.
+
+## `bookingUsage/{date}_{uid}`
+
+`date`, `byId`, `slots` (the half hours that person has on that date). Exists
+because rules cannot add up documents: a person can grow their own list only
+up to the limit, and take off only half hours that are no longer booked, so a
+missed booking still counts. Approving and handing over add to it. The board
+does not read it.
+
+## `bookingRequests/{bookingId}`
+
+`date`, `start`, `end` (minutes), `purpose`, `byId`, `byName`, `status`
+(waiting, approved, declined), `createdAt`, `decidedBy`, `decidedAt`.
+
+`createdAt` is the server's time and sets the priority: for overlapping
+times the earliest waiting request is approved or declined first. The app
+checks that order; the rules cannot.
+
+For bookings over the limit. A request holds no time and the board does not
+read it. Approving creates the booking and updates the request in one
+transaction.
+
+## `attendance/{date}_{sessionId}` (board; create only)
+
+`date`, `sessionId`, `title`, `start`, `end`, `result`, `receivedAt`.
+
+| `result` | Written | Id |
+|---|---|---|
+| `noShow` | a class: nobody in the first 15 minutes. Final | `{date}_{sessionId}` |
+| `notArrived` | a booking: the same, but not final | `{date}_{bookingId}` |
+| `arrived` | a booking: someone came after 15 minutes | `{date}_{bookingId}_arrived` |
+
+`arrived` on its own means nothing (the board also writes it after a restart
+in the middle of a booking). With `notArrived` it means Late. `notArrived`
+alone becomes a No-show when the booking ends or is taken.
+
+In demo mode the id starts with `demo-` and `demo` is true: not counted.
+
+## `health/{id}`
+
+- Person: `source` "user", `location`, `note`, `byId`, `byName`, `status` "open", `createdAt`.
+- Board: `source` "system", `location`, `note`, `status` "open", `createdAt`.
+  Id `sys-{problem}-{date}`: one record per problem per day.
+- An optional picture is `health/{id}/photo/main` `{png, byId}`, at most 700 KB.
+- Staff change only `status` (to fixed), `fixedBy` (their own name), `fixedAt`.
+
+## `/users/{uid}`
+
+`name`, `email`, `phone`, `role` (administrator, technician, viewer (Lecturer),
+student, device). Only an administrator creates profiles and changes roles. An
+account without a profile can read nothing.
+
+## Not in yet
+
+Radar zones, lamp self-check, AI, EmailJS and WhatsApp.

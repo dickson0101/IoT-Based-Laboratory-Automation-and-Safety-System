@@ -1,42 +1,60 @@
 import 'package:flutter/material.dart';
 
-/// Product theme for Smart Lab Administrator.
+/// Product theme for Smart Lab: the lab read like the phone's weather app.
 ///
-/// Large, borderless white cards with generous rounding on a soft grey
-/// ground, pill-shaped buttons and chips, and one light-blue accent taken from
-/// the university's colours. The accent marks selection and "on" only;
-/// red, amber and green stay reserved for status so a red row always means
-/// something is wrong. Sizes follow a readable scale (body 16+, touch targets
-/// 48+) so older staff can use it comfortably.
+/// Home opens on a "sky" panel in university blue that tells the room's
+/// state and temperature at a glance, and turns red only on real danger.
+/// Everything below it is white rounded cards on a cool grey ground with
+/// deep navy ink. A tinted card means a device is on. Red, amber and green
+/// are reserved for status. Sizes follow a readable scale (body 16+, touch
+/// targets 48+).
 ///
-/// The dark theme is the same structure inverted, kept for anyone who prefers
-/// it.
+/// The dark theme is the same structure at night: a deep navy sky and slate
+/// cards.
 class AppTheme {
   const AppTheme._();
 
   // --- Accent -------------------------------------------------------------
-  // One accent, used for primary actions, selection, and progress only.
-  // Light blue, the university's colour.
-  static const Color accentLight = Color(0xFF2E9BF0);
-  static const Color accentDark = Color(0xFF6CC0FF);
+  // University light blue. [accentLight] fills controls; text on white uses
+  // [accentInk], which is deep enough for 4.5:1.
+  static const Color accentLight = Color(0xFF1E9BE0);
+  static const Color accentInk = Color(0xFF1679B3);
+  static const Color accentDark = Color(0xFF5BB4EE);
+
+  // --- Sky ----------------------------------------------------------------
+  // The Home panel. Calm is blue; danger is red. Night is the dark theme.
+  static const List<Color> skyCalm = [Color(0xFF1A6FB8), Color(0xFF2585D0)];
+  static const List<Color> skyNight = [Color(0xFF0F3A63), Color(0xFF1B5C92)];
+  static const List<Color> skyDanger = [Color(0xFFB3261E), Color(0xFFC93A2F)];
+
+  // --- Arrival board (Schedule) ---------------------------------------------
+  static const Color boardNavy = Color(0xFF0D2340);
+  static const Color boardLine = Color(0xFF1E3A5F);
+  static const Color boardAmber = Color(0xFFFFC83D);
+  static const Color boardMuted = Color(0xFFB8CCE0);
 
   // --- Neutral layers -----------------------------------------------------
-  // Cards sit *above* the ground: lighter in dark, white in light.
-  static const Color groundLight = Color(0xFFF0F1F3);
+  static const Color groundLight = Color(0xFFF4F6F9);
   static const Color surfaceLight = Color(0xFFFFFFFF);
-  static const Color raisedLight = Color(0xFFF0F1F3);
-  static const Color lineLight = Color(0xFFE4E6EA);
-  static const Color textLight = Color(0xFF15171B);
-  static const Color mutedLight = Color(0xFF666B74);
+  static const Color raisedLight = Color(0xFFEEF1F5);
+  static const Color lineLight = Color(0xFFE2E7EE);
+  static const Color textLight = Color(0xFF14304D);
+  static const Color mutedLight = Color(0xFF5B6B7C);
 
-  // Dark is deep slate, not black: each layer is a clear step lighter than
-  // the one below, so cards read as objects instead of melting together.
-  static const Color groundDark = Color(0xFF0E1013);
-  static const Color surfaceDark = Color(0xFF1B1E23);
-  static const Color raisedDark = Color(0xFF272B32);
-  static const Color lineDark = Color(0xFF30353D);
-  static const Color textDark = Color(0xFFF3F4F6);
-  static const Color mutedDark = Color(0xFFA6ACB6);
+  // Night: deep navy ground, slate-blue cards a clear step lighter.
+  static const Color groundDark = Color(0xFF0B1622);
+  static const Color surfaceDark = Color(0xFF15212F);
+  static const Color raisedDark = Color(0xFF1F2D3E);
+  static const Color lineDark = Color(0xFF2A3A4D);
+  static const Color textDark = Color(0xFFEFF4F9);
+  static const Color mutedDark = Color(0xFFA5B3C3);
+
+  // --- Status ---------------------------------------------------------------
+  static const Color safeGreen = Color(0xFF1F9D55);
+  static const Color dangerRed = Color(0xFFC62828);
+
+  /// The colour of a dashed "something happens here" line on a chart.
+  static const Color thresholdRed = Color(0xFFD9342B);
 
   // --- Category hues -----------------------------------------------------
   // Colour that tells kinds of things apart (temperature is orange, humidity
@@ -77,10 +95,10 @@ class AppTheme {
   }
 
   /// Cards are soft and borderless, so the radius carries the shape.
-  static const double radius = 26;
+  static const double radius = 20;
 
   /// Smaller tiles inside a card.
-  static const double radiusSmall = 18;
+  static const double radiusSmall = 14;
 
   static const double pagePadding = 16;
 
@@ -119,7 +137,8 @@ class AppTheme {
 
   static ThemeData _build(Brightness brightness) {
     final isLight = brightness == Brightness.light;
-    final accent = isLight ? accentLight : accentDark;
+    // Text-safe blue on white; the lighter sky blue at night.
+    final accent = isLight ? accentInk : accentDark;
     final onSurface = isLight ? textLight : textDark;
     final surface = isLight ? surfaceLight : surfaceDark;
     final ground = isLight ? groundLight : groundDark;
@@ -306,18 +325,20 @@ class AppTheme {
       ),
       // Icon-led bar sharing the page ground, as in the reference.
       navigationBarTheme: NavigationBarThemeData(
-        height: 76,
+        height: 80,
         elevation: 0,
         backgroundColor: surface,
         surfaceTintColor: Colors.transparent,
         // A filled pill behind the selected icon, so the current tab is
         // obvious without relying on a subtle colour change.
-        indicatorColor: accent.withValues(alpha: isLight ? 0.14 : 0.24),
+        indicatorColor: isLight
+            ? const Color(0xFFD6EEFB)
+            : accentDark.withValues(alpha: 0.24),
         labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
         iconTheme: WidgetStateProperty.resolveWith(
           (states) => IconThemeData(
-            size: 27,
-            color: states.contains(WidgetState.selected) ? accent : muted,
+            size: 26,
+            color: states.contains(WidgetState.selected) ? onSurface : muted,
           ),
         ),
         labelTextStyle: WidgetStateProperty.resolveWith(
@@ -325,8 +346,8 @@ class AppTheme {
             fontSize: 14,
             fontWeight: states.contains(WidgetState.selected)
                 ? FontWeight.w700
-                : FontWeight.w600,
-            color: states.contains(WidgetState.selected) ? accent : muted,
+                : FontWeight.w500,
+            color: states.contains(WidgetState.selected) ? onSurface : muted,
           ),
         ),
       ),

@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 /// Severity levels shared by alerts and sensor readings.
@@ -31,26 +30,7 @@ extension StatusLevelDisplay on StatusLevel {
   Color surface(BuildContext context) => color(context).withValues(alpha: 0.12);
 }
 
-/// A single sensor reading shown on the dashboard.
-class SensorReading {
-  const SensorReading({
-    required this.label,
-    required this.value,
-    required this.unit,
-    required this.icon,
-    required this.status,
-    this.detail,
-  });
-
-  final String label;
-  final String value;
-  final String unit;
-  final IconData icon;
-  final StatusLevel status;
-  final String? detail;
-}
-
-/// One entry in the mock teaching timetable.
+/// One class in the weekly timetable.
 class ScheduleEntry {
   const ScheduleEntry({
     required this.id,
@@ -59,7 +39,6 @@ class ScheduleEntry {
     required this.endTime,
     required this.lecturer,
     required this.room,
-    required this.status,
     this.group,
     this.enrolled,
   });
@@ -70,7 +49,6 @@ class ScheduleEntry {
   final String endTime;
   final String lecturer;
   final String room;
-  final ScheduleStatus status;
   final String? group;
 
   /// How many students are registered for this class.
@@ -88,7 +66,6 @@ class ScheduleEntry {
     String? endTime,
     String? lecturer,
     String? room,
-    ScheduleStatus? status,
     String? group,
     int? enrolled,
   }) {
@@ -99,27 +76,10 @@ class ScheduleEntry {
       endTime: endTime ?? this.endTime,
       lecturer: lecturer ?? this.lecturer,
       room: room ?? this.room,
-      status: status ?? this.status,
       group: group ?? this.group,
       enrolled: enrolled ?? this.enrolled,
     );
   }
-}
-
-enum ScheduleStatus { ongoing, upcoming, completed }
-
-extension ScheduleStatusDisplay on ScheduleStatus {
-  String get label => switch (this) {
-    ScheduleStatus.ongoing => 'Ongoing',
-    ScheduleStatus.upcoming => 'Upcoming',
-    ScheduleStatus.completed => 'Completed',
-  };
-
-  StatusLevel get level => switch (this) {
-    ScheduleStatus.ongoing => StatusLevel.normal,
-    ScheduleStatus.upcoming => StatusLevel.warning,
-    ScheduleStatus.completed => StatusLevel.offline,
-  };
 }
 
 /// What a device does, which decides the rules that drive it.
@@ -151,255 +111,104 @@ const Map<int, String> outputSlots = {
   5: 'GPIO 3',
 };
 
-/// A controllable piece of laboratory equipment.
+/// A device wired to one of the board's outputs.
+///
+/// Whether it is on is the board's to say; see `LabStatus.slots`.
 class EquipmentItem {
-  EquipmentItem({
+  const EquipmentItem({
     required this.id,
     required this.name,
-    required this.icon,
-    required this.zone,
-    required this.isOn,
-    required this.isAutomatic,
     required this.kind,
-    this.slot,
-    this.setPoint,
+    required this.slot,
+    this.zone = '',
   });
 
   final String id;
   final String name;
-  final IconData icon;
-  final String zone;
-  bool isOn;
-  bool isAutomatic;
   final DeviceKind kind;
 
-  /// Which [outputSlots] terminal it is wired to; null for a device that only
-  /// exists in the app and has no hardware behind it.
-  final int? slot;
-  double? setPoint;
+  /// Which [outputSlots] terminal it is wired to.
+  final int slot;
+  final String zone;
 
   bool get isLight => kind == DeviceKind.light;
 
-  String get modeLabel => isAutomatic ? 'Automatic' : 'Manual';
-  String get stateLabel => isOn ? 'On' : 'Off';
+  EquipmentItem copyWith({String? name, String? zone, DeviceKind? kind}) =>
+      EquipmentItem(
+        id: id,
+        name: name ?? this.name,
+        kind: kind ?? this.kind,
+        slot: slot,
+        zone: zone ?? this.zone,
+      );
 }
 
-enum AlertCategory { safety, temperature, connectivity }
+/// What a person is allowed to do (spec v2.1, section 6). firestore.rules
+/// enforces the same.
+enum UserRole {
+  administrator,
+  technician,
+  viewer,
+  student;
 
-extension AlertCategoryDisplay on AlertCategory {
-  String get label => switch (this) {
-    AlertCategory.safety => 'Safety',
-    AlertCategory.temperature => 'Temperature',
-    AlertCategory.connectivity => 'Connectivity',
-  };
+  /// Null for a role this app does not know. An unknown role is an error to
+  /// show, never a quiet Lecturer.
+  static UserRole? parse(Object? value) => values.asNameMap()[value];
 }
-
-/// A mock alert record shown in the alert centre.
-class AlertItem {
-  AlertItem({
-    required this.id,
-    required this.title,
-    required this.description,
-    required this.category,
-    required this.level,
-    required this.lab,
-    required this.timestamp,
-    required this.reading,
-    this.acknowledged = false,
-    this.resolved = false,
-    this.createdAt,
-    this.acknowledgedBy,
-  });
-
-  /// When it was raised; null for the built-in demo alerts.
-  final DateTime? createdAt;
-
-  final String id;
-  final String title;
-  final String description;
-  final AlertCategory category;
-  final StatusLevel level;
-  final String lab;
-  final String timestamp;
-  final String reading;
-  bool acknowledged;
-
-  /// True once the reading that raised it is back to normal.
-  bool resolved;
-
-  /// Who took ownership of this alert, once someone has.
-  String? acknowledgedBy;
-
-  String get statusLabel {
-    if (resolved) return 'Resolved';
-    return acknowledged ? 'Acknowledged' : 'Active';
-  }
-
-  IconData get icon => switch (category) {
-    AlertCategory.safety => Icons.local_fire_department_outlined,
-    AlertCategory.temperature => Icons.thermostat_outlined,
-    AlertCategory.connectivity => Icons.wifi_off_outlined,
-  };
-}
-
-/// One line of the mock system action log.
-class LogEntry {
-  const LogEntry({
-    required this.time,
-    required this.message,
-    required this.icon,
-  });
-
-  final String time;
-  final String message;
-  final IconData icon;
-}
-
-/// A single bar in the simple trend presentation on the history screen.
-class TrendPoint {
-  const TrendPoint({
-    required this.label,
-    required this.temperature,
-    required this.occupancy,
-  });
-
-  final String label;
-  final double temperature;
-  final int occupancy;
-}
-
-/// How the camera itself is doing, independent of what it is showing.
-enum CameraState { live, reconnecting, offline }
-
-extension CameraStateDisplay on CameraState {
-  String get label => switch (this) {
-    CameraState.live => 'Live',
-    CameraState.reconnecting => 'Reconnecting',
-    CameraState.offline => 'Offline',
-  };
-
-  StatusLevel get level => switch (this) {
-    CameraState.live => StatusLevel.normal,
-    CameraState.reconnecting => StatusLevel.warning,
-    CameraState.offline => StatusLevel.offline,
-  };
-}
-
-/// One camera mounted in the laboratory.
-///
-/// The board sends a still photo every few seconds rather than video: what
-/// the lens covers, how fresh the last frame is, and whether the board is
-/// still reporting. That is enough for the job the camera exists to do, which
-/// is letting somebody confirm an alert is real before they walk over.
-class CameraFeed {
-  const CameraFeed({
-    required this.id,
-    required this.name,
-    required this.zone,
-    required this.state,
-    required this.lastFrame,
-    required this.resolution,
-    required this.framesPerSecond,
-    this.snapshot,
-  });
-
-  final String id;
-  final String name;
-
-  /// What the lens covers, in the room's own words.
-  final String zone;
-
-  final CameraState state;
-
-  /// How long ago the last frame arrived, e.g. "2s ago".
-  final String lastFrame;
-
-  final String resolution;
-  final int framesPerSecond;
-
-  /// The latest JPEG from the board; null until the first photo arrives.
-  final Uint8List? snapshot;
-
-  bool get isLive => state == CameraState.live;
-}
-
-/// What a person is allowed to do.
-///
-/// The distinction that matters for this system is who may take manual control
-/// of equipment and change safety thresholds. A technician watches and
-/// acknowledges; an administrator also operates the room.
-enum UserRole { administrator, technician, viewer }
 
 extension UserRoleDisplay on UserRole {
   String get label => switch (this) {
     UserRole.administrator => 'Administrator',
     UserRole.technician => 'Technician',
     UserRole.viewer => 'Lecturer',
+    UserRole.student => 'Student',
   };
 
   String get description => switch (this) {
-    UserRole.administrator =>
-      'Full control: operates equipment and edits thresholds',
-    UserRole.technician => 'Acknowledges alerts and views every reading',
-    UserRole.viewer => 'Read-only access to readings and schedule',
+    UserRole.administrator => 'Everything, including people and settings',
+    UserRole.technician => 'Controls devices, handles alarms, edits classes',
+    UserRole.viewer => 'Sees the lab, books it and reports problems',
+    UserRole.student => 'Sees the lab, books it and reports problems',
   };
 
-  /// Only an administrator may override the room.
-  bool get canControlEquipment => this == UserRole.administrator;
+  bool get isStaff =>
+      this == UserRole.administrator || this == UserRole.technician;
 
-  /// Viewers cannot take ownership of an alert.
-  bool get canAcknowledge => this != UserRole.viewer;
-
-  /// Adding, editing, and removing accounts is an administrator's job.
-  bool get canManagePeople => this == UserRole.administrator;
-
-  /// Editing the room's own details, likewise.
-  bool get canEditLaboratory => this == UserRole.administrator;
+  bool get isAdmin => this == UserRole.administrator;
 
   IconData get icon => switch (this) {
     UserRole.administrator => Icons.shield_outlined,
     UserRole.technician => Icons.build_outlined,
     UserRole.viewer => Icons.visibility_outlined,
+    UserRole.student => Icons.school_outlined,
   };
-
-  /// Who may be picked as the lecturer on a timetable entry.
-  ///
-  /// Lecturers only need to read the room, so they are seeded as viewers;
-  /// picking from the roster beats typing a name that nothing validates.
-  bool get teaches => this == UserRole.viewer;
 }
 
 /// Somebody with access to this laboratory.
 class LabUser {
-  LabUser({
+  const LabUser({
     required this.id,
     required this.name,
     required this.email,
     required this.role,
     this.phone = '',
-    this.isSignedIn = false,
-    this.notifyByEmail = true,
-    this.notifyByWhatsApp = false,
   });
 
   final String id;
-  String name;
-  String email;
-  UserRole role;
+  final String name;
+  final String email;
+  final UserRole role;
 
-  /// WhatsApp number. Empty when the person has not given one, in which case
-  /// they cannot be reached that way.
-  String phone;
+  /// WhatsApp number, for the notifications that come later.
+  final String phone;
 
-  /// Which channels this person wants alerts on. Held per person because a
-  /// single shared contact cannot say who was told.
-  bool notifyByEmail;
-  bool notifyByWhatsApp;
-
-  bool get canReceiveWhatsApp => phone.trim().isNotEmpty;
-
-  /// The one account currently using the app.
-  bool isSignedIn;
+  LabUser copyWith({String? name, UserRole? role, String? phone}) => LabUser(
+    id: id,
+    name: name ?? this.name,
+    email: email,
+    role: role ?? this.role,
+    phone: phone ?? this.phone,
+  );
 
   /// Initials for the avatar, from the first and last word of the name.
   String get initials {
@@ -408,30 +217,4 @@ class LabUser {
     if (parts.length == 1) return parts.first[0].toUpperCase();
     return (parts.first[0] + parts.last[0]).toUpperCase();
   }
-}
-
-/// The room this installation is monitoring.
-///
-/// Editable because one build of the app is meant to be pointed at whichever
-/// laboratory it is installed in, rather than shipping a hardcoded room.
-class LabProfile {
-  LabProfile({
-    required this.name,
-    required this.building,
-    required this.roomNumber,
-    required this.maxCapacity,
-    required this.controller,
-  });
-
-  String name;
-  String building;
-  String roomNumber;
-
-  /// Fixed by the occupancy sensor's coverage, not an editable preference.
-  final int maxCapacity;
-
-  /// One board is in scope for this project, so its name is not editable
-  /// either. Both stay visible because an administrator still needs to read
-  /// them; they are simply not theirs to change.
-  final String controller;
 }

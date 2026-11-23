@@ -1,11 +1,11 @@
 {
-    "name": "Smart Lab Administrator - UI Prototype",
+    "name": "Smart Lab",
     "short_name": "Smart Lab",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#12395C",
     "theme_color": "#12395C",
-    "description": "UI prototype for a university teaching laboratory monitoring system.",
+    "description": "Monitoring and automation for a teaching laboratory.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

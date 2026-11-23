@@ -1,7 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lab_monitoring_system/logic/timetable_csv.dart';
 import 'package:lab_monitoring_system/models/lab_models.dart';
-import 'package:lab_monitoring_system/state/lab_state.dart';
 
 void main() {
   group('Timetable CSV import', () {
@@ -63,7 +62,6 @@ void main() {
         endTime: '4:30 PM',
         lecturer: 'Dr. Lim',
         room: 'Lab',
-        status: ScheduleStatus.upcoming,
         group: 'R-1',
         enrolled: 20,
       );
@@ -77,42 +75,6 @@ void main() {
       expect(back.subject, entry.subject);
       expect(back.timeRange, entry.timeRange);
       expect(back.enrolled, 20);
-    });
-  });
-
-  group('Timetable drives class timing', () {
-    // 10 Nov 2026 is a Tuesday (day 1).
-    LabState labWith(String csv) =>
-        LabState(demoData: false)
-          ..setSchedule(TimetableCsv.parse(csv, room: 'Lab').schedule);
-
-    test('a class on now is in progress', () {
-      final lab = labWith('Tuesday,09:00,11:00,Robotics,Dr. Lim');
-
-      lab.updateClassTiming(DateTime(2026, 11, 10, 10, 15));
-
-      expect(lab.classInProgress, isTrue);
-    });
-
-    test('minutes until the next class later today', () {
-      final lab = labWith(
-        'Tuesday,09:00,10:00,A,B\n'
-        'Tuesday,14:00,16:00,C,D',
-      );
-
-      lab.updateClassTiming(DateTime(2026, 11, 10, 13, 20));
-
-      expect(lab.classInProgress, isFalse);
-      expect(lab.minutesUntilNextClass, 40);
-    });
-
-    test('a class on another day does not count today', () {
-      final lab = labWith('Monday,09:00,17:00,A,B');
-
-      lab.updateClassTiming(DateTime(2026, 11, 10, 10, 0));
-
-      expect(lab.classInProgress, isFalse);
-      expect(lab.minutesUntilNextClass, 24 * 60);
     });
   });
 }

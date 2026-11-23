@@ -1,14 +1,20 @@
 import 'package:flutter/material.dart';
 
 import '../data/reading_history.dart';
+import '../logic/booking_policy.dart';
 import '../logic/history_buckets.dart';
+import '../logic/lab_time.dart';
+import '../models/booking.dart';
 import '../models/device_reading.dart';
 import '../models/lab_models.dart';
+import '../models/lab_records.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/action_feedback.dart';
 import '../widgets/bar_chart.dart';
-import '../widgets/sensor_status_card.dart';
+import '../widgets/status_pill.dart';
 import '../widgets/ui_kit.dart';
+import 'alert_report_screen.dart';
 
 /// What the room did over the last hour or today, from the records the
 /// controller stores once a minute, plus the alerts raised in that time.
@@ -20,12 +26,15 @@ class HistoryScreen extends StatefulWidget {
 }
 
 class _HistoryScreenState extends State<HistoryScreen> {
-  HistoryRange _range = HistoryRange.today;
+  // The short range first: a whole day is 1,440 reads of the free 50,000.
+  HistoryRange _range = HistoryRange.lastHour;
   HistoryMetric _metric = HistoryMetric.temperature;
   late Future<List<DeviceReading>> _records = _load();
 
-  Future<List<DeviceReading>> _load() =>
-      loadReadings(since: _range.start(DateTime.now()));
+  Future<List<DeviceReading>> _load() async => [
+    for (final r in await loadReadings(since: _range.start(DateTime.now())))
+      if (!r.demo) r,
+  ];
 
   void _setRange(HistoryRange range) {
     setState(() {
@@ -38,7 +47,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('History and Logs'),
+        title: const Text('History & reports'),
         actions: [
           IconButton(
             onPressed: () => setState(() => _records = _load()),
@@ -151,6 +160,10 @@ class _HistoryScreenState extends State<HistoryScreen> {
             ),
             const SizedBox(height: 26),
             _AlertHistory(alerts: LabScope.of(context).alerts),
+            const SizedBox(height: 26),
+            const _BookingProblems(),
+            const SizedBox(height: 26),
+            _MissedSessions(items: LabScope.of(context).attendance),
           ],
         ),
       ),
@@ -206,8 +219,8 @@ class _Summary extends StatelessWidget {
     final peakTemp = temps.isEmpty
         ? null
         : temps.reduce((a, b) => a > b ? a : b);
-    final lab = LabScope.of(context);
-    final hot = peakTemp != null && peakTemp >= lab.criticalTemperature;
+    // The level the board alarms at.
+    final hot = peakTemp != null && peakTemp >= 45;
 
     return SectionCard(
       title: 'Summary · ${range.label.toLowerCase()}',
@@ -254,38 +267,176 @@ class _AlertHistory extends StatelessWidget {
             ]
           : ruledList(context, [
               for (final alert in alerts)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 14),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              alert.title,
-                              style: theme.textTheme.bodyLarge?.copyWith(
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              alert.acknowledgedBy == null
-                                  ? alert.timestamp
-                                  : '${alert.timestamp} · '
-                                        '${alert.acknowledgedBy}',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: muted,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      StatusPill(level: alert.level, text: alert.statusLabel),
-                    ],
+                InkWell(
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => AlertReportScreen(alertId: alert.id),
+                    ),
                   ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          alert.title,
+                          style: theme.textTheme.bodyLarge?.copyWith(
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          [
+                            LabTime.stamp(
+                              alert.occurredAt,
+                              LabScope.of(context).now,
+                            ),
+                            ?alert.acknowledgedBy,
+                            if (alert.demo) 'demo',
+                          ].join(' · '),
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: muted,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        StatusPill(
+                          level: switch (alert.stage) {
+                            AlertStage.confirmed => StatusLevel.critical,
+                            AlertStage.suspected ||
+                            AlertStage.clear ||
+                            AlertStage.fault => StatusLevel.warning,
+                            AlertStage.legacy => StatusLevel.offline,
+                            _ => StatusLevel.normal,
+                          },
+                          text: alert.stage.label,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ]),
+    );
+  }
+}
+
+/// Bookings that were late or not kept, with who made them.
+class _BookingProblems extends StatelessWidget {
+  const _BookingProblems();
+
+  @override
+  Widget build(BuildContext context) {
+    final lab = LabScope.of(context);
+    final found = <(BookingRecord, BookingOutcome)>[];
+    for (final record in lab.bookingRecords) {
+      final outcome = lab.outcomeOf(record);
+      if (outcome == BookingOutcome.late || outcome == BookingOutcome.noShow) {
+        found.add((record, outcome));
+      }
+    }
+    found.sort((a, b) {
+      final byDate = b.$1.booking.date.compareTo(a.$1.booking.date);
+      return byDate != 0
+          ? byDate
+          : b.$1.booking.startMinute.compareTo(a.$1.booking.startMinute);
+    });
+
+    Widget row(BookingRecord record, BookingOutcome outcome) {
+      final b = record.booking;
+      final late = outcome == BookingOutcome.late;
+      final excused = record.excusedBy;
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(b.byName, style: Theme.of(context).textTheme.titleSmall),
+            Hint(
+              '${LabTime.date(b.day)}, ${LabTime.clock(b.startMinute)} to '
+              '${LabTime.clock(b.endMinute)}: ${b.purpose}',
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                StatusPill(
+                  level: late || excused != null
+                      ? StatusLevel.offline
+                      : StatusLevel.warning,
+                  text: late
+                      ? 'Late'
+                      : excused != null
+                      ? 'No-show, excused'
+                      : 'No-show',
+                ),
+                if (lab.isAdmin && !late && excused == null)
+                  TextButton(
+                    onPressed: () => runAction(
+                      context,
+                      lab.excuseBooking(record),
+                      done: 'Excused. It does not count.',
+                    ),
+                    child: const Text('Excuse'),
+                  ),
+              ],
+            ),
+            if (excused != null) Hint('Excused by $excused'),
+          ],
+        ),
+      );
+    }
+
+    return SectionCard(
+      title: 'Bookings not kept',
+      children: found.isEmpty
+          ? const [
+              Padding(
+                padding: EdgeInsets.symmetric(vertical: 14),
+                child: Text('Every booking was kept.'),
+              ),
+            ]
+          : [
+              ...ruledList(context, [
+                for (final (record, outcome) in found) row(record, outcome),
+              ]),
+              const Padding(
+                padding: EdgeInsets.only(bottom: 12),
+                child: Hint(
+                  'The sensors only know that someone was in, not who. '
+                  'Excuse it if they had a reason or the sensor was wrong.',
+                ),
+              ),
+            ],
+    );
+  }
+}
+
+/// Classes the board found empty. Demo ones are not counted.
+class _MissedSessions extends StatelessWidget {
+  const _MissedSessions({required this.items});
+
+  final List<AttendanceItem> items;
+
+  @override
+  Widget build(BuildContext context) {
+    final counted = [
+      for (final item in items)
+        if (!item.demo && item.result == AttendanceResult.noShow) item,
+    ];
+    return SectionCard(
+      title: 'No one came',
+      children: counted.isEmpty
+          ? const [
+              Padding(
+                padding: EdgeInsets.symmetric(vertical: 14),
+                child: Text('No missed classes on record.'),
+              ),
+            ]
+          : ruledList(context, [
+              for (final item in counted)
+                DataRow2(
+                  label: item.title,
+                  value: '${item.date}, ${LabTime.clock(item.start)}',
                 ),
             ]),
     );

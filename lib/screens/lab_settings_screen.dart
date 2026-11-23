@@ -1,15 +1,12 @@
 import 'package:flutter/material.dart';
 
+import '../logic/lab_time.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/action_feedback.dart';
 import '../widgets/ui_kit.dart';
 
-/// Edit the laboratory's own details.
-///
-/// Only what an administrator can genuinely change is a field. Capacity is
-/// fixed by what the occupancy sensor covers, and one controller board is in
-/// scope for this project, so both are shown as facts rather than offered as
-/// preferences the app cannot honour.
+/// The laboratory's own details and when it can be booked.
 class LabSettingsScreen extends StatefulWidget {
   const LabSettingsScreen({super.key});
 
@@ -19,17 +16,14 @@ class LabSettingsScreen extends StatefulWidget {
 
 class _LabSettingsScreenState extends State<LabSettingsScreen> {
   final _formKey = GlobalKey<FormState>();
-
-  late final LabState _state = LabScope.of(context);
-  late final TextEditingController _name = TextEditingController(
-    text: _state.lab.name,
-  );
-  late final TextEditingController _building = TextEditingController(
-    text: _state.lab.building,
-  );
-  late final TextEditingController _room = TextEditingController(
-    text: _state.lab.roomNumber,
-  );
+  late final LabState _lab = LabScope.of(context);
+  late final _name = TextEditingController(text: _lab.settings.name);
+  late final _building = TextEditingController(text: _lab.settings.building);
+  late final _room = TextEditingController(text: _lab.settings.roomNumber);
+  late int _from = _lab.settings.openFromMinute;
+  late int _to = _lab.settings.openToMinute;
+  late int _limit = _lab.settings.bookingLimitMinutes;
+  bool _busy = false;
 
   @override
   void dispose() {
@@ -39,46 +33,76 @@ class _LabSettingsScreenState extends State<LabSettingsScreen> {
     super.dispose();
   }
 
-  void _save() {
+  Future<void> _save() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
-
-    _state.saveLabProfile(
-      name: _name.text.trim(),
-      building: _building.text.trim(),
-      roomNumber: _room.text.trim(),
+    setState(() => _busy = true);
+    final saved = await runAction(
+      context,
+      _lab.saveSettings(
+        _lab.settings.copyWith(
+          name: _name.text.trim(),
+          building: _building.text.trim(),
+          roomNumber: _room.text.trim(),
+          openFromMinute: _from,
+          openToMinute: _to,
+          bookingLimitMinutes: _limit,
+        ),
+      ),
+      done: 'Laboratory details saved.',
     );
-
-    showAppSnackBar(context, 'Laboratory details saved.');
-    Navigator.of(context).maybePop();
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (saved) Navigator.of(context).maybePop();
   }
 
-  String? _required(String? value, String field) =>
-      (value?.trim().isEmpty ?? true) ? 'Enter the $field.' : null;
+  Widget _field(String label, TextEditingController text, String hint) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: AppTheme.label(context)),
+          const SizedBox(height: 6),
+          TextFormField(
+            controller: text,
+            decoration: InputDecoration(hintText: hint),
+            validator: text == _name
+                ? (v) => (v ?? '').trim().isEmpty ? 'Enter the name.' : null
+                : null,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _hour(String label, int value, ValueChanged<int> onChanged) {
+    final times = {
+      for (var m = 0; m <= 23 * 60 + 30; m += 30) m,
+      value,
+    }.toList()..sort();
+    return DropdownButtonFormField<int>(
+      initialValue: value,
+      isExpanded: true,
+      decoration: InputDecoration(labelText: label),
+      items: [
+        for (final m in times)
+          DropdownMenuItem(value: m, child: Text(LabTime.clock(m))),
+      ],
+      onChanged: (picked) {
+        if (picked != null) setState(() => onChanged(picked));
+      },
+    );
+  }
+
+  List<int> _limits() {
+    final hours = {60, 120, 180, 240, 360, 480, _limit}..remove(0);
+    return [...hours.toList()..sort(), 0];
+  }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final muted = AppTheme.muted(context);
-    final lab = _state.lab;
-
-    // A viewer or technician can read this page but not change it.
-    if (!_state.canEditLaboratory) {
-      return Scaffold(
-        appBar: AppBar(title: const Text('Laboratory Settings')),
-        body: SafeArea(
-          top: false,
-          child: PermissionNotice(
-            message:
-                'Only an administrator can change the laboratory details. '
-                'Ask one of them if something here is wrong.',
-            role: _state.currentUser.role,
-          ),
-        ),
-      );
-    }
-
     return Scaffold(
-      appBar: AppBar(title: const Text('Laboratory Settings')),
+      appBar: AppBar(title: const Text('Laboratory')),
       body: SafeArea(
         top: false,
         child: Form(
@@ -86,105 +110,48 @@ class _LabSettingsScreenState extends State<LabSettingsScreen> {
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
             children: [
-              const SizedBox(height: 20),
-              _Field(
-                label: 'Laboratory name',
-                controller: _name,
-                hint: 'e.g. Engineering Lab B-03',
-                validator: (v) => _required(v, 'laboratory name'),
-                textCapitalization: TextCapitalization.words,
-              ),
-              const SizedBox(height: 16),
-              _Field(
-                label: 'Building and level',
-                controller: _building,
-                hint: 'e.g. Block B, Level 3',
-                validator: (v) => _required(v, 'building'),
-                textCapitalization: TextCapitalization.words,
-              ),
-              const SizedBox(height: 16),
-              _Field(
-                label: 'Room number',
-                controller: _room,
-                hint: 'e.g. B-03',
-                validator: (v) => _required(v, 'room number'),
-              ),
+              _field('Laboratory name', _name, 'e.g. Engineering Lab B-03'),
+              _field('Building and level', _building, 'e.g. Block B, Level 3'),
+              _field('Room number', _room, 'e.g. B-03'),
+              const SizedBox(height: 8),
+              const SectionHeader(title: 'Can be booked'),
+              _hour('From', _from, (m) => _from = m),
+              const SizedBox(height: 14),
+              _hour('Until', _to, (m) => _to = m),
               const SizedBox(height: 24),
-
-              SectionCard(
-                title: 'Fixed by the hardware',
-                children: ruledList(context, [
-                  DataRow2(
-                    label: 'Seating capacity',
-                    value: '${lab.maxCapacity} people',
-                  ),
-                  DataRow2(label: 'Controller board', value: lab.controller),
-                ]),
-              ),
-              const SizedBox(height: 10),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.lock_outline, size: 15, color: muted),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: Text(
-                      'Capacity and controller are fixed by the hardware.',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: muted,
-                        height: 1.45,
+              const SectionHeader(title: 'Without approval'),
+              DropdownButtonFormField<int>(
+                initialValue: _limit,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'One person, one day',
+                ),
+                items: [
+                  for (final minutes in _limits())
+                    DropdownMenuItem(
+                      value: minutes,
+                      child: Text(
+                        minutes == 0 ? 'No limit' : LabTime.hours(minutes),
                       ),
                     ),
-                  ),
                 ],
+                onChanged: (minutes) =>
+                    setState(() => _limit = minutes ?? _limit),
               ),
-              const SizedBox(height: 26),
-
-              FilledButton(onPressed: _save, child: const Text('Save changes')),
-              const SizedBox(height: 12),
-              OutlinedButton(
-                onPressed: () => Navigator.of(context).maybePop(),
-                child: const Text('Cancel'),
+              const SizedBox(height: 8),
+              const Hint(
+                'Longer bookings wait for an administrator. Administrators '
+                'have no limit.',
+              ),
+              const SizedBox(height: 24),
+              FilledButton(
+                onPressed: _busy ? null : _save,
+                child: Text(_busy ? 'Saving' : 'Save changes'),
               ),
             ],
           ),
         ),
       ),
-    );
-  }
-}
-
-/// A labelled text field, with the label above rather than floating, so it
-/// cannot clip against the field edge.
-class _Field extends StatelessWidget {
-  const _Field({
-    required this.label,
-    required this.controller,
-    required this.hint,
-    this.validator,
-    this.textCapitalization = TextCapitalization.none,
-  });
-
-  final String label;
-  final TextEditingController controller;
-  final String hint;
-  final String? Function(String?)? validator;
-  final TextCapitalization textCapitalization;
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label, style: AppTheme.label(context)),
-        const SizedBox(height: 6),
-        TextFormField(
-          controller: controller,
-          validator: validator,
-          textCapitalization: textCapitalization,
-          decoration: InputDecoration(hintText: hint),
-        ),
-      ],
     );
   }
 }
