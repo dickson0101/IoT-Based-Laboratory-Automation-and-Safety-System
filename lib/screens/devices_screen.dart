@@ -30,8 +30,8 @@ class DevicesScreen extends StatelessWidget {
         : manual
         ? 'Switched by hand. They return to automatic after the room has '
               'been empty for ${lab.settings.vacancyMinutes} minutes.'
-        : 'Automatic: lights come on when someone is in. Cooling also starts '
-              'before a class or booking.';
+        : 'Automatic: lights come on when someone is in. Cooling runs only '
+              'for a class or booking, and starts before it.';
 
     return Scaffold(
       appBar: AppBar(title: const Text('Lights and cooling')),

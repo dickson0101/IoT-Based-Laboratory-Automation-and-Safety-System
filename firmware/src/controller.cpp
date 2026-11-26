@@ -513,6 +513,17 @@ void pollButtons() {
   }
 }
 
+// One line on the serial port whenever the PIR or the radar changes, so each
+// can be checked on its own (the app only shows the two together).
+void logPresence(bool motion, bool present) {
+  static bool lastMotion = false, lastPresent = false, first = true;
+  if (first || motion != lastMotion) Serial.println(motion ? "PIR: motion" : "PIR: quiet");
+  if (first || present != lastPresent) Serial.println(present ? "Radar: someone" : "Radar: nobody");
+  lastMotion = motion;
+  lastPresent = present;
+  first = false;
+}
+
 void controlTask(void *) {
   esp_task_wdt_add(nullptr);
   // A button held or stuck at start-up is not a press.
@@ -554,6 +565,7 @@ void controlTask(void *) {
         tickWanted = false;
         decide();
       }
+      logPresence(status.motion, present);
       persist();
     } else {
       bool changed = false;

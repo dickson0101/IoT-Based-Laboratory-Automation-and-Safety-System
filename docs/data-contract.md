@@ -33,7 +33,11 @@ output; it shows what `status/live` says and sends requests.
 | `cameraUrl`, `wifiRssi` | | |
 | `occurredAt`, `updatedAt` | timestamp | |
 
-`reason`: safety, manual, noShow, timetable, occupancy, vacancy, waiting, unused.
+`reason`: safety, manual, noShow, timetable, occupancy, vacancy, waiting, noClass, unused.
+
+Cooling follows classes and bookings only (2026-11-27): with nothing booked
+it stays off, reason `noClass`, even when someone is in. Lights still follow
+people.
 
 ## `readings/{id}` (board, every 60 s; create only)
 

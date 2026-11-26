@@ -5,6 +5,11 @@
 // person (O4): they come on when someone is in, and once the class has
 // arrived they stay on until it ends.
 //
+// Cooling follows classes and bookings only (decided 2026-11-27): someone in
+// with nothing booked switches the lights on, not the cooling. In the demo box
+// a running fan also looks like a person to the radar, so this keeps it from
+// holding itself on.
+//
 // Radar zones are not in yet (they need the UART wire and measured distances),
 // so "someone in" switches every light on.
 #pragma once
@@ -33,6 +38,7 @@ enum class Reason : uint8_t {
   Occupancy,
   Vacancy,
   Waiting,
+  NoClass,
 };
 
 inline const char *reasonName(Reason r) {
@@ -44,6 +50,7 @@ inline const char *reasonName(Reason r) {
     case Reason::Occupancy: return "occupancy";
     case Reason::Vacancy: return "vacancy";
     case Reason::Waiting: return "waiting";
+    case Reason::NoClass: return "noClass";
     default: return "unused";
   }
 }
@@ -268,6 +275,10 @@ class Automation {
       } else if (noShow) {
         on_[i] = false;
         reasons_[i] = Reason::NoShow;
+      } else if (kinds_[i] != Kind::Light) {
+        on_[i] = false;
+        // A booking everyone left counts as an empty room.
+        reasons_[i] = current != nullptr ? Reason::Vacancy : Reason::NoClass;
       } else if (in.occupied) {
         on_[i] = true;
         reasons_[i] = Reason::Occupancy;

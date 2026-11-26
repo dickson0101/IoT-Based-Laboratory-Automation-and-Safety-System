@@ -15,6 +15,7 @@ enum SlotReason {
   occupancy,
   vacancy,
   waiting,
+  noClass,
   unused;
 
   String get plain => switch (this) {
@@ -25,6 +26,7 @@ enum SlotReason {
     SlotReason.occupancy => 'someone is in',
     SlotReason.vacancy => 'room is empty',
     SlotReason.waiting => 'waiting before switching off',
+    SlotReason.noClass => 'no class or booking',
     SlotReason.unused => 'not in use',
   };
 }

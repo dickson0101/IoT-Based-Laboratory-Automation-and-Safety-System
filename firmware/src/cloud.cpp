@@ -41,6 +41,9 @@ const char *const KEYS[COMMAND_KEYS] = {"slot1", "slot2",   "slot3",     "slot4"
 struct Handled {
   char id[40];
   bool accepted;
+  // False for a request dropped as too old (for example one already handled
+  // before a restart): it is not reported, so the app keeps its last answer.
+  bool reported;
 };
 Handled handled[COMMAND_KEYS];
 
@@ -265,7 +268,7 @@ bool sendLive(const Status &s) {
 
   JsonObject last = f["lastCommands"]["mapValue"]["fields"].to<JsonObject>();
   for (int i = 0; i < COMMAND_KEYS; i++) {
-    if (handled[i].id[0] == '\0') continue;
+    if (handled[i].id[0] == '\0' || !handled[i].reported) continue;
     JsonObject one = last[KEYS[i]]["mapValue"]["fields"].to<JsonObject>();
     putText(one, "id", handled[i].id);
     putBool(one, "accepted", handled[i].accepted);
@@ -466,11 +469,13 @@ bool readCommands() {
     if (id[0] == '\0' || strcmp(handled[i].id, known) == 0) continue;
     copyText(handled[i].id, id, sizeof(handled[i].id));
     handled[i].accepted = false;
+    handled[i].reported = false;
 
     // Old requests are dropped, so a restart replays nothing.
     const time_t at = parseTimestamp(c["at"]["timestampValue"] | "");
     const long age = static_cast<long>(now - at);
     if (at == 0 || age > COMMAND_MAX_AGE_S || age < -COMMAND_MAX_AGE_S) continue;
+    handled[i].reported = true;
 
     if (i < lab::kSlots) {
       const char *mode = getText(c["mode"]);

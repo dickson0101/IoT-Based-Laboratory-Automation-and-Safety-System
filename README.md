@@ -61,6 +61,10 @@ The board's program is in `firmware/` (PlatformIO, board
 `firmware\test\native\run_tests.bat`, after one `pio run` has downloaded
 the libraries.
 
+The database rules have their own tests in `rules-test/`, run on the
+Firestore emulator (project `demo-smartlab`, never the real database). They
+need Node and Java 21: `cd rules-test`, `npm install` once, then `npm test`.
+
 ## Structure
 
 ```
@@ -72,6 +76,7 @@ lib/
   widgets/    Shared parts
 test/         Unit, widget and layout tests
 firmware/     The ESP32-S3 board
+rules-test/   firestore.rules on the emulator
 docs/data-contract.md   What the board and the app exchange
 firestore.rules         Who may read and write what
 ```

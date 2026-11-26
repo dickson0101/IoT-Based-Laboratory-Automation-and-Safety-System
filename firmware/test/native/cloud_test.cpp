@@ -266,6 +266,23 @@ static void oldCommandIsIgnored() {
   CHECK(asked.empty() && !handled[5].accepted);
 }
 
+// After a restart the board finds the last request, long done. Calling it
+// refused would put a red error under a light that is fine.
+static void oldCommandIsNotReportedAsRefused() {
+  answer(200, command("slot1", "done-before", 300,
+                      ",\"mode\":{\"stringValue\":\"manual\"},\"on\":{\"booleanValue\":true}"));
+  readCommands();
+  answer(200, command("slot2", "new", 5,
+                      ",\"mode\":{\"stringValue\":\"manual\"},\"on\":{\"booleanValue\":false}"));
+  readCommands();
+  answer(200, "{}");
+  CHECK(sendLive(board));
+  JsonDocument doc = lastWrite();
+  JsonObjectConst last = doc["writes"][0]["update"]["fields"]["lastCommands"]["mapValue"]["fields"];
+  CHECK(keys(last) == (Names{"slot2"}));
+  CHECK(last["slot2"]["mapValue"]["fields"]["accepted"]["booleanValue"].as<bool>());
+}
+
 static void incompleteCommandIsRefused() {
   answer(200, command("slot1", "b1", 2, ",\"mode\":{\"stringValue\":\"manual\"}"));
   readCommands();
@@ -406,6 +423,7 @@ int main() {
   RUN(failedAlertIsNotSaved);
   RUN(commandRunsOnce);
   RUN(oldCommandIsIgnored);
+  RUN(oldCommandIsNotReportedAsRefused);
   RUN(incompleteCommandIsRefused);
   RUN(roomCheckIsPassedOn);
   RUN(damagedAnswersChangeNothing);

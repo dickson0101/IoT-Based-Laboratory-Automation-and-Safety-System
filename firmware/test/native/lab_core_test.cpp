@@ -348,12 +348,50 @@ static void t1EmptyFifteenMinutesTurnsOff() {
   Room r(700);
   r.occupied = true;
   r.tick();
-  CHECK(r.all(true));
+  CHECK(r.lights(true));
   r.occupied = false;
   r.run(14);
-  CHECK(r.all(true));
+  CHECK(r.lights(true));
   r.run(1);
   CHECK(r.all(false));
+}
+
+// 2026-11-27: cooling follows classes and bookings only, not people.
+static void coolingFollowsClassesNotPeople() {
+  Room r(700);
+  r.occupied = true;
+  r.run(30);
+  CHECK(r.lights(true) && !r.rules.on(3));
+  CHECK(r.rules.reason(3) == Reason::NoClass);
+  CHECK(strcmp(reasonName(Reason::NoClass), "noClass") == 0);
+
+  Room c(700);
+  c.add("a", 690, 780);
+  c.occupied = true;
+  c.tick();
+  CHECK(c.all(true));
+  CHECK(c.rules.reason(3) == Reason::Timetable);
+  c.occupied = false;
+  c.run(100);  // after the class, with nobody in
+  CHECK(c.all(false));
+  c.occupied = true;
+  c.tick();  // someone comes back after the class: lights only
+  CHECK(c.lights(true) && !c.rules.on(3));
+}
+
+static void coolingGoesWhenABookingIsLeft() {
+  Room r(700);
+  r.book("b", 690, 810);
+  r.occupied = true;
+  r.tick();
+  CHECK(r.all(true));
+  r.occupied = false;
+  r.run(15);
+  CHECK(r.all(false));
+  CHECK(r.rules.reason(3) == Reason::Vacancy);
+  r.occupied = true;
+  r.tick();
+  CHECK(r.all(true));
 }
 
 static void t2PreparedFifteenMinutesBefore() {
@@ -697,6 +735,7 @@ static void alarmBlocksCoolingButNotLights() {
 
 static void coolingWaitsForRoomCheck() {
   Room r(700);
+  r.add("a", 690, 780);
   r.occupied = true;
   r.tick();
   r.alarm = true;
@@ -714,7 +753,7 @@ static void suspicionCutsNothing() {
   r.suspected = true;
   r.occupied = false;
   r.run(30);
-  CHECK(r.all(true));
+  CHECK(r.lights(true));
 }
 
 static void spareSlotFollowsItsKind() {
@@ -738,7 +777,8 @@ static void worksWithoutAClock() {
   CHECK(r.all(false));
   r.occupied = true;
   r.tick();
-  CHECK(r.all(true));
+  // Without a clock there is no class, so no cooling.
+  CHECK(r.lights(true) && !r.rules.on(3));
 }
 
 static void buttonFourCycle() {
@@ -896,6 +936,8 @@ int main() {
   RUN(alarmKeepsLightsAndCutsCooling);
   RUN(alarmBlocksCoolingButNotLights);
   RUN(coolingWaitsForRoomCheck);
+  RUN(coolingFollowsClassesNotPeople);
+  RUN(coolingGoesWhenABookingIsLeft);
   RUN(suspicionCutsNothing);
   RUN(spareSlotFollowsItsKind);
   RUN(worksWithoutAClock);

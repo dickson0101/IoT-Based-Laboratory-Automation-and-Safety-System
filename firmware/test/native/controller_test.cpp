@@ -110,7 +110,8 @@ static void startsWithEverythingOff() {
 static void occupancySwitchesOn() {
   someoneIn(true);
   run(3);
-  CHECK(mainLight() && relay());
+  // No class or booking: the lights, not the cooling (2026-11-27).
+  CHECK(mainLight() && !relay());
 }
 
 static void smokeCutsCoolingAndKeepsLights() {
@@ -159,7 +160,7 @@ static void roomCheckOnlyWhenClean() {
   run(2);
   CHECK(controllerSnapshot().safety == lab::SafetyState::Normal);
   CHECK(controllerSnapshot().eventId[0] == '\0');
-  CHECK(relay());
+  CHECK(mainLight() && !relay());  // no class, so no cooling to give back
   LabEvent e;
   CHECK(controllerNextEvent(&e));
   CHECK(e.stage == Stage::Checked && e.outcome == Outcome::Test && e.closedAt != 0);

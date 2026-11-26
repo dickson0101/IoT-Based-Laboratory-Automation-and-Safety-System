@@ -58,6 +58,18 @@ void main() {
     expect(status.lastCommands['slot4']!.accepted, isFalse);
   });
 
+  test('cooling off for want of a class reads as such', () {
+    final status = parse(
+      document({
+        'slots': {
+          '4': {'on': false, 'mode': 'auto', 'reason': 'noClass', 'kind': 'cooling'},
+        },
+      }),
+    );
+    expect(status.slots[4]!.reason, SlotReason.noClass);
+    expect(status.slots[4]!.reason.plain, 'no class or booking');
+  });
+
   test('a clear alarm is still an alarm', () {
     final status = parse(
       document({
