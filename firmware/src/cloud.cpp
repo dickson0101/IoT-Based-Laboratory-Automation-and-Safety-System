@@ -415,22 +415,60 @@ bool sendAbsence(const AbsenceRecord &a) {
          call("GET", apiUrl(labPath() + "/attendance/" + id), "", response) == 200;
 }
 
-// One record per problem per day, however often it comes and goes.
+// The record each problem last opened, so its recovery can close it.
+String problemRecord[lab::kProblems];
+
+// One record per problem per day, however often it comes and goes. In demo
+// mode every problem is a record of its own, marked as a demonstration, so
+// it can be shown again the same day.
 bool sendProblem(int problem) {
+  const time_t now = time(nullptr);
   char day[11];
-  formatDay(labDay(time(nullptr)), day);
-  const String id = String("sys-") + lab::problemKey(problem) + "-" + day;
+  formatDay(labDay(now), day);
+  const bool demo = controllerSnapshot().demo;
+  String id = String(demo ? "demo-sys-" : "sys-") + lab::problemKey(problem) + "-" + day;
+  if (demo) {
+    char clock[8];
+    const long minute = static_cast<long>(((now + LAB_UTC_OFFSET_S) % 86400) / 60);
+    snprintf(clock, sizeof(clock), "-%02ld%02ld", minute / 60, minute % 60);
+    id += clock;
+  }
+  const String note = demo ? String("Demo: ") + lab::problemDemoNote(problem)
+                           : String(lab::problemNote(problem));
   Write w(labPath() + "/health/" + id);
   w.onlyIfNew();
   putText(w.fields, "source", "system");
   putText(w.fields, "location", lab::problemSensor(problem));
-  putText(w.fields, "note", lab::problemNote(problem));
+  putText(w.fields, "note", note.c_str());
   putText(w.fields, "status", "open");
+  if (demo) putBool(w.fields, "demo", true);
   w.serverTime("createdAt");
   const int code = w.send();
-  if (code == 200 || code == 409) return true;
   String response;
-  return code > 0 && call("GET", apiUrl(labPath() + "/health/" + id), "", response) == 200;
+  const bool saved = code == 200 || code == 409 ||
+                     (code > 0 && call("GET", apiUrl(labPath() + "/health/" + id), "", response) == 200);
+  if (saved) problemRecord[problem] = id;
+  return saved;
+}
+
+// The sensor works again: its record is closed by the board and kept as
+// history. A record from before a restart is not known, and stays open for
+// a person to close.
+bool sendRecovery(int problem) {
+  if (problemRecord[problem].isEmpty()) return true;
+  Write w(labPath() + "/health/" + problemRecord[problem]);
+  w.onlyIfThere();
+  // Only these change; what was found stays as it was.
+  JsonArray mask = w.write["updateMask"]["fieldPaths"].to<JsonArray>();
+  mask.add("status");
+  mask.add("fixedBy");
+  putText(w.fields, "status", "fixed");
+  putText(w.fields, "fixedBy", "the board, when the sensor worked again");
+  w.serverTime("fixedAt");
+  const int code = w.send();
+  if (code != 200) return false;
+  problemRecord[problem] = "";
+  return true;
 }
 
 bool sendPhoto(bool alarm) {
@@ -610,6 +648,13 @@ void readSettings() {
     JsonObjectConst f = doc["fields"];
     s.vacancyMinutes = constrain(getInt(f["vacancyMinutes"], 15), 1L, 120L);
     s.preparationMinutes = constrain(getInt(f["preparationMinutes"], 15), 0L, 60L);
+    // Within the limits whatever the database says; see lab_safety.h.
+    s.smokeAlarmMv = static_cast<int16_t>(constrain(getInt(f["smokeAlarmMv"], lab::kSmokeSuspectMv),
+                                                    static_cast<long>(lab::kSmokeLevelMinMv),
+                                                    static_cast<long>(lab::kSmokeLevelMaxMv)));
+    s.heatAlarmC = static_cast<int16_t>(constrain(getInt(f["heatAlarmC"], 45L),
+                                                  static_cast<long>(lab::kHeatLevelMinC),
+                                                  static_cast<long>(lab::kHeatLevelMaxC)));
   } else if (code != 404) {
     return;
   }
@@ -696,8 +741,11 @@ void cloudService() {
     photoTimer.done();
   }
 
+  // Quicker in demo mode only; see DEMO_EVERY_MS.
+  const bool fast = controllerSnapshot().demo;
+
   bool requestHandled = false;
-  if (commandTimer.due(COMMANDS_EVERY_MS)) {
+  if (commandTimer.due(fast ? DEMO_EVERY_MS : COMMANDS_EVERY_MS)) {
     commandTimer.done();
     requestHandled = readCommands();
     if (requestHandled) delay(60);  // let the controller act before reporting
@@ -705,7 +753,8 @@ void cloudService() {
 
   const Status s = controllerSnapshot();
   const bool changed = s.revision != sentRevision;
-  if (requestHandled || liveTimer.due(LIVE_EVERY_MS) || (changed && liveTimer.due(LIVE_SOONEST_MS))) {
+  if (requestHandled || liveTimer.due(fast ? DEMO_EVERY_MS : LIVE_EVERY_MS) ||
+      (changed && liveTimer.due(fast ? DEMO_EVERY_MS : LIVE_SOONEST_MS))) {
     liveTimer.done();
     if (sendLive(s)) {
       sentRevision = s.revision;
@@ -719,13 +768,21 @@ void cloudService() {
   }
 
   static Timer healthTimer;
-  if (healthTimer.due(HISTORY_EVERY_MS)) {
+  if (healthTimer.due(fast ? DEMO_HEALTH_EVERY_MS : HISTORY_EVERY_MS)) {
     healthTimer.done();
     const uint8_t found = controllerProblems();
     for (int i = 0; i < lab::kProblems; i++) {
       if ((found & (1 << i)) == 0) continue;
       if (sendProblem(i)) controllerProblemSaved(i);
-      break;  // one a minute is plenty
+      break;  // one at a time is plenty
+    }
+    // Closed only once it was opened, so a short problem still leaves its
+    // record behind.
+    const uint8_t back = controllerRecoveries() & ~controllerProblems();
+    for (int i = 0; i < lab::kProblems; i++) {
+      if ((back & (1 << i)) == 0) continue;
+      if (sendRecovery(i)) controllerRecoverySaved(i);
+      break;
     }
   }
 

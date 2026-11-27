@@ -1,12 +1,18 @@
 import 'dart:convert';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+
+import '../data/groq_client.dart';
+import '../data/timetable_photo_reader.dart';
 
 import '../logic/booking_policy.dart';
 import '../logic/free_times.dart';
 import '../logic/lab_time.dart';
 import '../logic/timetable_csv.dart';
+import '../logic/timetable_photo.dart';
 import '../models/booking.dart';
 import '../models/lab_models.dart';
 import '../state/lab_state.dart';
@@ -18,6 +24,7 @@ import '../widgets/ui_kit.dart';
 import 'booking_change_sheets.dart';
 import 'booking_requests_screen.dart';
 import 'class_form_sheet.dart';
+import 'photo_import_screen.dart';
 
 /// The Schedule tab: classes, bookings and the free times that can be booked.
 class TimetableScreen extends StatefulWidget {
@@ -158,7 +165,122 @@ class _TimetableScreenState extends State<TimetableScreen> {
       return;
     }
     if (!mounted) return;
+    await _confirmImport(result, what: 'file');
+  }
 
+  /// A photo of a timetable: the phone reads the text, Groq arranges it into
+  /// classes, the person checks them, and then the usual Replace or Add.
+  Future<void> _importPhoto() async {
+    final lab = LabScope.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    if (kIsWeb) {
+      showMessage(messenger, 'Import from photo works in the phone app.');
+      return;
+    }
+    if (!GroqClient.configured) {
+      showMessage(
+        messenger,
+        'Photo import is not set up: this app was built without a Groq key.',
+      );
+      return;
+    }
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Take a photo'),
+              subtitle: const Text('Straight on, the whole timetable in view'),
+              onTap: () => Navigator.of(sheetContext).pop(ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choose a picture or screenshot'),
+              onTap: () => Navigator.of(sheetContext).pop(ImageSource.gallery),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (source == null || !mounted) return;
+    final XFile? picture;
+    try {
+      picture = await ImagePicker().pickImage(
+        source: source,
+        maxWidth: 2400,
+        imageQuality: 90,
+      );
+    } catch (error) {
+      debugPrint('Photo not taken: $error');
+      showMessage(messenger, 'Could not open the camera or pictures.');
+      return;
+    }
+    if (picture == null || !mounted) return;
+
+    final navigator = Navigator.of(context);
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Row(
+            children: [
+              CircularProgressIndicator(),
+              SizedBox(width: 20),
+              Expanded(child: Text('Reading the timetable…')),
+            ],
+          ),
+        ),
+      ),
+    );
+    PhotoTimetable? found;
+    String? failure;
+    try {
+      found = await readTimetablePhoto(picture.path);
+    } on GroqException catch (error) {
+      failure = error.message;
+    } catch (error) {
+      debugPrint('Photo not read: $error');
+      failure = 'The photo could not be read. Try again.';
+    }
+    navigator.pop();
+    if (!mounted) return;
+    if (found == null) {
+      showMessage(messenger, failure ?? 'The photo could not be read.');
+      return;
+    }
+    if (found.rows.isEmpty) {
+      showMessage(
+        messenger,
+        'No classes were found in the photo. Try a clearer one.',
+      );
+      return;
+    }
+    final rows = await navigator.push<List<List<String>>>(
+      MaterialPageRoute(
+        builder: (_) =>
+            PhotoImportReview(found: found!, room: lab.settings.title),
+      ),
+    );
+    if (rows == null || !mounted) return;
+    await _confirmImport(
+      TimetableCsv.parse(TimetableCsv.fromRows(rows), room: lab.settings.title),
+      what: 'photo',
+    );
+  }
+
+  /// What was read, then Replace, Add or Cancel; nothing changes before.
+  Future<void> _confirmImport(
+    TimetableImport result, {
+    required String what,
+  }) async {
+    final lab = LabScope.of(context);
     final dayCount = result.schedule.keys.length;
     final choice = await showDialog<String>(
       context: context,
@@ -175,8 +297,8 @@ class _TimetableScreenState extends State<TimetableScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (result.count > 0)
-              const Text(
-                'Replace the whole timetable with this file, or add these '
+              Text(
+                'Replace the whole timetable with this $what, or add these '
                 'classes to the ones already there?',
               ),
             if (result.problems.isNotEmpty) ...[
@@ -271,6 +393,7 @@ class _TimetableScreenState extends State<TimetableScreen> {
                     icon: const Icon(Icons.more_vert),
                     onSelected: (action) => switch (action) {
                       'import' => _importCsv(),
+                      'photo' => _importPhoto(),
                       'export' => _saveCsv(
                         'timetable.csv',
                         TimetableCsv.export(lab.schedule),
@@ -281,6 +404,10 @@ class _TimetableScreenState extends State<TimetableScreen> {
                       ),
                     },
                     itemBuilder: (_) => const [
+                      PopupMenuItem(
+                        value: 'photo',
+                        child: Text('Import from photo'),
+                      ),
                       PopupMenuItem(value: 'import', child: Text('Import CSV')),
                       PopupMenuItem(value: 'export', child: Text('Export CSV')),
                       PopupMenuItem(

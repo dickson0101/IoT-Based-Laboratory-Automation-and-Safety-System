@@ -62,7 +62,12 @@ void main() {
     final status = parse(
       document({
         'slots': {
-          '4': {'on': false, 'mode': 'auto', 'reason': 'noClass', 'kind': 'cooling'},
+          '4': {
+            'on': false,
+            'mode': 'auto',
+            'reason': 'noClass',
+            'kind': 'cooling',
+          },
         },
       }),
     );

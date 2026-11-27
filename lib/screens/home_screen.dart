@@ -7,6 +7,7 @@ import 'booking_requests_screen.dart';
 import 'camera_screen.dart';
 import 'danger_view.dart';
 import 'devices_screen.dart';
+import 'home_live.dart';
 import 'health_screen.dart';
 import 'report_problem_screen.dart';
 
@@ -55,107 +56,96 @@ class _Calm extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           const _Header(),
-          if (lab.status?.demo case final demo? when lab.online && demo.active)
-            const _DemoStrip(),
+          // Demo mode is not announced here: the person presenting knows,
+          // and Settings > Demo mode says it is on and when it ends.
           if (attention.isNotEmpty) ...[
             _YellowCard(items: attention),
             const SizedBox(height: 12),
           ],
-          _Hero(look: look),
-          const SizedBox(height: 24),
-          const _ClassPanel(),
-          const SizedBox(height: 12),
-          if (lab.isAdmin && lab.waitingRequests.isNotEmpty) ...[
-            const _RequestsPanel(),
-            const SizedBox(height: 12),
-          ],
-          const _DevicesPanel(),
-          const SizedBox(height: 12),
-          const _Readings(),
-          const SizedBox(height: 12),
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            children: [
-              TextButton.icon(
-                onPressed: () => _open(context, const CameraScreen()),
-                icon: const Icon(Icons.photo_camera_outlined),
-                label: const Text('Room camera'),
-              ),
-              TextButton.icon(
-                onPressed: () => _open(context, const ReportProblemScreen()),
-                icon: const Icon(Icons.build_outlined),
-                label: const Text('Report a problem'),
-              ),
-            ],
+          StatusBand(look: look),
+          const SectionTitle('Sensors', trailing: LiveBadge()),
+          const SensorGrid(),
+          SectionTitle(
+            'Lights and cooling',
+            onTap: () => _open(context, const DevicesScreen()),
           ),
+          const DeviceTiles(),
+          if (lab.isStaff && lab.online)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
+              child: Text(
+                'Tap a tile to switch it. It goes back to automatic once the '
+                'room has been empty for ${lab.settings.vacancyMinutes} minutes.',
+                style: TextStyle(color: AppTheme.muted(context), fontSize: 14),
+              ),
+            ),
+          const SectionTitle('Today'),
+          const _ClassPanel(),
+          if (lab.isAdmin && lab.waitingRequests.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            const _RequestsPanel(),
+          ],
+          const SizedBox(height: 24),
+          // Plain buttons, not small links, so nobody misses them.
+          OutlinedButton.icon(
+            onPressed: () => _open(context, const ReportProblemScreen()),
+            icon: const Icon(Icons.build_outlined),
+            label: const Text('Report a problem'),
+          ),
+          if (lab.isStaff) ...[
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: () => _open(context, const HealthScreen()),
+              icon: const Icon(Icons.health_and_safety_outlined),
+              label: Text(
+                lab.openHealth.isEmpty
+                    ? 'Equipment health'
+                    : 'Equipment health · ${lab.openHealth.length} open',
+              ),
+            ),
+          ],
         ],
       ),
     );
   }
 }
 
-/// When the board last reported, and the light/dark switch.
+/// The lab's name and the light/dark switch.
 class _Header extends StatelessWidget {
   const _Header();
 
   @override
   Widget build(BuildContext context) {
     final lab = LabScope.of(context);
-    final at = lab.status?.updatedAt;
-    final source = at == null
-        ? ''
-        : '${lab.online ? 'Updated' : 'Last reported'} '
-              '${LabTime.stamp(at, lab.now)}';
-
-    return Row(
-      children: [
-        const SizedBox(width: 4),
-        Expanded(
-          child: Text(
-            source,
-            style: TextStyle(color: AppTheme.muted(context), fontSize: 14),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          const SizedBox(width: 4),
+          Expanded(
+            child: Text(
+              lab.settings.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 24,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.4,
+              ),
+            ),
           ),
-        ),
-        IconButton(
-          onPressed: lab.toggleThemeMode,
-          tooltip: lab.isDarkMode
-              ? 'Switch to light mode'
-              : 'Switch to dark mode',
-          icon: Icon(
-            lab.isDarkMode
-                ? Icons.light_mode_outlined
-                : Icons.dark_mode_outlined,
+          IconButton(
+            onPressed: lab.toggleThemeMode,
+            tooltip: lab.isDarkMode
+                ? 'Switch to light mode'
+                : 'Switch to dark mode',
+            icon: Icon(
+              lab.isDarkMode
+                  ? Icons.light_mode_outlined
+                  : Icons.dark_mode_outlined,
+            ),
           ),
-        ),
-      ],
-    );
-  }
-}
-
-class _DemoStrip extends StatelessWidget {
-  const _DemoStrip();
-
-  @override
-  Widget build(BuildContext context) {
-    final lab = LabScope.of(context);
-    final demo = lab.status!.demo;
-    final parts = [
-      'Waits are 20 seconds',
-      if (demo.minute >= 0) 'pretending it is ${LabTime.clock(demo.minute)}',
-      if (demo.until case final until?) 'ends ${LabTime.stamp(until, lab.now)}',
-    ];
-    final scheme = Theme.of(context).colorScheme;
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-      decoration: BoxDecoration(
-        color: scheme.primary,
-        borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
-      ),
-      child: Text(
-        'DEMO MODE: ${parts.join(', ')}.',
-        style: TextStyle(color: scheme.onPrimary, fontWeight: FontWeight.w600),
+        ],
       ),
     );
   }
@@ -221,118 +211,6 @@ class _YellowCard extends StatelessWidget {
       borderRadius: BorderRadius.circular(AppTheme.radius),
       clipBehavior: Clip.antiAlias,
       child: Column(children: [for (final item in items) line(item)]),
-    );
-  }
-}
-
-/// The lab's name, the temperature very large, and the verdict in words.
-class _Hero extends StatelessWidget {
-  const _Hero({required this.look});
-
-  final HomeLook look;
-
-  @override
-  Widget build(BuildContext context) {
-    final lab = LabScope.of(context);
-    final online = lab.online;
-    final muted = AppTheme.muted(context);
-    final temperature = lab.status?.temperatureC;
-
-    final (word, sentence) = switch (look) {
-      HomeLook.loading => ('Loading', 'Waiting for the lab.'),
-      HomeLook.normal => ('Safe', 'Clean air. Nothing needs you.'),
-      _ when !online => (
-        'Unknown',
-        lab.status == null
-            ? 'No readings yet.'
-            : 'These are the last readings received.',
-      ),
-      _ => ('Check needed', null),
-    };
-    final occupancy = switch (online ? lab.status?.occupied : null) {
-      true => '  ·  in use',
-      false => '  ·  empty',
-      null => '',
-    };
-
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final (Color fill, Color ink) = switch (look) {
-      HomeLook.normal =>
-        dark
-            ? (const Color(0xFF173A28), const Color(0xFF8FE0AE))
-            : (const Color(0xFFE4F5EA), const Color(0xFF0F5C31)),
-      HomeLook.attention when online =>
-        dark
-            ? (const Color(0xFF3A2E10), const Color(0xFFFFD27A))
-            : (const Color(0xFFFFF4D6), const Color(0xFF6B4A00)),
-      _ => (AppTheme.raised(context), Theme.of(context).colorScheme.onSurface),
-    };
-
-    return Semantics(
-      container: true,
-      child: Column(
-        children: [
-          Text(
-            lab.settings.title,
-            textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w600),
-          ),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              temperature == null
-                  ? '--°'
-                  : '${temperature.toStringAsFixed(1)}°',
-              semanticsLabel: temperature == null
-                  ? 'Temperature unknown'
-                  : '${temperature.toStringAsFixed(1)} degrees Celsius',
-              style: TextStyle(
-                fontSize: 96,
-                height: 1.2,
-                fontWeight: FontWeight.w300,
-                letterSpacing: -2,
-                color: online ? null : muted,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-          ),
-          const SizedBox(height: 4),
-          Container(
-            padding: const EdgeInsets.fromLTRB(16, 8, 18, 8),
-            decoration: BoxDecoration(
-              color: fill,
-              borderRadius: BorderRadius.circular(99),
-            ),
-            child: Text.rich(
-              TextSpan(
-                text: word,
-                style: TextStyle(
-                  color: ink,
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                ),
-                children: [
-                  TextSpan(
-                    text: occupancy,
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (sentence != null) ...[
-            const SizedBox(height: 10),
-            Text(
-              sentence,
-              textAlign: TextAlign.center,
-              style: TextStyle(color: muted, fontSize: 17),
-            ),
-          ],
-        ],
-      ),
     );
   }
 }
@@ -466,137 +344,6 @@ class _RequestsPanel extends StatelessWidget {
             ),
           ),
           Icon(Icons.chevron_right, color: AppTheme.muted(context)),
-        ],
-      ),
-    );
-  }
-}
-
-/// What is switched on, and the way in to control it.
-class _DevicesPanel extends StatelessWidget {
-  const _DevicesPanel();
-
-  @override
-  Widget build(BuildContext context) {
-    final lab = LabScope.of(context);
-    final devices = lab.devices;
-    final slots = lab.status?.slots ?? const {};
-    final on = [
-      for (final device in devices)
-        if (slots[device.slot]?.on ?? false) device.name,
-    ];
-    final known = lab.online && lab.status?.safety != null;
-    final summary = !known
-        ? 'State unknown'
-        : on.isEmpty
-        ? 'All off'
-        : '${on.join(', ')} on';
-    final manual = devices.any((d) => slots[d.slot]?.manual ?? false);
-
-    return _Panel(
-      onTap: () => _open(context, const DevicesScreen()),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Lights and cooling',
-                  style: TextStyle(
-                    color: AppTheme.muted(context),
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  summary,
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                if (known && manual)
-                  Text(
-                    'Switched by hand',
-                    style: TextStyle(
-                      color: AppTheme.muted(context),
-                      fontSize: 15,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          Icon(Icons.chevron_right, color: AppTheme.muted(context)),
-        ],
-      ),
-    );
-  }
-}
-
-/// Humidity, light and people in one row of three.
-class _Readings extends StatelessWidget {
-  const _Readings();
-
-  @override
-  Widget build(BuildContext context) {
-    final lab = LabScope.of(context);
-    final status = lab.status;
-    final online = lab.online;
-    final muted = AppTheme.muted(context);
-
-    Widget reading(String label, String value) => Expanded(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              label,
-              style: TextStyle(
-                color: muted,
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-          const SizedBox(height: 6),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Text(
-              value,
-              style: TextStyle(
-                color: online ? null : muted,
-                fontSize: 22,
-                fontWeight: FontWeight.w600,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-
-    final humidity = status?.humidityPercent;
-    final lux = status?.lightLux;
-    return _Panel(
-      child: Row(
-        children: [
-          reading(
-            'Humidity',
-            humidity == null ? '--' : '${humidity.toStringAsFixed(0)}%',
-          ),
-          const SizedBox(width: 12),
-          reading('Light', lux == null ? '--' : '${lux.round()} lx'),
-          const SizedBox(width: 12),
-          // A PIR and radar give presence, never a head count. An old
-          // presence is not shown at all.
-          reading('People', switch (online ? status?.occupied : null) {
-            true => 'In use',
-            false => 'Empty',
-            null => '--',
-          }),
         ],
       ),
     );

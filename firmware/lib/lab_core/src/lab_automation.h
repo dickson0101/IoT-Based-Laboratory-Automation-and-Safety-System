@@ -59,6 +59,9 @@ struct AutomationSettings {
   uint16_t vacancyMinutes;
   uint16_t preparationMinutes;
   uint16_t noShowMinutes;
+  // Read from the same document; used by Safety, not by automation.
+  int16_t smokeAlarmMv;
+  int16_t heatAlarmC;
 };
 
 inline AutomationSettings defaultSettings() {
@@ -66,6 +69,8 @@ inline AutomationSettings defaultSettings() {
   s.vacancyMinutes = 15;
   s.preparationMinutes = 15;
   s.noShowMinutes = 15;
+  s.smokeAlarmMv = 1200;
+  s.heatAlarmC = 45;
   return s;
 }
 

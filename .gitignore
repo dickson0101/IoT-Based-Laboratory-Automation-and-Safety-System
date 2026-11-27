@@ -50,3 +50,6 @@ app.*.map.json
 # Firebase client config (contains the project API key; regenerate with flutterfire configure)
 lib/firebase_options.dart
 android/app/google-services.json
+
+# Keys given at build time (--dart-define-from-file); see app_secrets.example.json
+app_secrets.json

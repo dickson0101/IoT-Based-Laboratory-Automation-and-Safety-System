@@ -338,6 +338,17 @@ describe('lab set-up', () => {
     await assertFails(setDoc(ref('tech'), { bookingLimitMinutes: 600 }, { merge: true }));
   });
 
+  test('alarm levels move only within limits, and only by an administrator', async () => {
+    const ref = (uid) => doc(as(uid), `${LAB}/settings/lab`);
+    await assertSucceeds(setDoc(ref('admin'), { smokeAlarmMv: 1500, heatAlarmC: 40 }, { merge: true }));
+    await assertSucceeds(setDoc(ref('admin'), { smokeAlarmMv: 900, heatAlarmC: 50 }, { merge: true }));
+    await assertFails(setDoc(ref('admin'), { smokeAlarmMv: 5000 }, { merge: true }));
+    await assertFails(setDoc(ref('admin'), { smokeAlarmMv: 800 }, { merge: true }));
+    await assertFails(setDoc(ref('admin'), { heatAlarmC: 60 }, { merge: true }));
+    await assertFails(setDoc(ref('admin'), { heatAlarmC: 40.5 }, { merge: true }));
+    await assertFails(setDoc(ref('tech'), { smokeAlarmMv: 1500 }, { merge: true }));
+  });
+
   test('devices need a real slot and kind', async () => {
     const ref = doc(as('admin'), `${LAB}/devices/front`);
     await assertSucceeds(setDoc(ref, { name: 'Front', kind: 'light', zone: 'front', slot: 2 }));
@@ -364,6 +375,26 @@ describe('problem reports', () => {
     await assertSucceeds(w.commit());
     await assertFails(updateDoc(doc(as('student'), `${LAB}/health/h1`), { status: 'fixed', fixedBy: 'Sam Student', fixedAt: serverTimestamp() }));
     await assertSucceeds(updateDoc(doc(as('tech'), `${LAB}/health/h1`), { status: 'fixed', fixedBy: 'Tom Tech', fixedAt: serverTimestamp() }));
+  });
+
+  test('the board closes its own record when the sensor works again', async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, `${LAB}/health/sys-dht-1`), {
+        source: 'system', location: 'DHT11', note: 'Silent', status: 'open', createdAt: Timestamp.now(),
+      });
+      await setDoc(doc(db, `${LAB}/health/h-person`), {
+        source: 'user', location: 'Bench', note: 'Loose', byId: 'student', byName: 'Sam Student',
+        status: 'open', createdAt: Timestamp.now(),
+      });
+    });
+    const close = (id, extra = {}) => updateDoc(doc(as('board'), `${LAB}/health/${id}`), {
+      status: 'fixed', fixedBy: 'the board', fixedAt: serverTimestamp(), ...extra,
+    });
+    await assertFails(close('sys-dht-1', { note: 'Changed' }));
+    await assertFails(close('h-person'));
+    await assertSucceeds(close('sys-dht-1'));
+    // Closed once; the board does not close it again.
+    await assertFails(close('sys-dht-1'));
   });
 
   test('nobody reports in somebody else\'s name', async () => {

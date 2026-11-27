@@ -166,6 +166,33 @@ static void heatClearsBelowForty() {
   CHECK(a.feed(61, 550, 39) & kEventCleared);
 }
 
+// 2026-11-27: an administrator moves the two levels, within limits.
+static void adminLevelsAreFollowed() {
+  Air a;
+  a.safety.setLevels({1500, 40});
+  a.warm();
+  CHECK(a.feed(10, 1400) == 0);  // below the new smoke level
+  CHECK(a.feed(6, 1600) == kEventSuspected);
+  Air h;
+  h.safety.setLevels({1500, 40});
+  h.warm();
+  CHECK(h.feed(11, 550, 41) == kEventConfirmed);
+  CHECK(!(h.feed(61, 550, 36) & kEventCleared));  // must cool below 35
+  CHECK(h.feed(61, 550, 34) & kEventCleared);
+}
+
+static void levelsCannotSwitchAlarmsOff() {
+  const AlarmLevels high = clampLevels({30000, 99});
+  CHECK(high.smokeMv == kSmokeLevelMaxMv && high.heatC == kHeatLevelMaxC);
+  const AlarmLevels low = clampLevels({0, 0});
+  CHECK(low.smokeMv == kSmokeLevelMinMv && low.heatC == kHeatLevelMinC);
+  Air a;
+  a.safety.setLevels({30000, 99});
+  a.warm();
+  CHECK(a.feed(6, 2100) & kEventSuspected);  // 2000 mV is the highest level
+  CHECK(a.feed(11, 550, 51) & kEventConfirmed);
+}
+
 static void heatAlarmDoesNotNeedTheSmokeSensor() {
   Air a;
   a.warm();
@@ -895,6 +922,8 @@ int main() {
   RUN(heatNeedsTenSeconds);
   RUN(oneFailedTemperatureReadDoesNotRestart);
   RUN(heatClearsBelowForty);
+  RUN(adminLevelsAreFollowed);
+  RUN(levelsCannotSwitchAlarmsOff);
   RUN(heatAlarmDoesNotNeedTheSmokeSensor);
   RUN(secondCauseMustClearToo);
   RUN(clearingTakesSixtySeconds);

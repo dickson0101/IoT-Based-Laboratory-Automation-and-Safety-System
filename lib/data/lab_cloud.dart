@@ -379,6 +379,15 @@ class LabCloud implements LabBackend {
       openToMinute: _int(d['openToMinute']) ?? fallback.openToMinute,
       bookingLimitMinutes:
           _int(d['bookingLimitMinutes']) ?? fallback.bookingLimitMinutes,
+      // Shown as the board will use it: kept within its limits.
+      smokeAlarmMv: (_int(d['smokeAlarmMv']) ?? fallback.smokeAlarmMv).clamp(
+        LabSettings.smokeAlarmMinMv,
+        LabSettings.smokeAlarmMaxMv,
+      ),
+      heatAlarmC: (_int(d['heatAlarmC']) ?? fallback.heatAlarmC).clamp(
+        LabSettings.heatAlarmMinC,
+        LabSettings.heatAlarmMaxC,
+      ),
     );
   }
 
@@ -921,6 +930,8 @@ class LabCloud implements LabBackend {
       'openFromMinute': s.openFromMinute,
       'openToMinute': s.openToMinute,
       'bookingLimitMinutes': s.bookingLimitMinutes,
+      'smokeAlarmMv': s.smokeAlarmMv,
+      'heatAlarmC': s.heatAlarmC,
     }, SetOptions(merge: true));
   });
 

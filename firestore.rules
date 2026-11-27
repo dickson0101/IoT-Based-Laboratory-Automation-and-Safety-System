@@ -175,7 +175,17 @@ service cloud.firestore {
           && (!('bookingLimitMinutes' in request.resource.data)
               || (request.resource.data.bookingLimitMinutes is int
                   && request.resource.data.bookingLimitMinutes >= 0
-                  && request.resource.data.bookingLimitMinutes <= 1440));
+                  && request.resource.data.bookingLimitMinutes <= 1440))
+          // The two alarm levels move only within the board's own limits
+          // (lab_safety.h), so no setting can switch an alarm off.
+          && (!('smokeAlarmMv' in request.resource.data)
+              || (request.resource.data.smokeAlarmMv is int
+                  && request.resource.data.smokeAlarmMv >= 900
+                  && request.resource.data.smokeAlarmMv <= 2000))
+          && (!('heatAlarmC' in request.resource.data)
+              || (request.resource.data.heatAlarmC is int
+                  && request.resource.data.heatAlarmC >= 35
+                  && request.resource.data.heatAlarmC <= 50));
       }
 
       match /timetable/{doc} {
@@ -429,11 +439,18 @@ service cloud.firestore {
             ||
             (isBoard() && request.resource.data.source == 'system')
           );
-        allow update: if isStaff()
-          && changesOnly(['status', 'fixedBy', 'fixedAt'])
+        allow update: if changesOnly(['status', 'fixedBy', 'fixedAt'])
           && request.resource.data.status == 'fixed'
-          && request.resource.data.fixedBy == profile().name
-          && request.resource.data.fixedAt == request.time;
+          && request.resource.data.fixedAt == request.time
+          && (
+            (isStaff() && request.resource.data.fixedBy == profile().name)
+            ||
+            // The board closes its own record once the sensor works again.
+            (isBoard()
+              && resource.data.source == 'system'
+              && resource.data.status == 'open'
+              && request.resource.data.fixedBy is string)
+          );
       }
 
       // Anything not named above, including the retired control/outputs,

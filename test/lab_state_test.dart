@@ -144,7 +144,9 @@ void main() {
       expect(lab.look, HomeLook.danger);
     });
 
-    test('something to repair is yellow until fixed', () {
+    // 2026-11-27: a repair waiting is listed, but the lab still reads Safe;
+    // "Check needed" is only for what is wrong with the room right now.
+    test('something to repair is listed until fixed, the lab stays safe', () {
       final lab = exampleLab();
       HealthItem item({required bool open}) => HealthItem(
         id: 'h1',
@@ -155,9 +157,12 @@ void main() {
         createdAt: exampleNow,
       );
       lab.applyHealth([item(open: true)]);
-      expect(lab.look, HomeLook.attention);
+      expect(lab.look, HomeLook.normal);
+      expect(lab.attention.single.kind, AttentionKind.health);
+      expect(lab.urgent, isEmpty);
       lab.applyHealth([item(open: false)]);
       expect(lab.look, HomeLook.normal);
+      expect(lab.attention, isEmpty);
     });
   });
 

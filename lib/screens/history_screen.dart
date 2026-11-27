@@ -15,9 +15,10 @@ import '../widgets/bar_chart.dart';
 import '../widgets/status_pill.dart';
 import '../widgets/ui_kit.dart';
 import 'alert_report_screen.dart';
+import 'alerts_screen.dart';
 
-/// What the room did over the last hour or today, from the records the
-/// controller stores once a minute, plus the alerts raised in that time.
+/// What the room did over the last hour or any one day, from the records
+/// the controller stores once a minute, plus the alerts raised.
 class HistoryScreen extends StatefulWidget {
   const HistoryScreen({super.key});
 
@@ -31,15 +32,58 @@ class _HistoryScreenState extends State<HistoryScreen> {
   HistoryMetric _metric = HistoryMetric.temperature;
   late Future<List<DeviceReading>> _records = _load();
 
-  Future<List<DeviceReading>> _load() async => [
-    for (final r in await loadReadings(since: _range.start(DateTime.now())))
-      if (!r.demo) r,
-  ];
+  /// The day picked for [HistoryRange.day].
+  DateTime? _chosen;
+
+  String get _rangeLabel {
+    final chosen = _chosen;
+    if (_range != HistoryRange.day || chosen == null) return _range.label;
+    return '${LabTime.weekdayShort[chosen.weekday - 1]} ${chosen.day} '
+        '${LabTime.months[chosen.month - 1]} ${chosen.year}';
+  }
+
+  Future<List<DeviceReading>> _load() async {
+    final now = DateTime.now();
+    return [
+      for (final r in await loadReadings(
+        since: _range.start(now, chosen: _chosen),
+        until: _range.end(now, chosen: _chosen),
+      ))
+        if (!r.demo) r,
+    ];
+  }
+
+  void _reload() => _records = _load();
 
   void _setRange(HistoryRange range) {
+    if (range == HistoryRange.day) {
+      _chooseDay();
+      return;
+    }
     setState(() {
       _range = range;
-      _records = _load();
+      _reload();
+    });
+  }
+
+  /// Any day back to when records began.
+  Future<void> _chooseDay() async {
+    final today = DateUtils.dateOnly(DateTime.now());
+    final picked = await showDatePicker(
+      context: context,
+      firstDate: DateTime(2025),
+      lastDate: today,
+      initialDate: _chosen ?? today.subtract(const Duration(days: 2)),
+      helpText: 'Day to show',
+    );
+    if (!mounted) return;
+    setState(() {
+      if (picked != null) {
+        _chosen = picked;
+        _range = HistoryRange.day;
+        _reload();
+      }
+      // Cancelled: the field goes back to what is shown, via its key.
     });
   }
 
@@ -50,7 +94,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         title: const Text('History & reports'),
         actions: [
           IconButton(
-            onPressed: () => setState(() => _records = _load()),
+            onPressed: () => setState(_reload),
             tooltip: 'Refresh',
             icon: const Icon(Icons.refresh),
           ),
@@ -70,11 +114,25 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 LayoutBuilder(
                   builder: (context, constraints) {
                     final rangeField = _FilterField<HistoryRange>(
+                      // A new key resets the field to [_range] after the
+                      // date picker is cancelled.
+                      key: ValueKey('$_range $_chosen'),
                       label: 'Date range',
                       value: _range,
                       options: HistoryRange.values,
-                      labelOf: (r) => r.label,
+                      labelOf: (r) => r == HistoryRange.day && _chosen != null
+                          ? _rangeLabel
+                          : r.label,
                       onChanged: _setRange,
+                      // Choosing the same item again does not call
+                      // onChanged, so the day gets its own button.
+                      after: _range == HistoryRange.day
+                          ? TextButton.icon(
+                              onPressed: _chooseDay,
+                              icon: const Icon(Icons.edit_calendar_outlined),
+                              label: const Text('Change day'),
+                            )
+                          : null,
                     );
                     final sensorField = _FilterField<HistoryMetric>(
                       label: 'Sensor',
@@ -129,9 +187,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   return _Notice(
                     icon: Icons.hourglass_empty,
                     text:
-                        'No records for ${_range.label.toLowerCase()} yet. '
-                        'The board stores one every minute while it is '
-                        'connected.',
+                        'No records for ${_rangeLabel.toLowerCase()}. '
+                        'The board stores one every minute while it is on '
+                        'and connected.',
                   );
                 }
                 return Column(
@@ -139,21 +197,26 @@ class _HistoryScreenState extends State<HistoryScreen> {
                     SectionCard(
                       title: _metric.label,
                       action: Text(
-                        _range.label,
+                        _rangeLabel,
                         style: Theme.of(context).textTheme.bodySmall
                             ?.copyWith(color: AppTheme.muted(context)),
                       ),
                       padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
                       children: [
                         _TrendChart(
-                          buckets: bucketReadings(records, _range, _metric),
+                          buckets: bucketReadings(
+                            records,
+                            _range,
+                            _metric,
+                            now: DateTime.now(),
+                          ),
                           metric: _metric,
                           range: _range,
                         ),
                       ],
                     ),
                     const SizedBox(height: 20),
-                    _Summary(records: records, range: _range),
+                    _Summary(records: records, label: _rangeLabel),
                   ],
                 );
               },
@@ -204,10 +267,12 @@ class _Notice extends StatelessWidget {
 
 /// Counts that answer "how was the room used": each record is one minute.
 class _Summary extends StatelessWidget {
-  const _Summary({required this.records, required this.range});
+  const _Summary({required this.records, required this.label});
 
   final List<DeviceReading> records;
-  final HistoryRange range;
+
+  /// What range the records are, e.g. "Today".
+  final String label;
 
   static String _duration(int minutes) =>
       minutes < 60 ? '$minutes min' : '${minutes ~/ 60} h ${minutes % 60} min';
@@ -219,11 +284,13 @@ class _Summary extends StatelessWidget {
     final peakTemp = temps.isEmpty
         ? null
         : temps.reduce((a, b) => a > b ? a : b);
-    // The level the board alarms at.
-    final hot = peakTemp != null && peakTemp >= 45;
+    // The level the board alarms at, as the administrator set it.
+    final hot =
+        peakTemp != null &&
+        peakTemp >= LabScope.of(context).settings.heatAlarmC;
 
     return SectionCard(
-      title: 'Summary · ${range.label.toLowerCase()}',
+      title: 'Summary · ${label.toLowerCase()}',
       children: ruledList(context, [
         DataRow2(
           label: 'Peak temperature',
@@ -266,7 +333,7 @@ class _AlertHistory extends StatelessWidget {
               ),
             ]
           : ruledList(context, [
-              for (final alert in alerts)
+              for (final alert in alerts.take(earlierShown))
                 InkWell(
                   onTap: () => Navigator.of(context).push(
                     MaterialPageRoute<void>(
@@ -312,6 +379,19 @@ class _AlertHistory extends StatelessWidget {
                         ),
                       ],
                     ),
+                  ),
+                ),
+              if (alerts.length > earlierShown)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const AllAlertsScreen(),
+                      ),
+                    ),
+                    icon: const Icon(Icons.chevron_right),
+                    label: Text('Show all ${alerts.length}'),
                   ),
                 ),
             ]),
@@ -447,6 +527,8 @@ class _MissedSessions extends StatelessWidget {
 /// on its border, so it can never clip against a container edge.
 class _FilterField<T> extends StatelessWidget {
   const _FilterField({
+    super.key,
+    this.after,
     required this.label,
     required this.value,
     required this.options,
@@ -460,8 +542,12 @@ class _FilterField<T> extends StatelessWidget {
   final String Function(T) labelOf;
   final ValueChanged<T> onChanged;
 
+  /// Shown under the field, e.g. "Change dates".
+  final Widget? after;
+
   @override
   Widget build(BuildContext context) {
+    final after = this.after;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -484,6 +570,7 @@ class _FilterField<T> extends StatelessWidget {
             if (selected != null) onChanged(selected);
           },
         ),
+        ?after,
       ],
     );
   }
@@ -516,7 +603,13 @@ class _TrendChart extends StatelessWidget {
       );
     }
 
-    final values = [for (final b in buckets) b.value];
+    final values = [for (final b in buckets) ?b.value];
+    if (values.isEmpty) {
+      return Text(
+        'No ${metric.label.toLowerCase()} readings in this range.',
+        style: theme.textTheme.bodyMedium?.copyWith(color: muted),
+      );
+    }
     final peak = values.reduce((a, b) => a > b ? a : b);
     final lowest = values.reduce((a, b) => a < b ? a : b);
     final average = values.reduce((a, b) => a + b) / values.length;
@@ -543,7 +636,7 @@ class _TrendChart extends StatelessWidget {
               : 'Average ${metric.label.toLowerCase()} (${metric.unit.trim()})',
           xAxisTitle: range == HistoryRange.lastHour
               ? 'Time (each bar = 5 minutes)'
-              : 'Hour of the day (each bar = 1 hour)',
+              : 'Hour (each bar = 1 hour; empty = no records)',
           highlightColor: peakColor,
           // Shares and counts start at zero; temperature does not, and
           // plotting it from zero would flatten the whole series.

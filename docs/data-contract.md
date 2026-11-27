@@ -94,7 +94,12 @@ booked day without approval; 120 if absent, 0 for no limit).
 `preparationMinutes` is for cooling only: lights wait for someone to be in
 (O4).
 
-The alarm levels are fixed in the firmware on purpose.
+`smokeAlarmMv` (900..2000, default 1200) and `heatAlarmC` (35..50, default
+45): the two alarm levels, set by an administrator. The rules refuse values
+outside these limits and the board clamps whatever it reads to them, so no
+setting can switch an alarm off. The rest follows: a strong reading is 800
+mV above the smoke level, clean air 200 mV below it, and a hot room has
+cleared 5 °C below its level. The board keeps them through a restart.
 
 ## `timetable/week` (staff)
 
@@ -182,6 +187,13 @@ In demo mode the id starts with `demo-` and `demo` is true: not counted.
   Id `sys-{problem}-{date}`: one record per problem per day.
 - An optional picture is `health/{id}/photo/main` `{png, byId}`, at most 700 KB.
 - Staff change only `status` (to fixed), `fixedBy` (their own name), `fixedAt`.
+- The board closes a record of its own (`source` "system") the same way once
+  the sensor works again, with `fixedBy` "the board, when the sensor worked
+  again". It keeps the record as history. A record from before a restart is
+  not known to the board and stays open for a person.
+- In demo mode the board reports a quiet sensor after 8 seconds (2 minutes
+  otherwise), as `demo-sys-{problem}-{date}-{hhmm}` with `demo: true` and a
+  note starting "Demo:".
 
 ## `/users/{uid}`
 

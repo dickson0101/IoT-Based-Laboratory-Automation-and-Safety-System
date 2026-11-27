@@ -101,6 +101,8 @@ class LabStatus {
     this.lightLux,
     this.smokeMilliVolts,
     this.occupied,
+    this.radarPresent,
+    this.pirMotion,
     this.slots = const {},
     this.demo = const DemoStatus(active: false),
     this.lastCommands = const {},
@@ -120,6 +122,12 @@ class LabStatus {
   final double? lightLux;
   final int? smokeMilliVolts;
   final bool? occupied;
+
+  /// The two halves of [occupied], shown apart so each sensor can be seen
+  /// working: the radar sees people even sitting still, the PIR only
+  /// movement.
+  final bool? radarPresent;
+  final bool? pirMotion;
   final Map<int, SlotStatus> slots;
   final DemoStatus demo;
   final Map<String, CommandResult> lastCommands;
@@ -143,6 +151,14 @@ class LabStatus {
       lightLux: _number(data['lightLux'])?.toDouble(),
       smokeMilliVolts: _number(data['smokeMilliVolts'])?.toInt(),
       occupied: switch (data['occupied']) {
+        final bool value => value,
+        _ => null,
+      },
+      radarPresent: switch (data['radarPresent']) {
+        final bool value => value,
+        _ => null,
+      },
+      pirMotion: switch (data['pirMotion']) {
         final bool value => value,
         _ => null,
       },

@@ -56,6 +56,8 @@ bool requestDemo(bool on, int16_t minute) {
 }
 uint8_t controllerProblems() { return 0; }
 void controllerProblemSaved(int) {}
+uint8_t controllerRecoveries() { return 0; }
+void controllerRecoverySaved(int) {}
 void controllerSetDevices(const DeviceInfo d[lab::kSlots]) {
   memcpy(devicesGot, d, sizeof(devicesGot));
   devicesSet++;
@@ -408,6 +410,37 @@ static void problemMatchesTheRules() {
   CHECK(std::string(w["updateTransforms"][0]["fieldPath"] | "") == "createdAt");
 }
 
+// Back in order: the board closes the record it opened, and changes nothing
+// else in it.
+static void recoveryClosesTheRecord() {
+  CHECK(sendProblem(1));
+  CHECK(sendRecovery(1));
+  JsonDocument doc = lastWrite();
+  JsonObjectConst w = doc["writes"][0];
+  CHECK(std::string(w["update"]["name"] | "").find("/health/sys-lux-") != std::string::npos);
+  CHECK(keys(w["update"]["fields"]) == (Names{"status", "fixedBy"}));
+  CHECK(std::string(w["update"]["fields"]["status"]["stringValue"] | "") == "fixed");
+  CHECK(w["updateMask"]["fieldPaths"].size() == 2);
+  CHECK(std::string(w["updateTransforms"][0]["fieldPath"] | "") == "fixedAt");
+  CHECK(w["currentDocument"]["exists"].as<bool>());
+  // Unknown record (from before a restart): nothing is sent.
+  const size_t before = fake::sent.size();
+  CHECK(sendRecovery(1));
+  CHECK(fake::sent.size() == before);
+}
+
+// In demo mode a problem is its own record, marked, so it can be shown again.
+static void demoProblemIsMarked() {
+  board.demo = true;
+  CHECK(sendProblem(0));
+  board.demo = false;
+  JsonDocument doc = lastWrite();
+  JsonObjectConst w = doc["writes"][0];
+  CHECK(std::string(w["update"]["name"] | "").find("/health/demo-sys-dht-") != std::string::npos);
+  CHECK(keys(w["update"]["fields"]) == (Names{"source", "location", "note", "status", "demo"}));
+  CHECK(std::string(w["update"]["fields"]["note"]["stringValue"] | "").rfind("Demo: ", 0) == 0);
+}
+
 static void photoIsValidJson() {
   CHECK(sendPhoto(true));
   JsonDocument doc = lastWrite();
@@ -435,6 +468,8 @@ int main() {
   RUN(timesRoundTrip);
   RUN(demoCommandIsPassedOn);
   RUN(problemMatchesTheRules);
+  RUN(demoProblemIsMarked);
+  RUN(recoveryClosesTheRecord);
   RUN(photoIsValidJson);
   printf("%d cloud tests, %d checks, %d failures\n", tests, checks, failures);
   return failures == 0 ? 0 : 1;

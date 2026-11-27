@@ -4,11 +4,13 @@ import 'package:flutter/material.dart';
 
 import '../state/lab_state.dart';
 import '../widgets/ui_kit.dart';
+import 'alerts_screen.dart';
+import 'camera_screen.dart';
 import 'home_screen.dart';
 import 'more_screen.dart';
 import 'timetable_screen.dart';
 
-/// Hosts the three pages: Home, Schedule and Settings.
+/// Hosts the five pages: Home, Camera, Alerts, Schedule and Settings.
 ///
 /// Every new alarm brings Home to the front, so nobody has to be on the
 /// right page to learn the lab is in danger. Until the account's profile has
@@ -77,31 +79,62 @@ class _MainShellState extends State<MainShell> {
     return Scaffold(
       body: IndexedStack(
         index: _index,
-        children: const [HomeScreen(), TimetableScreen(), MoreScreen()],
-      ),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: _index,
-        onDestinationSelected: (index) => setState(() => _index = index),
-        destinations: [
-          NavigationDestination(
-            icon: Badge(
-              isLabelVisible: state.look == HomeLook.danger && _index != 0,
-              child: const Icon(Icons.home_outlined),
-            ),
-            selectedIcon: const Icon(Icons.home_rounded),
-            label: 'Home',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.calendar_month_outlined),
-            selectedIcon: Icon(Icons.calendar_month),
-            label: 'Schedule',
-          ),
-          const NavigationDestination(
-            icon: Icon(Icons.settings_outlined),
-            selectedIcon: Icon(Icons.settings),
-            label: 'Settings',
-          ),
+        children: [
+          const HomeScreen(),
+          // Built only while it is open: the live view keeps asking the
+          // board for pictures, and the camera warms up while it does.
+          if (_index == 1) const CameraScreen() else const SizedBox.shrink(),
+          AlertsScreen(onOpenHome: () => setState(() => _index = 0)),
+          const TimetableScreen(),
+          const MoreScreen(),
         ],
+      ),
+      // Five short labels side by side: very large text is capped a little
+      // here so none breaks in two. The pages themselves are not capped.
+      bottomNavigationBar: MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.2,
+        child: NavigationBar(
+          selectedIndex: _index,
+          onDestinationSelected: (index) => setState(() => _index = index),
+          destinations: [
+            NavigationDestination(
+              icon: Badge(
+                isLabelVisible: state.look == HomeLook.danger && _index != 0,
+                child: const Icon(Icons.home_outlined),
+              ),
+              selectedIcon: const Icon(Icons.home_rounded),
+              label: 'Home',
+            ),
+            const NavigationDestination(
+              icon: Icon(Icons.videocam_outlined),
+              selectedIcon: Icon(Icons.videocam),
+              label: 'Camera',
+            ),
+            NavigationDestination(
+              icon: Badge.count(
+                count: alertsNowCount(state),
+                isLabelVisible: alertsNowCount(state) > 0,
+                child: const Icon(Icons.notifications_outlined),
+              ),
+              selectedIcon: Badge.count(
+                count: alertsNowCount(state),
+                isLabelVisible: alertsNowCount(state) > 0,
+                child: const Icon(Icons.notifications),
+              ),
+              label: 'Alerts',
+            ),
+            const NavigationDestination(
+              icon: Icon(Icons.calendar_month_outlined),
+              selectedIcon: Icon(Icons.calendar_month),
+              label: 'Schedule',
+            ),
+            const NavigationDestination(
+              icon: Icon(Icons.settings_outlined),
+              selectedIcon: Icon(Icons.settings),
+              label: 'Settings',
+            ),
+          ],
+        ),
       ),
     );
   }

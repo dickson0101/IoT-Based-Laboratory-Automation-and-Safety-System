@@ -176,6 +176,8 @@ LabStatus exampleStatus({
     lightLux: 342,
     smokeMilliVolts: level == SafetyLevel.confirmed ? 2410 : 560,
     occupied: true,
+    radarPresent: true,
+    pirMotion: false,
     lastCommands: lastCommands,
     demo: demo,
     slots: oldProgram

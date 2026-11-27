@@ -16,7 +16,7 @@ app shows what the board reports, sends requests, and handles alarms.
 |---|---|
 | **Home** | Safe, needs a look, or danger; now and next; devices; readings |
 | **Alarms** | Possible, confirmed, recovered, then a room check with a reason |
-| **Schedule** | Weekly classes, CSV import and export, bookings of free times (over a daily limit an administrator approves; late, no-show, cancelling and urgent handover to a lecturer) |
+| **Schedule** | Weekly classes, CSV import and export, import from a photo (checked before saving), bookings of free times (over a daily limit an administrator approves; late, no-show, cancelling and urgent handover to a lecturer) |
 | **Equipment health** | Problems found by the board or reported by people |
 | **Settings** | People and roles, devices, waiting times, history and reports, demo mode |
 
@@ -29,8 +29,8 @@ creates profiles.
 
 ## Not built yet
 
-WhatsApp and email notifications, AI features, radar zones and the lamp
-self-check.
+WhatsApp and email notifications, the other AI features, and the lamp
+self-check. Radar zones were left out (future work).
 
 ## Getting started
 
@@ -55,6 +55,15 @@ Two files are not in the repository, on purpose:
   project.
 - `firmware/include/secrets.h`: copy `firmware/include/secrets.example.h` and
   fill it in. Never commit it.
+- `app_secrets.json`: copy `app_secrets.example.json` and put in a Groq key
+  made only for this app (console.groq.com). Import from photo needs it;
+  without it the app says photo import is not set up. Build with
+  `flutter build apk --dart-define-from-file=app_secrets.json`. The key ends
+  up inside the APK, so keep it on the free plan and replace it if it leaks.
+
+Import from photo: the phone reads the text (Google ML Kit, offline), and
+only that text goes to Groq, which arranges it into classes. The picture
+itself never leaves the phone. It works in the Android app, not on the web.
 
 The board's program is in `firmware/` (PlatformIO, board
 `freenove_esp32_s3_wroom`). Its tests run on Windows with Visual Studio:

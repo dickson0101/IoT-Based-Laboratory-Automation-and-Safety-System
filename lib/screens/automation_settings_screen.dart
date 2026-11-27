@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../models/lab_records.dart';
 import '../state/lab_state.dart';
 import '../widgets/action_feedback.dart';
-import '../widgets/ui_kit.dart';
 
-/// The two waiting times the board reads, and the alarm levels it keeps to
-/// itself.
+/// The two waiting times and the two alarm levels the board reads. The alarm
+/// levels move only within limits the board also keeps to.
 class AutomationSettingsScreen extends StatefulWidget {
   const AutomationSettingsScreen({super.key});
 
@@ -21,6 +21,8 @@ class _AutomationSettingsScreenState extends State<AutomationSettingsScreen> {
     0,
     60,
   );
+  late double _smoke = _lab.settings.smokeAlarmMv.toDouble();
+  late double _heat = _lab.settings.heatAlarmC.toDouble();
   bool _busy = false;
 
   Future<void> _save() async {
@@ -31,6 +33,8 @@ class _AutomationSettingsScreenState extends State<AutomationSettingsScreen> {
         _lab.settings.copyWith(
           vacancyMinutes: _vacancy.round(),
           preparationMinutes: _prepare.round(),
+          smokeAlarmMv: _smoke.round(),
+          heatAlarmC: _heat.round(),
         ),
       ),
       done: 'Saved. The board uses it within 5 minutes.',
@@ -77,33 +81,55 @@ class _AutomationSettingsScreenState extends State<AutomationSettingsScreen> {
             const Hint(
               'Lights do not start early. They wait for someone to come in.',
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 28),
+            Text('Alarm levels', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 4),
+            const Hint(
+              'Only within safe limits, so an alarm can never be switched '
+              'off from here.',
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Smoke alarm above: ${_smoke.round()} mV',
+              style: theme.textTheme.titleSmall,
+            ),
+            Slider(
+              value: _smoke,
+              min: LabSettings.smokeAlarmMinMv.toDouble(),
+              max: LabSettings.smokeAlarmMaxMv.toDouble(),
+              divisions:
+                  (LabSettings.smokeAlarmMaxMv - LabSettings.smokeAlarmMinMv) ~/
+                  50,
+              semanticFormatterCallback: (v) => '${v.round()} millivolts',
+              onChanged: (v) => setState(() => _smoke = v),
+            ),
+            Hint(
+              'Clean air reads about 500 to 600 mV. Above ${_smoke.round()} mV '
+              'for 5 seconds is possible smoke; 30 seconds more, or above '
+              '${_smoke.round() + 800} mV, is the alarm.',
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Too hot at: ${_heat.round()} °C',
+              style: theme.textTheme.titleSmall,
+            ),
+            Slider(
+              value: _heat,
+              min: LabSettings.heatAlarmMinC.toDouble(),
+              max: LabSettings.heatAlarmMaxC.toDouble(),
+              divisions: LabSettings.heatAlarmMaxC - LabSettings.heatAlarmMinC,
+              semanticFormatterCallback: (v) => '${v.round()} degrees',
+              onChanged: (v) => setState(() => _heat = v),
+            ),
+            Hint(
+              'The alarm sounds after 10 seconds at ${_heat.round()} °C and '
+              'clears below ${_heat.round() - 5} °C. 28 to 30 °C is normal here.',
+            ),
+            const SizedBox(height: 24),
             FilledButton(
               onPressed: _busy ? null : _save,
               child: Text(_busy ? 'Saving' : 'Save changes'),
             ),
-            const SizedBox(height: 32),
-            SectionCard(
-              title: 'Alarm levels, fixed in the board',
-              children: ruledList(context, const [
-                DataRow2(label: 'Possible smoke', value: '> 1200 mV for 5 s'),
-                DataRow2(
-                  label: 'Smoke alarm',
-                  value: '30 s more, or > 2000 mV for 3 s',
-                ),
-                DataRow2(label: 'Too hot', value: '≥ 45 °C for 10 s'),
-                DataRow2(
-                  label: 'Recovered',
-                  value: '< 1000 mV for 60 s, and < 40 °C after heat',
-                ),
-                DataRow2(
-                  label: 'Sensor fault',
-                  value: '< 100 or > 5200 mV for 10 s',
-                ),
-              ]),
-            ),
-            const SizedBox(height: 8),
-            const Hint('These cannot be changed from a phone, on purpose.'),
           ],
         ),
       ),

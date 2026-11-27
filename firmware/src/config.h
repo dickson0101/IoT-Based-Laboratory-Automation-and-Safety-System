@@ -71,6 +71,16 @@ const int32_t COMMAND_MAX_AGE_S = 120;
 // Demo mode: automation waits 20 seconds, and it switches itself off.
 const uint32_t DEMO_WAIT_S = 20;
 const uint32_t DEMO_LASTS_S = 10 * 60;
+// While demo mode is on the board reports and looks for requests every
+// second, and checks sensor health every few seconds. Only then: all day it
+// would use up the free daily Firestore quota (20,000 writes) in about five
+// hours, after which not even an alarm could be uploaded. Demo mode ends by
+// itself after DEMO_LASTS_S.
+const uint32_t DEMO_EVERY_MS = 1000;
+const uint32_t DEMO_HEALTH_EVERY_MS = 2000;
+// In demo mode a sensor that stays quiet this long is reported (2 minutes
+// otherwise), so a pulled wire shows within about 10 seconds.
+const uint32_t DEMO_SILENT_MS = 8000;
 
 const int32_t LAB_UTC_OFFSET_S = 8 * 3600;
 const time_t CLOCK_IS_SET_AFTER = 1700000000;

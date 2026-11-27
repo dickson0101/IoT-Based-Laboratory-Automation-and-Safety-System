@@ -102,6 +102,9 @@ bool requestDemo(bool on, int16_t minute);
 // Sensor problems waiting to be reported, one bit each (lab::Problem).
 uint8_t controllerProblems();
 void controllerProblemSaved(int problem);
+// Problems that ended: the board marks their record recovered.
+uint8_t controllerRecoveries();
+void controllerRecoverySaved(int problem);
 void requestCycleLights();
 bool requestToggleCooling();
 bool requestRoomCheck(const char *eventId, Outcome outcome, const char *by);

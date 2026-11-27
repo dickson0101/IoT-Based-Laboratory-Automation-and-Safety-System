@@ -135,7 +135,16 @@ class LabSettings {
     this.openFromMinute = 8 * 60,
     this.openToMinute = 18 * 60,
     this.bookingLimitMinutes = 120,
+    this.smokeAlarmMv = 1200,
+    this.heatAlarmC = 45,
   });
+
+  /// The limits the board keeps to whatever is saved (lab_safety.h), so no
+  /// setting can switch an alarm off.
+  static const int smokeAlarmMinMv = 900;
+  static const int smokeAlarmMaxMv = 2000;
+  static const int heatAlarmMinC = 35;
+  static const int heatAlarmMaxC = 50;
 
   final String name;
   final String building;
@@ -152,6 +161,13 @@ class LabSettings {
   /// How much one person may book for one day without approval. 0: no limit.
   final int bookingLimitMinutes;
 
+  /// Smoke above this for 5 seconds is "possible smoke"; 30 seconds more,
+  /// or 800 mV higher, is the alarm. Clean again is 200 mV below it.
+  final int smokeAlarmMv;
+
+  /// A room this hot for 10 seconds is the alarm; it clears 5 degrees lower.
+  final int heatAlarmC;
+
   String get title => name.isEmpty ? 'Laboratory' : name;
 
   LabSettings copyWith({
@@ -163,6 +179,8 @@ class LabSettings {
     int? openFromMinute,
     int? openToMinute,
     int? bookingLimitMinutes,
+    int? smokeAlarmMv,
+    int? heatAlarmC,
   }) => LabSettings(
     name: name ?? this.name,
     building: building ?? this.building,
@@ -172,6 +190,8 @@ class LabSettings {
     openFromMinute: openFromMinute ?? this.openFromMinute,
     openToMinute: openToMinute ?? this.openToMinute,
     bookingLimitMinutes: bookingLimitMinutes ?? this.bookingLimitMinutes,
+    smokeAlarmMv: smokeAlarmMv ?? this.smokeAlarmMv,
+    heatAlarmC: heatAlarmC ?? this.heatAlarmC,
   );
 }
 

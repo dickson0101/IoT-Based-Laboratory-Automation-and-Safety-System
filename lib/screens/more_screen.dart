@@ -145,7 +145,7 @@ class MoreScreen extends StatelessWidget {
                       tile(
                         Icons.play_circle_outline,
                         'Demo mode',
-                        'Show automation without waiting',
+                        'How to show each function, with 20-second waits',
                         const DemoScreen(),
                       ),
                     ]),

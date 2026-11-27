@@ -46,6 +46,7 @@ static void boot() {
   automation = lab::Automation();
   monitor = lab::Monitor();
   problems = 0;
+  recoveries = 0;
   demoUntil = demoFrom = 0;
   demoStart = -1;
   smokeMedian = lab::Median5();
@@ -386,6 +387,25 @@ static void silentSensorIsReported() {
   CHECK(controllerProblems() == 0);  // once, not every second
 }
 
+// Demo mode: a pulled sensor wire shows within the demonstration.
+static void silentSensorIsQuickInDemo() {
+  CHECK(requestDemo(true, -1));
+  fake::tempC = NAN;
+  controllerSetLux(200);
+  run(5);
+  CHECK(controllerProblems() == 0);
+  run(6);
+  CHECK(controllerProblems() == 1 << static_cast<int>(lab::Problem::TemperatureSilent));
+  // The wire goes back in: the board will close the record by itself.
+  const uint8_t dht = 1 << static_cast<int>(lab::Problem::TemperatureSilent);
+  CHECK((controllerRecoveries() & dht) == 0);
+  fake::tempC = 24.0f;
+  run(4);
+  CHECK(controllerRecoveries() & dht);
+  controllerRecoverySaved(0);
+  CHECK((controllerRecoveries() & dht) == 0);
+}
+
 // O3: during an alarm the lights stay as they were and a person may switch them.
 static void lightsStayAcrossRestartWhileSuspected() {
   someoneIn(true);
@@ -496,6 +516,7 @@ int main() {
   RUN(noDemoDuringAnAlarm);
   RUN(brokenDividerIsReported);
   RUN(silentSensorIsReported);
+  RUN(silentSensorIsQuickInDemo);
   RUN(lightsStayAcrossRestartWhileSuspected);
   RUN(restartDoesNotMakeLightsManual);
   RUN(handSwitchedLightsHoldAcrossRestart);

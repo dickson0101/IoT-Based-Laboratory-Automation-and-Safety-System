@@ -16,7 +16,7 @@ static_assert(sizeof(OUTPUT_PINS) / sizeof(OUTPUT_PINS[0]) == lab::kSlots,
 namespace {
 
 // What must survive a power cut. The magic number changes with the layout.
-const uint32_t STORE_MAGIC = 0x4C414234;
+const uint32_t STORE_MAGIC = 0x4C414235;  // 5: alarm levels in the settings
 
 struct Saved {
   uint32_t magic;
@@ -53,6 +53,7 @@ lab::Automation automation;
 lab::Median5 smokeMedian;
 lab::Monitor monitor;
 uint8_t problems = 0;
+uint8_t recoveries = 0;
 uint32_t demoUntil = 0;  // in uptime seconds; 0: off
 uint32_t demoFrom = 0;
 int16_t demoStart = -1;
@@ -398,6 +399,7 @@ void load() {
   }
 
   automation.setSettings(setup_.settings);
+  safety.setLevels({setup_.settings.smokeAlarmMv, setup_.settings.heatAlarmC});
   for (int i = 0; i < lab::kSlots; i++) automation.setKind(i, setup_.devices[i].kind);
 
   safety.restore(saved.safety);
@@ -560,7 +562,9 @@ void controlTask(void *) {
         motionSinceTick = false;
         handleEvents(safety.update(now, status.smokeMv, status.temperature));
         closeStaleFault();
-        problems |= monitor.update(now, status.temperature, status.lux, status.smokeMv, safety);
+        problems |= monitor.update(now, status.temperature, status.lux, status.smokeMv, safety,
+                                   demoUntil != 0 ? DEMO_SILENT_MS : lab::kSilentMs);
+        recoveries |= monitor.ended();
         fillEventTimes();
         tickWanted = false;
         decide();
@@ -679,6 +683,16 @@ void controllerProblemSaved(int problem) {
   problems &= ~(1 << problem);
 }
 
+uint8_t controllerRecoveries() {
+  Guard guard;
+  return recoveries;
+}
+
+void controllerRecoverySaved(int problem) {
+  Guard guard;
+  recoveries &= ~(1 << problem);
+}
+
 void requestCycleLights() {
   Guard guard;
   automation.cycleLights(uptimeSeconds());
@@ -727,6 +741,7 @@ void controllerSetSettings(const lab::AutomationSettings &settings) {
   if (memcmp(&setup_.settings, &settings, sizeof(settings)) == 0) return;
   setup_.settings = settings;
   automation.setSettings(settings);
+  safety.setLevels({settings.smokeAlarmMv, settings.heatAlarmC});
   setupChanged = tickWanted = true;
 }
 

@@ -104,12 +104,16 @@ void main() {
   group('Home', () {
     testWidgets('normal says safe, with now and next', (tester) async {
       await open(tester, exampleLab());
-      expect(find.byType(NavigationDestination), findsNWidgets(3));
+      expect(find.byType(NavigationDestination), findsNWidgets(5));
       expect(find.textContaining(RegExp(r'\bSafe\b')), findsOneWidget);
-      expect(find.text('28.4°'), findsOneWidget);
+      expect(find.text('28.4°C'), findsOneWidget);
       expect(find.text('Embedded Systems'), findsWidgets);
       expect(find.text('FYP testing'), findsWidgets);
-      expect(find.text('Main, Front, Rear, Cooling on'), findsOneWidget);
+      // Every device is a tile with its state; the radar and the PIR are
+      // shown apart, so each can be seen working.
+      expect(find.text('ON'), findsNWidgets(4));
+      expect(find.text('Someone'), findsOneWidget);
+      expect(find.text('Quiet'), findsOneWidget);
     });
 
     testWidgets('offline shows the date and claims nothing', (tester) async {
@@ -123,8 +127,10 @@ void main() {
       );
       expect(find.textContaining('Board offline since 20 Nov'), findsOneWidget);
       expect(find.textContaining(RegExp(r'\bSafe\b')), findsNothing);
-      expect(find.text('State unknown'), findsOneWidget);
+      expect(find.text('Unknown'), findsNWidgets(4));
       expect(find.textContaining('in use'), findsNothing);
+      expect(find.text('In use'), findsNothing);
+      expect(find.text('Someone'), findsNothing);
     });
 
     testWidgets('an empty cloud invents no readings', (tester) async {
@@ -132,9 +138,45 @@ void main() {
         ..applyAccount(AccountState.ready, person(UserRole.student))
         ..applyNoStatus();
       await open(tester, lab);
-      expect(find.text('--°'), findsOneWidget);
+      expect(find.text('--'), findsWidgets);
+      expect(find.textContaining('°C'), findsNothing);
       expect(find.text('No data from the board'), findsOneWidget);
       expect(find.textContaining(RegExp(r'\bSafe\b')), findsNothing);
+    });
+
+    testWidgets('Alerts says all clear, or lists each thing', (tester) async {
+      await open(tester, exampleLab());
+      await tapText(tester, 'Alerts');
+      expect(find.text('Nothing needs attention'), findsOneWidget);
+    });
+
+    testWidgets('Alerts lists a silent sensor and an alarm', (tester) async {
+      final lab = exampleLab(
+        status: exampleStatus(temperature: null, level: SafetyLevel.suspected),
+      );
+      await open(tester, lab);
+      await tapText(tester, 'Alerts');
+      expect(find.text('Temperature sensor not answering'), findsOneWidget);
+      expect(find.text('Possible smoke'), findsOneWidget);
+      expect(find.text('Nothing needs attention'), findsNothing);
+    });
+
+    testWidgets('Alerts shows five past alarms, then Show all', (tester) async {
+      final lab = exampleLab()
+        ..applyAlerts([
+          for (var i = 0; i < 8; i++)
+            exampleAlert(
+              id: 'evt-$i',
+              stage: AlertStage.legacy,
+              at: exampleNow.subtract(Duration(days: i + 1)),
+            ),
+        ]);
+      await open(tester, lab);
+      await tapText(tester, 'Alerts');
+      expect(find.text('Smoke detected'), findsNWidgets(5));
+      await tapText(tester, 'Show all 8');
+      expect(find.text('All alerts · 8'), findsOneWidget);
+      expect(find.text('Smoke detected', skipOffstage: false), findsWidgets);
     });
 
     testWidgets('a possible smoke event is one yellow card', (tester) async {
@@ -146,7 +188,9 @@ void main() {
       expect(find.text('Smoke detected'), findsNothing);
     });
 
-    testWidgets('demo mode is clearly marked', (tester) async {
+    testWidgets('demo mode stays off Home, as the presenter asked', (
+      tester,
+    ) async {
       await open(
         tester,
         exampleLab(
@@ -155,7 +199,7 @@ void main() {
           ),
         ),
       );
-      expect(find.textContaining('DEMO MODE'), findsOneWidget);
+      expect(find.textContaining('DEMO MODE'), findsNothing);
     });
 
     testWidgets('light and dark switch', (tester) async {
@@ -374,6 +418,24 @@ void main() {
   });
 
   group('Settings', () {
+    testWidgets('an administrator moves the alarm levels', (tester) async {
+      final backend = FakeBackend();
+      await open(tester, exampleLab(backend: backend));
+      await tapText(tester, 'Settings');
+      await tapText(tester, 'Thresholds');
+      expect(find.text('Smoke alarm above: 1200 mV'), findsOneWidget);
+      expect(find.text('Too hot at: 45 °C'), findsOneWidget);
+      expect(find.textContaining('fixed in the board'), findsNothing);
+      // The sliders stop at the limits the board keeps to.
+      final smoke = tester.widget<Slider>(find.byType(Slider).at(2));
+      expect((smoke.min, smoke.max), (900, 2000));
+      final heat = tester.widget<Slider>(find.byType(Slider).at(3));
+      expect((heat.min, heat.max), (35, 50));
+      await tapText(tester, 'Save changes');
+      final saved = backend.writes.last.$2! as LabSettings;
+      expect((saved.smokeAlarmMv, saved.heatAlarmC), (1200, 45));
+    });
+
     final pages = {
       UserRole.administrator: [
         'History & reports', 'Equipment health', 'Laboratory', 'People', //

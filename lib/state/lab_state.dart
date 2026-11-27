@@ -143,8 +143,18 @@ class LabState extends ChangeNotifier {
           : HomeLook.loading;
     }
     if (safety?.isAlarm ?? false) return HomeLook.danger;
-    return attention.isEmpty ? HomeLook.normal : HomeLook.attention;
+    return urgent.isEmpty ? HomeLook.normal : HomeLook.attention;
   }
+
+  /// What is wrong with the lab right now. A repair waiting or a list that
+  /// failed to load is worth a line, but does not make the lab "Check
+  /// needed": people read that as the room being unsafe.
+  List<Attention> get urgent => [
+    for (final item in attention)
+      if (item.kind != AttentionKind.health &&
+          item.kind != AttentionKind.loadFailed)
+        item,
+  ];
 
   bool _statusLoaded = false;
 
@@ -236,7 +246,7 @@ class LabState extends ChangeNotifier {
     if (failedLoads.any((name) => name != 'status')) {
       list.add(
         const Attention(
-          AttentionKind.noData,
+          AttentionKind.loadFailed,
           'Some information could not be loaded',
           'Check the internet connection. It retries by itself.',
         ),
@@ -1066,6 +1076,7 @@ enum AttentionKind {
   fault,
   warmingUp,
   health,
+  loadFailed,
 }
 
 /// One line of Home's yellow card.

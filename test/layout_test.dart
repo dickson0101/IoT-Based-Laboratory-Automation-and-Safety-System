@@ -8,7 +8,9 @@ import 'package:lab_monitoring_system/models/booking.dart';
 import 'package:lab_monitoring_system/models/lab_models.dart';
 import 'package:lab_monitoring_system/models/lab_records.dart';
 import 'package:lab_monitoring_system/models/lab_status.dart';
+import 'package:lab_monitoring_system/logic/timetable_photo.dart';
 import 'package:lab_monitoring_system/screens/alert_report_screen.dart';
+import 'package:lab_monitoring_system/screens/alerts_screen.dart';
 import 'package:lab_monitoring_system/screens/automation_settings_screen.dart';
 import 'package:lab_monitoring_system/screens/booking_change_sheets.dart';
 import 'package:lab_monitoring_system/screens/booking_requests_screen.dart';
@@ -25,6 +27,7 @@ import 'package:lab_monitoring_system/screens/login_screen.dart';
 import 'package:lab_monitoring_system/screens/main_shell.dart';
 import 'package:lab_monitoring_system/screens/more_screen.dart';
 import 'package:lab_monitoring_system/screens/notification_settings_screen.dart';
+import 'package:lab_monitoring_system/screens/photo_import_screen.dart';
 import 'package:lab_monitoring_system/screens/people_screen.dart';
 import 'package:lab_monitoring_system/screens/report_problem_screen.dart';
 import 'package:lab_monitoring_system/screens/timetable_screen.dart';
@@ -184,6 +187,28 @@ final screens = <String, (Widget, LabState Function())>{
   'shell': (const MainShell(), busyLab),
   'home': (const HomeScreen(), busyLab),
   'home offline': (const HomeScreen(), offlineLab),
+  'alerts': (const AlertsScreen(), busyLab),
+  'alerts offline': (const AlertsScreen(), offlineLab),
+  'photo import review': (
+    const PhotoImportReview(
+      found: PhotoTimetable(
+        [
+          [
+            'Wednesday',
+            '14:00',
+            '17:00',
+            'Computer Networks Laboratory Practical',
+            'Mr. Faizal bin Abdullah',
+            'CN-2C',
+          ],
+          ['Funday', '9', '', '', '', ''],
+        ],
+        'The Friday column was partly out of the photo, so its classes may be missing.',
+      ),
+      room: 'Lab B03',
+    ),
+    busyLab,
+  ),
   'danger': (const HomeScreen(), dangerLab),
   'danger, recovered': (const HomeScreen(), () => dangerLab(canCheck: true)),
   'schedule': (const TimetableScreen(), busyLab),

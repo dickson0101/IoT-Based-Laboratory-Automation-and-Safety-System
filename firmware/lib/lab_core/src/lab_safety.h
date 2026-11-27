@@ -18,6 +18,35 @@ const int kSensorHighMv = 5200;  // above: impossible with a healthy divider
 const float kHeatDangerC = 45.0f;
 const float kHeatClearC = 40.0f;
 
+// An administrator may move the two alarm levels, only within these limits,
+// so nobody can switch an alarm off from a phone. The other levels follow:
+// a strong reading is 800 mV above the smoke level, clean air 200 mV below
+// it, and a hot room has cooled 5 degrees below its level.
+const int kSmokeLevelMinMv = 900;
+const int kSmokeLevelMaxMv = 2000;
+const int kHeatLevelMinC = 35;
+const int kHeatLevelMaxC = 50;
+
+struct AlarmLevels {
+  int16_t smokeMv;
+  int16_t heatC;
+};
+
+inline AlarmLevels defaultLevels() {
+  AlarmLevels l;
+  l.smokeMv = kSmokeSuspectMv;
+  l.heatC = static_cast<int16_t>(kHeatDangerC);
+  return l;
+}
+
+inline AlarmLevels clampLevels(AlarmLevels l) {
+  if (l.smokeMv < kSmokeLevelMinMv) l.smokeMv = kSmokeLevelMinMv;
+  if (l.smokeMv > kSmokeLevelMaxMv) l.smokeMv = kSmokeLevelMaxMv;
+  if (l.heatC < kHeatLevelMinC) l.heatC = kHeatLevelMinC;
+  if (l.heatC > kHeatLevelMaxC) l.heatC = kHeatLevelMaxC;
+  return l;
+}
+
 const uint32_t kWarmupMs = 180000;
 const uint32_t kSuspectAfterMs = 5000;
 const uint32_t kConfirmAfterMs = 30000;
@@ -109,7 +138,19 @@ class Safety {
         warm_(false),
         fault_(false),
         lastMv_(0),
-        lastTempC_(NAN) {}
+        lastTempC_(NAN) {
+    setLevels(defaultLevels());
+  }
+
+  // Takes effect at once, also in the middle of an event.
+  void setLevels(AlarmLevels levels) {
+    const AlarmLevels l = clampLevels(levels);
+    suspectMv_ = l.smokeMv;
+    strongMv_ = l.smokeMv + (kSmokeStrongMv - kSmokeSuspectMv);
+    clearMv_ = l.smokeMv - (kSmokeSuspectMv - kSmokeClearMv);
+    heatDangerC_ = l.heatC;
+    heatClearC_ = l.heatC - (kHeatDangerC - kHeatClearC);
+  }
 
   void begin(uint32_t now) {
     startedAt_ = now;
@@ -146,11 +187,11 @@ class Safety {
     const bool tempOk = !isnan(tempC);
     uint16_t events = kEventNone;
 
-    const bool sustained = suspectHold_.update(now, warm_ && mv > kSmokeSuspectMv, kSuspectAfterMs);
-    const bool strong = strongHold_.update(now, warm_ && mv > kSmokeStrongMv, kStrongAfterMs);
+    const bool sustained = suspectHold_.update(now, warm_ && mv > suspectMv_, kSuspectAfterMs);
+    const bool strong = strongHold_.update(now, warm_ && mv > strongMv_, kStrongAfterMs);
     // One failed DHT11 read must not restart the 10 seconds.
     bool hot = false;
-    if (tempOk) hot = heatHold_.update(now, tempC >= kHeatDangerC, kHeatAfterMs);
+    if (tempOk) hot = heatHold_.update(now, tempC >= heatDangerC_, kHeatAfterMs);
 
     if (state_ == SafetyState::Normal) {
       if (strong || hot) {
@@ -164,9 +205,9 @@ class Safety {
         events |= kEventSuspected;
       }
     } else if (state_ == SafetyState::Suspected) {
-      const bool lasted = confirmHold_.update(now, warm_ && mv > kSmokeSuspectMv, kConfirmAfterMs);
+      const bool lasted = confirmHold_.update(now, warm_ && mv > suspectMv_, kConfirmAfterMs);
       const bool gone =
-          dismissHold_.update(now, warm_ && sensorOk && mv < kSmokeClearMv, kDismissAfterMs);
+          dismissHold_.update(now, warm_ && sensorOk && mv < clearMv_, kDismissAfterMs);
       if (strong || lasted || hot) {
         if (hot) causes_ |= kCauseHeat;
         enter(SafetyState::Confirmed);
@@ -237,13 +278,13 @@ class Safety {
     // A dead or still-warming sensor is not evidence of clean air. A heat-only
     // alarm does not need the MQ-2 to agree, unless that sensor reads smoke.
     if (causes_ & kCauseSmoke) {
-      if (!warm_ || lastMv_ < kSensorLowMv || lastMv_ >= kSmokeClearMv) return false;
-    } else if (warm_ && lastMv_ > kSmokeSuspectMv) {
+      if (!warm_ || lastMv_ < kSensorLowMv || lastMv_ >= clearMv_) return false;
+    } else if (warm_ && lastMv_ > suspectMv_) {
       return false;
     }
     if (causes_ & kCauseHeat) {
-      if (isnan(lastTempC_) || lastTempC_ >= kHeatClearC) return false;
-    } else if (!isnan(lastTempC_) && lastTempC_ >= kHeatDangerC) {
+      if (isnan(lastTempC_) || lastTempC_ >= heatClearC_) return false;
+    } else if (!isnan(lastTempC_) && lastTempC_ >= heatDangerC_) {
       return false;
     }
     return true;
@@ -258,6 +299,8 @@ class Safety {
 
   SafetyState state_;
   uint8_t causes_;
+  int suspectMv_, strongMv_, clearMv_;
+  float heatDangerC_, heatClearC_;
   uint32_t startedAt_;
   bool warm_;
   bool fault_;

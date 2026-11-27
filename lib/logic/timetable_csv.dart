@@ -183,6 +183,11 @@ class TimetableCsv {
   static String _capitalise(String s) => s[0].toUpperCase() + s.substring(1);
 
   /// Quotes a cell that contains a comma or a quote, as spreadsheets do.
+  /// The header and [rows] as CSV text, for checking rows built in the app
+  /// (from a photo) exactly as a file would be checked.
+  static String fromRows(List<List<String>> rows) =>
+      [header, for (final row in rows) row.map(_quote).join(',')].join('\n');
+
   static String _quote(String cell) => cell.contains(',') || cell.contains('"')
       ? '"${cell.replaceAll('"', '""')}"'
       : cell;
