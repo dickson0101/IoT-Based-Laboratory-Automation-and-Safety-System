@@ -29,8 +29,9 @@ creates profiles.
 
 ## Not built yet
 
-WhatsApp and email notifications, the other AI features, and the lamp
-self-check. Radar zones were left out (future work).
+WhatsApp and email notifications, the AI features that look at photos (A1
+smoke check, A5 closing check), the lamp self-check and learned anomaly
+detection (A4). Radar zones were left out (future work).
 
 ## Getting started
 
@@ -60,6 +61,11 @@ Two files are not in the repository, on purpose:
   without it the app says photo import is not set up. Build with
   `flutter build apk --dart-define-from-file=app_secrets.json`. The key ends
   up inside the APK, so keep it on the free plan and replace it if it leaks.
+
+AI with Groq (`openai/gpt-oss-120b`): import a timetable from a photo (A6),
+"Draft with AI" on a checked alarm's report (A2), and today's note on Home
+(A3). The program works out every time and number; AI only puts them into
+words, and people see and can change what it wrote.
 
 Import from photo: the phone reads the text (Google ML Kit, offline), and
 only that text goes to Groq, which arranges it into classes. The picture

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../logic/lab_time.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/daily_insight_card.dart';
 import 'booking_requests_screen.dart';
 import 'camera_screen.dart';
 import 'danger_view.dart';
@@ -63,6 +64,8 @@ class _Calm extends StatelessWidget {
             const SizedBox(height: 12),
           ],
           StatusBand(look: look),
+          // A3: shown only once there is a note for today.
+          const DailyInsightCard(),
           const SectionTitle('Sensors', trailing: LiveBadge()),
           const SensorGrid(),
           SectionTitle(

@@ -195,6 +195,20 @@ In demo mode the id starts with `demo-` and `demo` is true: not counted.
   otherwise), as `demo-sys-{problem}-{date}-{hhmm}` with `demo: true` and a
   note starting "Demo:".
 
+## `insights/{yyyy-mm-dd}` (A3: staff, create once)
+
+Today's note on Home. The first staff member to open the app on a day
+gathers the facts (yesterday's classes, bookings, no-shows, alarms and
+equipment problems, minutes the board was online; today's classes and
+bookings; open problems), Groq puts them into 2 to 4 sentences, and the app
+saves `text` (1 to 1,200 characters), `createdAt` (server time), `byId`
+(the writer's uid) and `model`. Only these four fields; never changed or
+deleted. Everyone in the lab reads it. Demo records are left out of the
+facts.
+
+A2 (alarm report) adds no field: "Draft with AI" fills the existing
+`report` box from the recorded times, which staff check before saving.
+
 ## `/users/{uid}`
 
 `name`, `email`, `phone`, `role` (administrator, technician, viewer (Lecturer),

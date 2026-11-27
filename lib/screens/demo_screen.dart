@@ -173,6 +173,30 @@ const List<_Step> _guide = [
         'On Schedule, choose a free time and book it. The board shows the '
         'booking on its screen.',
   ),
+  (
+    icon: Icons.document_scanner_outlined,
+    title: 'Timetable from a photo (AI)',
+    how:
+        'On Schedule, tap the menu and Import from photo. Photograph a '
+        'printed timetable straight on. Check each class it read, fix or '
+        'remove any mistake, then Add.',
+  ),
+  (
+    icon: Icons.edit_note,
+    title: 'Alarm report written by AI',
+    how:
+        'After the smoke alarm above, press Room checked. Open it in Alerts '
+        'and press Draft with AI: the app works out the times, AI only '
+        'writes them up. Read it, change it, then save.',
+  ),
+  (
+    icon: Icons.auto_awesome_outlined,
+    title: "Today's note (AI)",
+    how:
+        'Open the app as staff for the first time in a day: Home shows a '
+        'short note on yesterday and today, written once from the records '
+        'and the same for everyone.',
+  ),
 ];
 
 class _GuideRow extends StatelessWidget {

@@ -693,3 +693,40 @@ describe('urgent lecturer (give to a lecturer)', () => {
     await assertFails(getDoc(doc(as('other'), `${LAB}/bookingRecords/g-see`)));
   });
 });
+
+describe("today's note (A3)", () => {
+  const note = (uid, extra = {}) => ({
+    text: 'Quiet day yesterday. Two classes today.',
+    createdAt: serverTimestamp(), byId: uid, model: 'openai/gpt-oss-120b', ...extra,
+  });
+  const day = labDate();
+
+  test('staff write it once, as saveInsightOnce does; everyone reads it', async () => {
+    const db = as('tech');
+    await assertSucceeds(runTransaction(db, async (tx) => {
+      const ref = doc(db, `${LAB}/insights/${day}`);
+      await tx.get(ref);
+      tx.set(ref, note('tech'));
+    }));
+    await assertFails(setDoc(doc(as('admin'), `${LAB}/insights/${day}`), note('admin')));
+    await assertFails(updateDoc(doc(as('tech'), `${LAB}/insights/${day}`), { text: 'Changed' }));
+    await assertFails(deleteDoc(doc(as('admin'), `${LAB}/insights/${day}`)));
+    await assertSucceeds(getDoc(doc(as('student'), `${LAB}/insights/${day}`)));
+  });
+
+  test('students, lecturers and the board cannot write it', async () => {
+    for (const uid of ['student', 'lecturer', 'board']) {
+      await assertFails(setDoc(doc(as(uid), `${LAB}/insights/${day}`), note(uid)));
+    }
+  });
+
+  test('no other name, extra fields, empty or huge text, or a set time', async () => {
+    const ref = (d = day) => doc(as('tech'), `${LAB}/insights/${d}`);
+    await assertFails(setDoc(ref(), note('admin')));
+    await assertFails(setDoc(ref(), note('tech', { score: 5 })));
+    await assertFails(setDoc(ref(), note('tech', { text: '' })));
+    await assertFails(setDoc(ref(), note('tech', { text: 'x'.repeat(1201) })));
+    await assertFails(setDoc(ref(), note('tech', { createdAt: Timestamp.now() })));
+    await assertFails(setDoc(ref('today'), note('tech')));
+  });
+});

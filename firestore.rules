@@ -158,6 +158,21 @@ service cloud.firestore {
           );
       }
 
+      // Today's note on Home (A3): written once a day by the first staff
+      // member to open the app, from facts the app gathers; never changed.
+      match /insights/{day} {
+        allow read: if isMember();
+        allow create: if isStaff()
+          && day.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+          && request.resource.data.keys().hasOnly(['text', 'createdAt', 'byId', 'model'])
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 1200
+          && request.resource.data.model is string
+          && request.resource.data.byId == request.auth.uid
+          && request.resource.data.createdAt == request.time;
+      }
+
       // --- The lab's set-up -----------------------------------------------
       match /devices/{doc} {
         allow read: if isMember();

@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../data/groq_client.dart';
+import '../data/reading_history.dart';
+import '../logic/ai_reports.dart';
 import '../logic/lab_time.dart';
 import '../models/lab_records.dart';
 import '../state/lab_state.dart';
@@ -7,7 +10,8 @@ import '../widgets/action_feedback.dart';
 import '../widgets/ui_kit.dart';
 
 /// One event: the times as recorded, worked out by the program, and a
-/// summary that staff can write. Nothing here is sent or claimed as sent.
+/// summary that staff can write, or have AI draft from those facts (A2).
+/// Nothing here is sent or claimed as sent.
 class AlertReportScreen extends StatefulWidget {
   const AlertReportScreen({super.key, required this.alertId});
 
@@ -21,6 +25,10 @@ class _AlertReportScreenState extends State<AlertReportScreen> {
   final _report = TextEditingController();
   bool _filled = false;
   bool _busy = false;
+  bool _drafting = false;
+
+  /// Shown under the box once AI has written in it.
+  bool _drafted = false;
 
   @override
   void dispose() {
@@ -36,6 +44,81 @@ class _AlertReportScreenState extends State<AlertReportScreen> {
       done: 'Report saved.',
     );
     if (mounted) setState(() => _busy = false);
+  }
+
+  /// Asks AI to write the summary from the recorded facts; the person then
+  /// reads it, changes what they want and saves.
+  Future<void> _draft(AlertItem alert) async {
+    final messenger = ScaffoldMessenger.of(context);
+    if (_report.text.trim().isNotEmpty) {
+      final replace = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Replace what is written?'),
+          content: const Text(
+            'The AI draft takes the place of the text in the box. Nothing '
+            'is saved until you press Save report.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Keep mine'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Replace'),
+            ),
+          ],
+        ),
+      );
+      if (replace != true || !mounted) return;
+    }
+    setState(() => _drafting = true);
+    try {
+      // The highest readings while it lasted; at most three hours of
+      // records, and the draft is written without them if they fail.
+      int? peakMv;
+      double? peakC;
+      try {
+        final end = alert.closedAt ?? alert.clearedAt;
+        final readings = await loadReadings(
+          since: alert.occurredAt,
+          until: end == null || end.difference(alert.occurredAt).inHours > 3
+              ? alert.occurredAt.add(const Duration(hours: 3))
+              : end.add(const Duration(minutes: 1)),
+        );
+        for (final r in readings) {
+          if (peakMv == null || r.smokeMilliVolts > peakMv) {
+            peakMv = r.smokeMilliVolts;
+          }
+          if (r.temperatureC case final c?) {
+            if (peakC == null || c > peakC) peakC = c;
+          }
+        }
+      } catch (error) {
+        debugPrint('Readings for the report not loaded: $error');
+      }
+      final facts = AiReports.eventFacts(
+        alert,
+        peakSmokeMv: peakMv,
+        peakTempC: peakC,
+      );
+      final answer = await GroqClient().askForJson(
+        AiReports.eventPrompt(facts),
+      );
+      final draft = AiReports.eventDraft(answer);
+      if (!mounted) return;
+      setState(() {
+        _report.text = draft.length > 1000 ? draft.substring(0, 1000) : draft;
+        _drafted = true;
+      });
+    } on GroqException catch (error) {
+      showMessage(messenger, error.message);
+    } on FormatException {
+      showMessage(messenger, 'The AI answer could not be read. Try again.');
+    } finally {
+      if (mounted) setState(() => _drafting = false);
+    }
   }
 
   @override
@@ -104,14 +187,36 @@ class _AlertReportScreenState extends State<AlertReportScreen> {
                 'no alarm.',
               )
             else if (lab.isStaff) ...[
+              // Only once the room was checked: then every fact is in.
+              if (event.closedAt != null && GroqClient.configured) ...[
+                OutlinedButton.icon(
+                  onPressed: _drafting || _busy ? null : () => _draft(event),
+                  icon: _drafting
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.auto_awesome_outlined),
+                  label: Text(_drafting ? 'Writing…' : 'Draft with AI'),
+                ),
+                const SizedBox(height: 12),
+              ],
               TextField(
                 controller: _report,
                 minLines: 3,
                 maxLines: 8,
                 maxLength: 1000,
-                decoration: const InputDecoration(
+                onChanged: (_) {
+                  if (_drafted) setState(() {});
+                },
+                decoration: InputDecoration(
                   labelText: 'What happened and what was done',
                   alignLabelWithHint: true,
+                  helperText: _drafted
+                      ? 'Drafted by AI from the facts above. Check it, change '
+                            'what is wrong, then save.'
+                      : null,
+                  helperMaxLines: 3,
                 ),
               ),
               FilledButton(
