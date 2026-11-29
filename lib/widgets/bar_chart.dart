@@ -22,10 +22,9 @@ class BarDatum {
 
 /// A bar chart with a labelled value axis and gridlines.
 ///
-/// Laid out as three fixed bands — value labels, the plot, then the x axis —
-/// so the plot always has a real height to divide between the bars. An earlier
-/// version nested the bars in an unconstrained Row, which silently collapsed
-/// every bar to nothing and left only the numbers floating above an empty grid.
+/// Every bar gets at least [minBarWidth], so its number and its time stay
+/// readable. When they do not all fit, the bars scroll sideways while the
+/// value axis stays where it is.
 class BarChart extends StatelessWidget {
   const BarChart({
     super.key,
@@ -39,6 +38,9 @@ class BarChart extends StatelessWidget {
     this.baselineAtZero = false,
     this.xAxisTitle,
     this.yAxisTitle,
+    this.minBarWidth = 44,
+    this.onTap,
+    this.startAtEnd = false,
   });
 
   /// Says what the labels under the bars are, e.g. "Hour of the day".
@@ -61,7 +63,7 @@ class BarChart extends StatelessWidget {
   final Color? barColor;
   final Color? highlightColor;
 
-  /// Prints each bar's value above the plot.
+  /// Prints each bar's value above it.
   final bool showValues;
 
   /// Starts the value axis at zero. Off by default because a temperature
@@ -69,8 +71,17 @@ class BarChart extends StatelessWidget {
   /// hides the variation the chart exists to show.
   final bool baselineAtZero;
 
-  static const double _valueRow = 18;
-  static const double _axisRow = 20;
+  /// The narrowest a bar's column may be before the chart scrolls.
+  final double minBarWidth;
+
+  /// A bar (or an empty slot) was tapped: its index in [data].
+  final ValueChanged<int>? onTap;
+
+  /// Scrolled to the newest bars at first, e.g. for today.
+  final bool startAtEnd;
+
+  static const double _valueRow = 20;
+  static const double _axisRow = 24;
   // Wide enough for "2000" or "22.5" on one line; longer labels shrink.
   static const double _axisWidth = 46;
 
@@ -79,18 +90,6 @@ class BarChart extends StatelessWidget {
     final theme = Theme.of(context);
     final muted = AppTheme.muted(context);
     final scheme = theme.colorScheme;
-
-    if (data.isEmpty) {
-      return SizedBox(
-        height: height,
-        child: Center(
-          child: Text(
-            'No readings for this range.',
-            style: theme.textTheme.bodySmall?.copyWith(color: muted),
-          ),
-        ),
-      );
-    }
 
     final values = [for (final d in data) ?d.value];
     if (values.isEmpty) {
@@ -104,10 +103,6 @@ class BarChart extends StatelessWidget {
         ),
       );
     }
-    // Many bars: numbers above each would overlap, and every label under
-    // them too, so only every few are named.
-    final crowded = data.length > 12;
-    final labelEvery = (data.length / 7).ceil();
     final rawMax = values.reduce((a, b) => a > b ? a : b);
     final rawMin = values.reduce((a, b) => a < b ? a : b);
     final range = rawMax - rawMin;
@@ -133,6 +128,150 @@ class BarChart extends StatelessWidget {
       fontFeatures: const [FontFeature.tabularFigures()],
     );
 
+    final valueAxis = SizedBox(
+      width: _axisWidth,
+      height: height,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          for (var i = tickCount; i >= 0; i--)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              // Never wrapped: "23.0" split over two lines read as "23." and "0".
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  (bottom + span * i / tickCount).toStringAsFixed(tickDecimals),
+                  maxLines: 1,
+                  softWrap: false,
+                  style: axisStyle,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+
+    Widget bars(double columnWidth) => SizedBox(
+      width: columnWidth * data.length,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (showValues)
+            SizedBox(
+              height: _valueRow,
+              child: Row(
+                children: [
+                  for (final d in data)
+                    SizedBox(
+                      width: columnWidth,
+                      child: Center(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            switch (d.value) {
+                              null => '',
+                              final v => v.toStringAsFixed(
+                                v.abs() >= 100 ? 0 : 1,
+                              ),
+                            },
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              fontSize: 13,
+                              fontWeight: d.highlight
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: d.highlight
+                                  ? (highlightColor ?? scheme.primary)
+                                  : scheme.onSurface,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          SizedBox(
+            height: height,
+            child: Stack(
+              children: [
+                // Gridlines, from the same ticks as the axis labels.
+                Positioned.fill(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      for (var i = 0; i <= tickCount; i++)
+                        Container(
+                          height: 1,
+                          color: i == tickCount
+                              ? muted.withValues(alpha: 0.35)
+                              : AppTheme.line(context),
+                        ),
+                    ],
+                  ),
+                ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    for (var i = 0; i < data.length; i++)
+                      SizedBox(
+                        width: columnWidth,
+                        height: height,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: onTap == null ? null : () => onTap!(i),
+                          child: switch (data[i].value) {
+                            // Left empty: a zero bar would look like a
+                            // real reading.
+                            null => Tooltip(
+                              message: '${data[i].label} · no records',
+                              child: const SizedBox.expand(),
+                            ),
+                            final value => _Bar(
+                              datum: data[i],
+                              value: value,
+                              fraction: ((value - bottom) / span).clamp(
+                                0.0,
+                                1.0,
+                              ),
+                              unit: unit,
+                              color: data[i].highlight
+                                  ? (highlightColor ?? scheme.primary)
+                                  : (barColor ?? AppTheme.raised(context)),
+                            ),
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          SizedBox(
+            height: _axisRow,
+            child: Row(
+              children: [
+                for (final d in data)
+                  SizedBox(
+                    width: columnWidth,
+                    child: Center(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(d.label, style: axisStyle),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -144,161 +283,29 @@ class BarChart extends StatelessWidget {
               style: axisStyle?.copyWith(fontWeight: FontWeight.w600),
             ),
           ),
-        // --- value labels, above the plot so they never steal its height ---
-        if (showValues && !crowded)
-          SizedBox(
-            height: _valueRow,
-            child: Row(
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final room = constraints.maxWidth - _axisWidth;
+            final fits = room / data.length >= minBarWidth;
+            final columnWidth = fits ? room / data.length : minBarWidth;
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const SizedBox(width: _axisWidth),
-                for (final datum in data)
-                  Expanded(
-                    child: Center(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          switch (datum.value) {
-                            null => '',
-                            final v => v.toStringAsFixed(
-                              v.abs() >= 100 ? 0 : 1,
-                            ),
-                          },
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            fontSize: 13,
-                            fontWeight: datum.highlight
-                                ? FontWeight.w700
-                                : FontWeight.w500,
-                            color: datum.highlight
-                                ? (highlightColor ?? scheme.primary)
-                                : scheme.onSurface,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-
-        // --- the plot: a fixed height the bars divide between them ---
-        SizedBox(
-          height: height,
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(
-                width: _axisWidth,
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    for (var i = tickCount; i >= 0; i--)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        // Never wrapped: "23.0" split over two lines read
-                        // as "23." and "0".
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            (bottom + span * i / tickCount).toStringAsFixed(
-                              tickDecimals,
-                            ),
-                            maxLines: 1,
-                            softWrap: false,
-                            style: axisStyle,
-                          ),
-                        ),
-                      ),
-                  ],
+                Padding(
+                  padding: EdgeInsets.only(top: showValues ? _valueRow : 0),
+                  child: valueAxis,
                 ),
-              ),
-              Expanded(
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    // Gridlines, from the same ticks as the axis labels.
-                    Column(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        for (var i = 0; i <= tickCount; i++)
-                          Container(
-                            height: 1,
-                            color: i == tickCount
-                                ? muted.withValues(alpha: 0.35)
-                                : AppTheme.line(context),
-                          ),
-                      ],
-                    ),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        for (final datum in data)
-                          Expanded(
-                            child: switch (datum.value) {
-                              // Left empty: a zero bar would look like a
-                              // real reading.
-                              null => Tooltip(
-                                message: '${datum.label} · no records',
-                                child: const SizedBox.expand(),
-                              ),
-                              final value => _Bar(
-                                datum: datum,
-                                value: value,
-                                thin: crowded,
-                                fraction: ((value - bottom) / span).clamp(
-                                  0.0,
-                                  1.0,
-                                ),
-                                unit: unit,
-                                color: datum.highlight
-                                    ? (highlightColor ?? scheme.primary)
-                                    : (barColor ?? AppTheme.raised(context)),
-                              ),
-                            },
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-
-        // --- x axis ---
-        SizedBox(
-          height: _axisRow,
-          child: Row(
-            children: [
-              const SizedBox(width: _axisWidth),
-              for (var i = 0; i < data.length; i++)
                 Expanded(
-                  // OverflowBox: a thin column still shows its whole label,
-                  // centred, and the skipped neighbours leave it room.
-                  child: crowded
-                      ? (i % labelEvery == 0
-                            ? OverflowBox(
-                                maxWidth: 60,
-                                child: Center(
-                                  child: Text(
-                                    data[i].label,
-                                    maxLines: 1,
-                                    softWrap: false,
-                                    style: axisStyle,
-                                  ),
-                                ),
-                              )
-                            : const SizedBox.shrink())
-                      : Center(
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(data[i].label, style: axisStyle),
-                          ),
+                  child: fits
+                      ? bars(columnWidth)
+                      : _Sideways(
+                          startAtEnd: startAtEnd,
+                          child: bars(columnWidth),
                         ),
                 ),
-            ],
-          ),
+              ],
+            );
+          },
         ),
         if (xAxisTitle != null)
           Padding(
@@ -315,6 +322,53 @@ class BarChart extends StatelessWidget {
   }
 }
 
+/// Bars wider than the screen: swipe sideways, with a bar to show where.
+class _Sideways extends StatefulWidget {
+  const _Sideways({required this.child, required this.startAtEnd});
+
+  final Widget child;
+  final bool startAtEnd;
+
+  @override
+  State<_Sideways> createState() => _SidewaysState();
+}
+
+class _SidewaysState extends State<_Sideways> {
+  final _scroll = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.startAtEnd) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scroll.hasClients) {
+          _scroll.jumpTo(_scroll.position.maxScrollExtent);
+        }
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scrollbar(
+      controller: _scroll,
+      thumbVisibility: true,
+      child: SingleChildScrollView(
+        controller: _scroll,
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.only(bottom: 10),
+        child: widget.child,
+      ),
+    );
+  }
+}
+
 /// One bar, sized as a fraction of the plot height it is given.
 class _Bar extends StatelessWidget {
   const _Bar({
@@ -323,15 +377,11 @@ class _Bar extends StatelessWidget {
     required this.fraction,
     required this.unit,
     required this.color,
-    this.thin = false,
   });
 
   final BarDatum datum;
   final double value;
   final double fraction;
-
-  /// Less space between bars when there are many.
-  final bool thin;
   final String unit;
   final Color color;
 
@@ -340,7 +390,7 @@ class _Bar extends StatelessWidget {
     return Tooltip(
       message: '${datum.label} · ${value.toStringAsFixed(1)}$unit',
       child: Padding(
-        padding: EdgeInsets.symmetric(horizontal: thin ? 1 : 3),
+        padding: const EdgeInsets.symmetric(horizontal: 5),
         child: FractionallySizedBox(
           alignment: Alignment.bottomCenter,
           // A floor so a zero reading is still a visible stub rather than an

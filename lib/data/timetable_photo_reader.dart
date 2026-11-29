@@ -3,13 +3,10 @@ import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart
 import '../logic/timetable_photo.dart';
 import 'groq_client.dart';
 
-/// Reads a timetable photo: the phone finds the text (ML Kit, offline, no
-/// limit), then Groq arranges that text into classes. Only text leaves the
-/// phone, never the picture.
-Future<PhotoTimetable> readTimetablePhoto(
-  String imagePath, {
-  GroqClient? groq,
-}) async {
+/// The text in a photo with where each piece is (see
+/// [TimetablePhoto.describeLayout]), read on the phone by ML Kit: offline,
+/// no limit. Only this text is ever sent on, never the picture.
+Future<String> readPhotoLayout(String imagePath) async {
   final recognizer = TextRecognizer();
   final RecognizedText found;
   try {
@@ -19,7 +16,6 @@ Future<PhotoTimetable> readTimetablePhoto(
   } finally {
     await recognizer.close();
   }
-
   final pieces = [
     for (final block in found.blocks)
       for (final line in block.lines)
@@ -37,7 +33,16 @@ Future<PhotoTimetable> readTimetablePhoto(
       'read, in good light.',
     );
   }
-  final layout = TimetablePhoto.describeLayout(pieces);
+  return TimetablePhoto.describeLayout(pieces);
+}
+
+/// Reads a timetable photo: the phone finds the text, then Groq arranges
+/// that text into classes.
+Future<PhotoTimetable> readTimetablePhoto(
+  String imagePath, {
+  GroqClient? groq,
+}) async {
+  final layout = await readPhotoLayout(imagePath);
   final answer = await (groq ?? GroqClient()).askForJson(
     TimetablePhoto.prompt(layout),
   );

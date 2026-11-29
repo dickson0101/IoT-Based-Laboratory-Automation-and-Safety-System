@@ -9,6 +9,7 @@ import '../data/groq_client.dart';
 import '../data/timetable_photo_reader.dart';
 
 import '../logic/booking_policy.dart';
+import '../logic/class_move.dart';
 import '../logic/free_times.dart';
 import '../logic/lab_time.dart';
 import '../logic/timetable_csv.dart';
@@ -21,6 +22,7 @@ import '../widgets/action_feedback.dart';
 import '../widgets/arrival_board.dart';
 import '../widgets/schedule_card.dart';
 import '../widgets/ui_kit.dart';
+import '../widgets/week_grid.dart';
 import 'booking_change_sheets.dart';
 import 'booking_requests_screen.dart';
 import 'class_form_sheet.dart';
@@ -64,6 +66,46 @@ class _TimetableScreenState extends State<TimetableScreen> {
       done: existing == null
           ? '"${result.subject}" added every ${LabTime.weekdays[weekday]}.'
           : '"${result.subject}" updated.',
+    );
+  }
+
+  /// To another free time, every week: pick from what fits.
+  Future<void> _moveClass(ScheduleEntry entry) async {
+    final lab = LabScope.of(context);
+    final fromDay = _day(lab).weekday - 1;
+    final picked = await showModalBottomSheet<(int, int)>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => _MoveSheet(
+        entry: entry,
+        starts: freeStartsFor(
+          entry,
+          fromDay,
+          lab.schedule,
+          openFrom: lab.settings.openFromMinute,
+          openTo: lab.settings.openToMinute,
+        ),
+      ),
+    );
+    if (picked == null || !mounted) return;
+    final (toDay, start) = picked;
+    final oldStart = TimetableCsv.minutesOf(entry.startTime) ?? 0;
+    final oldEnd = TimetableCsv.minutesOf(entry.endTime) ?? oldStart;
+    final moved = entry.copyWith(
+      startTime: TimetableCsv.clock12(start),
+      endTime: TimetableCsv.clock12(start + oldEnd - oldStart),
+    );
+    final clear = await _confirmOverBookings(lab, {
+      toDay: [moved],
+    });
+    if (!clear || !mounted) return;
+    await runAction(
+      context,
+      lab.moveClass(fromDay, toDay, moved),
+      done:
+          '${entry.shortName} moved to ${LabTime.weekdays[toDay]} '
+          '${LabTime.clock(start)}, every week.',
     );
   }
 
@@ -382,61 +424,139 @@ class _TimetableScreenState extends State<TimetableScreen> {
             PageHeading(
               title: 'Schedule',
               actions: [
-                if (lab.isStaff) ...[
+                if (lab.isStaff)
                   IconButton(
                     onPressed: loaded ? () => _editClass() : null,
                     icon: const Icon(Icons.add),
                     tooltip: 'Add class',
                   ),
-                  PopupMenuButton<String>(
-                    tooltip: 'Import or export',
-                    icon: const Icon(Icons.more_vert),
-                    onSelected: (action) => switch (action) {
-                      'import' => _importCsv(),
-                      'photo' => _importPhoto(),
-                      'export' => _saveCsv(
-                        'timetable.csv',
-                        TimetableCsv.export(lab.schedule),
-                      ),
-                      _ => _saveCsv(
-                        'timetable-template.csv',
-                        TimetableCsv.template(),
-                      ),
-                    },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(
-                        value: 'photo',
-                        child: Text('Import from photo'),
-                      ),
-                      PopupMenuItem(value: 'import', child: Text('Import CSV')),
-                      PopupMenuItem(value: 'export', child: Text('Export CSV')),
-                      PopupMenuItem(
-                        value: 'template',
-                        child: Text('Download template'),
-                      ),
-                    ],
-                  ),
-                ],
               ],
             ),
             const ArrivalBoard(),
-            _WeekStrip(
+            WeekGrid(
               selected: day,
               today: LabTime.day(lab.labNow),
               onPick: (value) => _pick(lab, value),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+              padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: loaded
-                    ? _dayRows(lab, day)
-                    : const [Text('Loading the schedule.')],
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Text(
+                      '${LabTime.weekdays[day.weekday - 1]}, '
+                      '${LabTime.date(day)}',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+                  ...loaded
+                      ? _dayRows(lab, day)
+                      : const [Text('Loading the schedule.')],
+                ],
               ),
             ),
+            if (lab.isStaff)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
+                child: SectionCard(
+                  title: 'Timetable file',
+                  padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+                  children: [
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        FilledButton.tonalIcon(
+                          onPressed: loaded ? _importPhoto : null,
+                          icon: const Icon(Icons.document_scanner_outlined),
+                          label: const Text('Import from photo'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: loaded ? _importCsv : null,
+                          icon: const Icon(Icons.upload_file_outlined),
+                          label: const Text('Import CSV'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => _saveCsv(
+                            'timetable.csv',
+                            TimetableCsv.export(lab.schedule),
+                          ),
+                          icon: const Icon(Icons.download_outlined),
+                          label: const Text('Export CSV'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () => _saveCsv(
+                            'timetable-template.csv',
+                            TimetableCsv.template(),
+                          ),
+                          icon: const Icon(Icons.description_outlined),
+                          label: const Text('CSV template'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
           ],
         ),
       ),
+    );
+  }
+
+  /// "1 Sep to 20 Dec 2026", or null with no dates.
+  String? _semesterText(LabState lab) {
+    final from = lab.settings.semesterFrom;
+    final to = lab.settings.semesterTo;
+    if (from == null && to == null) return null;
+    String show(String key) => LabTime.date(DateTime.parse('${key}T00:00:00Z'));
+    return 'Semester ${from == null ? '' : show(from)} to '
+        '${to == null ? '' : show(to)}. No classes this day.';
+  }
+
+  /// Over already: too late to cancel or put back.
+  bool _isPast(LabState lab, DateTime day, int end) {
+    final today = LabTime.day(lab.labNow);
+    if (day.isBefore(today)) return true;
+    return day == today && LabTime.minuteOf(lab.labNow) >= end;
+  }
+
+  /// The lecturer is away, say: the class is off that day only.
+  Future<void> _cancelDay(DateTime day, ScheduleEntry entry) async {
+    final lab = LabScope.of(context);
+    final reason = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('Cancel ${entry.shortName} on ${LabTime.date(day)}?'),
+        content: TextField(
+          controller: reason,
+          maxLength: 80,
+          decoration: const InputDecoration(
+            labelText: 'Reason (optional)',
+            hintText: 'e.g. Lecturer on leave',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Keep it'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Cancel class'),
+          ),
+        ],
+      ),
+    );
+    final text = reason.text;
+    reason.dispose();
+    if (ok != true || !mounted) return;
+    await runAction(
+      context,
+      lab.cancelClass(day, entry, text),
+      done: 'Cancelled. No cooling for it that day.',
     );
   }
 
@@ -449,8 +569,7 @@ class _TimetableScreenState extends State<TimetableScreen> {
         isToday && start <= minute && minute < end;
 
     final rows = <({int start, Widget child})>[];
-    for (final entry
-        in lab.schedule[day.weekday - 1] ?? const <ScheduleEntry>[]) {
+    for (final entry in lab.classesOn(day)) {
       final start = TimetableCsv.minutesOf(entry.startTime) ?? 0;
       final end = TimetableCsv.minutesOf(entry.endTime) ?? 0;
       rows.add((
@@ -461,6 +580,18 @@ class _TimetableScreenState extends State<TimetableScreen> {
           preparationMinutes: lab.settings.preparationMinutes,
           onEdit: lab.isStaff ? () => _editClass(existing: entry) : null,
           onDelete: lab.isStaff ? () => _deleteClass(entry) : null,
+          onMove: lab.isStaff ? () => _moveClass(entry) : null,
+          cancelReason: lab.cancelReason(day, entry),
+          onCancelDay: lab.isStaff && !_isPast(lab, day, end)
+              ? () => _cancelDay(day, entry)
+              : null,
+          onRestore: lab.isStaff && !_isPast(lab, day, end)
+              ? () => runAction(
+                  context,
+                  lab.restoreClass(day, entry),
+                  done: 'The class is back on.',
+                )
+              : null,
         ),
       ));
     }
@@ -612,7 +743,16 @@ class _TimetableScreenState extends State<TimetableScreen> {
         'Booking opens ${BookingPolicy.daysAhead} days before the day.',
       );
     }
+    final outside = !lab.settings.inSemester(LabTime.key(day));
     final top = [
+      if (outside)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: _Note(
+            title: 'Outside the semester',
+            detail: _semesterText(lab) ?? '',
+          ),
+        ),
       if (isToday && lab.inUseUnbooked)
         const Padding(
           padding: EdgeInsets.only(bottom: 10),
@@ -693,128 +833,59 @@ class _Note extends StatelessWidget {
 }
 
 /// The whole week at once, so no day has to be scrolled to.
-class _WeekStrip extends StatelessWidget {
-  const _WeekStrip({
-    required this.selected,
-    required this.today,
-    required this.onPick,
-  });
+/// The free times a class fits in, day by day; tapping one picks it.
+class _MoveSheet extends StatelessWidget {
+  const _MoveSheet({required this.entry, required this.starts});
 
-  final DateTime selected;
-  final DateTime today;
-  final ValueChanged<DateTime> onPick;
-
-  Future<void> _jump(BuildContext context) async {
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: DateTime(selected.year, selected.month, selected.day),
-      firstDate: DateTime(today.year - 1),
-      lastDate: DateTime(today.year + 2),
-    );
-    if (picked != null) {
-      onPick(DateTime.utc(picked.year, picked.month, picked.day));
-    }
-  }
+  final ScheduleEntry entry;
+  final Map<int, List<int>> starts;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final monday = selected.subtract(Duration(days: selected.weekday - 1));
-    final sunday = monday.add(const Duration(days: 6));
-
-    return ColoredBox(
-      color: scheme.surface,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6),
-        child: Column(
-          children: [
-            Row(
-              children: [
-                IconButton(
-                  onPressed: () =>
-                      onPick(selected.subtract(const Duration(days: 7))),
-                  icon: const Icon(Icons.chevron_left),
-                  tooltip: 'Previous week',
-                ),
-                Expanded(
-                  child: TextButton(
-                    onPressed: () => _jump(context),
-                    child: Text(
-                      '${LabTime.date(monday)} to ${LabTime.date(sunday)}',
-                      textAlign: TextAlign.center,
-                    ),
-                  ),
-                ),
-                if (selected != today)
-                  IconButton(
-                    onPressed: () => onPick(today),
-                    icon: const Icon(Icons.today_outlined),
-                    tooltip: 'Today',
-                  ),
-                IconButton(
-                  onPressed: () =>
-                      onPick(selected.add(const Duration(days: 7))),
-                  icon: const Icon(Icons.chevron_right),
-                  tooltip: 'Next week',
-                ),
-              ],
-            ),
-            Row(
-              children: [
-                for (var i = 0; i < 7; i++)
-                  Expanded(
-                    child: _dayButton(context, monday.add(Duration(days: i))),
-                  ),
-              ],
-            ),
-          ],
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.8,
         ),
-      ),
-    );
-  }
-
-  Widget _dayButton(BuildContext context, DateTime day) {
-    final scheme = Theme.of(context).colorScheme;
-    final chosen = day == selected;
-    final ink = chosen ? scheme.onPrimary : scheme.onSurface;
-
-    return Semantics(
-      button: true,
-      selected: chosen,
-      child: InkWell(
-        onTap: () => onPick(day),
-        borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
-        child: Container(
-          height: 64,
-          padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(
-            color: chosen ? scheme.primary : null,
-            borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
-          ),
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Column(
-              children: [
-                Text(
-                  LabTime.weekdayShort[day.weekday - 1],
-                  style: TextStyle(color: ink, fontSize: 14),
-                ),
-                Text(
-                  '${day.day}',
-                  style: TextStyle(
-                    color: ink,
-                    fontSize: 18,
-                    fontWeight: day == today
-                        ? FontWeight.w900
-                        : FontWeight.w600,
-                    decoration: day == today ? TextDecoration.underline : null,
-                    decorationColor: ink,
-                  ),
-                ),
-              ],
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          children: [
+            Text('Move ${entry.shortName}', style: theme.textTheme.titleLarge),
+            const SizedBox(height: 4),
+            Text(
+              '${entry.startTime} to ${entry.endTime} now. Pick a new start; '
+              'it repeats every week.',
+              style: theme.textTheme.bodyMedium,
             ),
-          ),
+            const SizedBox(height: 12),
+            if (starts.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Text('No free time this long in opening hours.'),
+              ),
+            for (final day in starts.keys) ...[
+              Padding(
+                padding: const EdgeInsets.only(top: 12, bottom: 6),
+                child: Text(
+                  LabTime.weekdays[day],
+                  style: theme.textTheme.titleSmall,
+                ),
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final start in starts[day]!)
+                    ActionChip(
+                      label: Text(LabTime.clock(start)),
+                      onPressed: () => Navigator.of(context).pop((day, start)),
+                    ),
+                ],
+              ),
+            ],
+          ],
         ),
       ),
     );

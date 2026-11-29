@@ -134,7 +134,8 @@ class _RowCard extends StatelessWidget {
     final theme = Theme.of(context);
     final muted = AppTheme.muted(context);
     final error = theme.colorScheme.error;
-    final [day, start, end, subject, lecturer, group] = row;
+    final [day, start, end, subject, lecturer, group, ...rest] = row;
+    final code = rest.isEmpty ? '' : rest.first;
     final problem = this.problem;
 
     return Card(
@@ -158,7 +159,10 @@ class _RowCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      subject.isEmpty ? 'No subject' : subject,
+                      [
+                        if (code.isNotEmpty) code,
+                        subject.isEmpty ? 'No subject' : subject,
+                      ].join('  '),
                       style: theme.textTheme.titleMedium,
                     ),
                     const SizedBox(height: 2),
@@ -231,10 +235,13 @@ class _RowDialogState extends State<_RowDialog> {
   late final _subject = TextEditingController(text: widget.row[3]);
   late final _lecturer = TextEditingController(text: widget.row[4]);
   late final _group = TextEditingController(text: widget.row[5]);
+  late final _code = TextEditingController(
+    text: widget.row.length > 6 ? widget.row[6] : '',
+  );
 
   @override
   void dispose() {
-    for (final c in [_start, _end, _subject, _lecturer, _group]) {
+    for (final c in [_start, _end, _subject, _lecturer, _group, _code]) {
       c.dispose();
     }
     super.dispose();
@@ -268,6 +275,7 @@ class _RowDialogState extends State<_RowDialog> {
           ),
           _field(_start, 'Starts', hint: '09:00'),
           _field(_end, 'Ends', hint: '11:00'),
+          _field(_code, 'Course code'),
           _field(_subject, 'Subject'),
           _field(_lecturer, 'Lecturer'),
           _field(_group, 'Group'),
@@ -286,6 +294,7 @@ class _RowDialogState extends State<_RowDialog> {
             _subject.text.trim(),
             _lecturer.text.trim(),
             _group.text.trim(),
+            _code.text.trim().toUpperCase(),
           ]),
           child: const Text('Done'),
         ),

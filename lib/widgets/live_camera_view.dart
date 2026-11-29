@@ -15,10 +15,22 @@ import 'camera_view.dart';
 /// When the board cannot be reached it shows [fallback], the photo stored in
 /// the cloud with its time, and says why.
 class LiveCameraView extends StatefulWidget {
-  const LiveCameraView({super.key, required this.url, required this.fallback});
+  const LiveCameraView({
+    super.key,
+    required this.url,
+    required this.fallback,
+    this.onFrame,
+    this.onStopped,
+  });
 
   final String url;
   final Widget fallback;
+
+  /// Each new picture, for enlarging, saving or asking AI about it.
+  final ValueChanged<Uint8List>? onFrame;
+
+  /// Live pictures stopped: the stored photo is what is shown.
+  final VoidCallback? onStopped;
 
   @override
   State<LiveCameraView> createState() => _LiveCameraViewState();
@@ -61,6 +73,7 @@ class _LiveCameraViewState extends State<LiveCameraView> {
             _frame = response.bodyBytes;
             _unreachable = false;
           });
+          widget.onFrame?.call(response.bodyBytes);
         } else {
           failures++;
         }
@@ -69,7 +82,10 @@ class _LiveCameraViewState extends State<LiveCameraView> {
       }
       if (!_running) return;
       // One missed picture already means it is not live any more.
-      if (failures >= 1 && _frame != null) setState(() => _frame = null);
+      if (failures >= 1 && _frame != null) {
+        setState(() => _frame = null);
+        widget.onStopped?.call();
+      }
       if (failures >= 2 && !_unreachable) {
         setState(() => _unreachable = true);
       }

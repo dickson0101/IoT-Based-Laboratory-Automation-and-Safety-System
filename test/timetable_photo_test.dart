@@ -42,8 +42,16 @@ Here you go:
 ],"note":"Wednesday's lecturer was unreadable."}''');
 
       expect(found.rows, [
-        ['Monday', '09:00', '11:00', 'Embedded Systems', 'Dr. Irene', 'ES-3A'],
-        ['Wednesday', '14:00', '17:00', 'Networks Lab', '', ''],
+        [
+          'Monday',
+          '09:00',
+          '11:00',
+          'Embedded Systems',
+          'Dr. Irene',
+          'ES-3A',
+          '',
+        ],
+        ['Wednesday', '14:00', '17:00', 'Networks Lab', '', '', ''],
       ]);
       expect(found.note, "Wednesday's lecturer was unreadable.");
     });

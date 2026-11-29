@@ -34,6 +34,8 @@ uint32_t sentRevision = 0xFFFFFFFF;
 int32_t scheduleDay = -1;
 bool motionForLive = false, motionForHistory = false;
 bool alarmPhotoWaiting = false;
+bool closingAsked = false;  // the closing photo is wanted
+uint32_t closingAskedAt = 0;
 
 const int COMMAND_KEYS = 8;
 const char *const KEYS[COMMAND_KEYS] = {"slot1", "slot2",   "slot3",     "slot4",
@@ -415,8 +417,15 @@ bool sendAbsence(const AbsenceRecord &a) {
          call("GET", apiUrl(labPath() + "/attendance/" + id), "", response) == 200;
 }
 
+// The semester ("2026-09-01"), from the settings; empty: no dates set.
+char semesterFrom[11] = "";
+char semesterTo[11] = "";
+
 // The record each problem last opened, so its recovery can close it.
 String problemRecord[lab::kProblems];
+// The problem whose record sendProblem() just made, for its email; -1: none.
+int newProblem = -1;
+bool newProblemDemo = false;
 
 // One record per problem per day, however often it comes and goes. In demo
 // mode every problem is a record of its own, marked as a demonstration, so
@@ -448,6 +457,8 @@ bool sendProblem(int problem) {
   const bool saved = code == 200 || code == 409 ||
                      (code > 0 && call("GET", apiUrl(labPath() + "/health/" + id), "", response) == 200);
   if (saved) problemRecord[problem] = id;
+  // Only a record this call made is new: email about it once.
+  if (code == 200) newProblem = problem, newProblemDemo = demo;
   return saved;
 }
 
@@ -471,23 +482,539 @@ bool sendRecovery(int problem) {
   return true;
 }
 
-bool sendPhoto(bool alarm) {
-  Photo photo;
-  if (!cameraTakePhoto(alarm, &photo)) return false;
+// Writes camera/{name}: the photo, its size and time, and [extra] (fields
+// already in Firestore's typed form). Replaces the whole document.
+bool putPhoto(const char *name, const Photo &photo, JsonObjectConst extra) {
   // By hand, so the photo is not copied into a JSON document as well.
+  String more;
+  if (!extra.isNull() && extra.size() > 0) {
+    String json;
+    serializeJson(extra, json);
+    more = "," + json.substring(1, json.length() - 1);  // without the braces
+  }
   String body;
-  body.reserve(strlen(photo.base64) + 320);
+  body.reserve(strlen(photo.base64) + more.length() + 320);
   body += "{\"fields\":{\"jpeg\":{\"bytesValue\":\"";
   body += photo.base64;
   body += "\"},\"width\":{\"integerValue\":\"" + String(photo.width) + "\"}";
   body += ",\"height\":{\"integerValue\":\"" + String(photo.height) + "\"}";
-  body += ",\"capturedAt\":{\"timestampValue\":\"" + timestamp(photo.takenAt) + "\"}}}";
-  free(photo.base64);
+  body += ",\"capturedAt\":{\"timestampValue\":\"" + timestamp(photo.takenAt) + "\"}";
+  body += more;
+  body += "}}";
   String response;
   const int code = call("PATCH",  // The mask keeps the answer from carrying the whole photo back.
-                        apiUrl(labPath() + "/camera/latest") + "?mask.fieldPaths=width", body, response);
+                        apiUrl(labPath() + "/camera/" + name) + "?mask.fieldPaths=width", body,
+                        response);
   if (code != 200) Serial.printf("Photo upload failed (%d)\n", code);
   return code == 200;
+}
+
+// The latest photo; an alarm's photo is also kept on its own, with the
+// alarm it belongs to, so the app can show it after newer photos.
+bool sendPhoto(bool alarm) {
+  Photo photo;
+  if (!cameraTakePhoto(alarm, &photo)) return false;
+  const bool saved = putPhoto("latest", photo, JsonObjectConst());
+  if (alarm) {
+    JsonDocument extra;
+    putText(extra.to<JsonObject>(), "eventId", controllerSnapshot().eventId);
+    putPhoto("alarm", photo, extra.as<JsonObjectConst>());
+  }
+  free(photo.base64);
+  return saved;
+}
+
+// --- Alarm messages (item 14) -----------------------------------------------
+//
+// Sent by the board, so they arrive with the app closed. A confirmed smoke
+// or heat alarm goes by email and WhatsApp; a sensor problem by email only.
+// Each message is sent once per channel, tried at most NOTIFY_TRIES times;
+// what the service answered is written back to the alarm, never more.
+// Keys come from secrets.h and are never printed.
+
+#if defined(EMAILJS_SERVICE_ID) && defined(EMAILJS_TEMPLATE_ID) && \
+    defined(EMAILJS_PUBLIC_KEY) && defined(EMAILJS_PRIVATE_KEY)
+#define HAVE_EMAILJS 1
+#endif
+#if defined(ULTRAMSG_INSTANCE) && defined(ULTRAMSG_TOKEN)
+#define HAVE_ULTRAMSG 1
+#endif
+
+struct Recipients {
+  bool emailOn, whatsappOn;
+  int emailCount, phoneCount;
+  char emails[NOTIFY_MAX_TO][64];
+  char phones[NOTIFY_MAX_TO][20];
+};
+Recipients recipients = {};
+char labName[40] = "the laboratory";
+
+const uint8_t CH_EMAIL = 1, CH_WHATSAPP = 2;
+
+struct Message {
+  bool used;
+  bool isEvent;  // an alarm: its result is written back
+  char key[48];  // the alarm or health record it is about
+  uint8_t pending, accepted, failed;
+  uint8_t tries[2];
+  uint16_t phonesDone;  // WhatsApp: who has it already (one bit each)
+  uint32_t nextTryMs;
+  bool waiting;  // nextTryMs is set
+  char subject[80];
+  char text[320];
+};
+const int OUTBOX = 6;
+Message outbox[OUTBOX];
+// What was queued already, so nothing is sent twice.
+const int REMEMBERED = 16;
+char queued[REMEMBERED][48];
+int queuedNext = 0;
+
+bool placeholder(const char *value) { return strncmp(value, "PUT_", 4) == 0; }
+
+bool emailReady() {
+#ifdef HAVE_EMAILJS
+  return !placeholder(EMAILJS_SERVICE_ID) && !placeholder(EMAILJS_PRIVATE_KEY);
+#else
+  return false;
+#endif
+}
+
+bool whatsappReady() {
+#ifdef HAVE_ULTRAMSG
+  return !placeholder(ULTRAMSG_INSTANCE) && !placeholder(ULTRAMSG_TOKEN);
+#else
+  return false;
+#endif
+}
+
+// "instance123456" out of whatever was pasted (often the whole API address).
+bool ultraMsgInstance(char out[24]) {
+#ifdef HAVE_ULTRAMSG
+  const char *at = strstr(ULTRAMSG_INSTANCE, "instance");
+  if (at == nullptr) return false;
+  int n = 0;
+  for (const char *c = at; *c != '\0' && n < 23; c++) {
+    const bool keep = (c - at) < 8 || (*c >= '0' && *c <= '9');
+    if (!keep) break;
+    out[n++] = *c;
+  }
+  out[n] = '\0';
+  return n > 8;
+#else
+  (void)out;
+  return false;
+#endif
+}
+
+bool wasQueued(const char *key) {
+  for (int i = 0; i < REMEMBERED; i++) {
+    if (strcmp(queued[i], key) == 0) return true;
+  }
+  return false;
+}
+
+// "14:05 on 2026-11-27", in lab time.
+void labWhen(time_t t, char out[24]) {
+  char day[11];
+  formatDay(labDay(t), day);
+  const long minute = static_cast<long>(((t + LAB_UTC_OFFSET_S) % 86400) / 60);
+  snprintf(out, 24, "%02ld:%02ld on %s", minute / 60, minute % 60, day);
+}
+
+bool queueMessage(const char *key, bool isEvent, uint8_t channels, const char *subject,
+                  const char *text) {
+  if (key[0] == '\0' || wasQueued(key)) return false;
+  if (!(recipients.emailOn && recipients.emailCount > 0 && emailReady())) channels &= ~CH_EMAIL;
+  if (!(recipients.whatsappOn && recipients.phoneCount > 0 && whatsappReady())) {
+    channels &= ~CH_WHATSAPP;
+  }
+  copyText(queued[queuedNext], key, sizeof(queued[0]));
+  queuedNext = (queuedNext + 1) % REMEMBERED;
+  if (channels == 0) return false;
+  int slot = -1;
+  for (int i = 0; i < OUTBOX && slot < 0; i++) {
+    if (!outbox[i].used) slot = i;
+  }
+  if (slot < 0) {
+    Serial.println("Message not queued: the outbox is full");
+    return false;
+  }
+  Message &m = outbox[slot];
+  memset(&m, 0, sizeof(m));
+  m.used = true;
+  m.isEvent = isEvent;
+  m.pending = channels;
+  copyText(m.key, key, sizeof(m.key));
+  copyText(m.subject, subject, sizeof(m.subject));
+  copyText(m.text, text, sizeof(m.text));
+  return true;
+}
+
+// A confirmed smoke or heat alarm, once, while it is recent.
+void queueAlarm(const LabEvent &e) {
+  if (e.confirmedAt == 0 || e.category == Category::Connectivity) return;
+  const time_t now = time(nullptr);
+  if (now > static_cast<time_t>(e.occurredAt) &&
+      now - static_cast<time_t>(e.occurredAt) > static_cast<time_t>(NOTIFY_MAX_AGE_S)) {
+    return;
+  }
+  const bool heat = e.category == Category::Temperature;
+  char when[24];
+  labWhen(e.occurredAt, when);
+  char subject[80], text[320];
+  snprintf(subject, sizeof(subject), "%s%s: %s", e.demo ? "[Demo] " : "",
+           heat ? "Too hot" : "Smoke alarm", labName);
+  char temperature[24] = "unknown";
+  if (!isnan(e.temperature)) snprintf(temperature, sizeof(temperature), "%.1f C", e.temperature);
+  snprintf(text, sizeof(text),
+           "%s%s in %s at %s (lab time). Smoke %ld mV, temperature %s. Open the Smart Lab "
+           "app to see the photo and handle it.",
+           e.demo ? "Demonstration only. " : "", heat ? "Too hot" : "Smoke alarm", labName, when,
+           static_cast<long>(e.smokeMv), temperature);
+  queueMessage(e.id, true, CH_EMAIL | CH_WHATSAPP, subject, text);
+}
+
+// A new sensor problem, by email only.
+void queueProblem(const char *recordId, int problem, bool demo) {
+  char when[24];
+  labWhen(time(nullptr), when);
+  char subject[80], text[320];
+  snprintf(subject, sizeof(subject), "%sSensor problem: %s", demo ? "[Demo] " : "", labName);
+  snprintf(text, sizeof(text),
+           "%s%s needs a look in %s since %s (lab time): %s Open the Smart Lab app, Equipment "
+           "health.",
+           demo ? "Demonstration only. " : "", lab::problemSensor(problem), labName, when,
+           demo ? lab::problemDemoNote(problem) : lab::problemNote(problem));
+  queueMessage(recordId, false, CH_EMAIL, subject, text);
+}
+
+int postTo(const String &url, const String &body, const char *contentType, String &response) {
+  WiFiClientSecure client;
+  client.setInsecure();  // as for Firestore; noted in the report
+  client.setHandshakeTimeout(8);
+  HTTPClient http;
+  http.setConnectTimeout(5000);
+  http.setTimeout(10000);
+  if (!http.begin(client, url)) return -1;
+  http.addHeader("Content-Type", String(contentType));
+  const int code = http.sendRequest("POST", body);
+  response = code > 0 ? http.getString() : String();
+  http.end();
+  return code;
+}
+
+bool sendEmail(const Message &m) {
+#ifdef HAVE_EMAILJS
+  JsonDocument d;
+  d["service_id"] = EMAILJS_SERVICE_ID;
+  d["template_id"] = EMAILJS_TEMPLATE_ID;
+  d["user_id"] = EMAILJS_PUBLIC_KEY;
+  d["accessToken"] = EMAILJS_PRIVATE_KEY;
+  JsonObject p = d["template_params"].to<JsonObject>();
+  String to;
+  for (int i = 0; i < recipients.emailCount; i++) {
+    if (i > 0) to += ",";
+    to += recipients.emails[i];
+  }
+  p["to_email"] = to;
+  p["subject"] = m.subject;
+  p["message"] = m.text;
+  String body, response;
+  serializeJson(d, body);
+  const int code = postTo("https://api.emailjs.com/api/v1.0/email/send", body,
+                          "application/json", response);
+  if (code != 200) Serial.printf("Email not accepted (%d)\n", code);
+  return code == 200;
+#else
+  (void)m;
+  return false;
+#endif
+}
+
+void formEncode(String &out, const char *text) {
+  static const char *hex = "0123456789ABCDEF";
+  for (const unsigned char *c = reinterpret_cast<const unsigned char *>(text); *c; c++) {
+    if ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') ||
+        *c == '-' || *c == '_' || *c == '.' || *c == '~') {
+      const char one[2] = {static_cast<char>(*c), '\0'};
+      out += one;
+    } else {
+      const char three[4] = {'%', hex[*c >> 4], hex[*c & 15], '\0'};
+      out += three;
+    }
+  }
+}
+
+// Each phone once; true when every phone has it.
+bool sendWhatsApp(Message &m) {
+#ifdef HAVE_ULTRAMSG
+  char instance[24];
+  if (!ultraMsgInstance(instance)) return false;
+  const String url = String("https://api.ultramsg.com/") + instance + "/messages/chat";
+  bool all = true;
+  for (int i = 0; i < recipients.phoneCount; i++) {
+    if (m.phonesDone & (1 << i)) continue;
+    String body = "token=";
+    formEncode(body, ULTRAMSG_TOKEN);
+    body += "&to=";
+    formEncode(body, recipients.phones[i]);
+    body += "&body=";
+    formEncode(body, m.text);
+    String response;
+    const int code = postTo(url, body, "application/x-www-form-urlencoded", response);
+    const char *r = response.c_str();
+    if (code == 200 && (strstr(r, "\"sent\":\"true\"") || strstr(r, "\"sent\":true"))) {
+      m.phonesDone |= 1 << i;
+    } else {
+      all = false;
+      Serial.printf("WhatsApp not accepted (%d)\n", code);
+    }
+  }
+  return all;
+#else
+  (void)m;
+  return false;
+#endif
+}
+
+// What each channel's service answered, on the alarm.
+bool recordResult(const Message &m) {
+  Write w(labPath() + "/alerts/" + m.key);
+  w.onlyIfThere();
+  JsonArray mask = w.write["updateMask"]["fieldPaths"].to<JsonArray>();
+  mask.add("notify");
+  JsonObject n = w.fields["notify"]["mapValue"]["fields"].to<JsonObject>();
+  if ((m.accepted | m.failed) & CH_EMAIL) {
+    putText(n, "email", (m.accepted & CH_EMAIL) ? "accepted" : "failed");
+  }
+  if ((m.accepted | m.failed) & CH_WHATSAPP) {
+    putText(n, "whatsapp", (m.accepted & CH_WHATSAPP) ? "accepted" : "failed");
+  }
+  return w.send() == 200;
+}
+
+// One channel of one message per call, so the loop is never held up long.
+void serviceOutbox() {
+  for (int i = 0; i < OUTBOX; i++) {
+    Message &m = outbox[i];
+    if (!m.used || m.pending == 0) continue;
+    if (m.waiting && static_cast<int32_t>(millis() - m.nextTryMs) < 0) continue;
+    const uint8_t ch = (m.pending & CH_EMAIL) ? CH_EMAIL : CH_WHATSAPP;
+    const int index = ch == CH_EMAIL ? 0 : 1;
+    const bool ok = ch == CH_EMAIL ? sendEmail(m) : sendWhatsApp(m);
+    m.tries[index]++;
+    if (ok) {
+      m.pending &= ~ch;
+      m.accepted |= ch;
+      m.waiting = false;
+    } else if (m.tries[index] >= NOTIFY_TRIES) {
+      m.pending &= ~ch;
+      m.failed |= ch;
+      m.waiting = false;
+    } else {
+      m.waiting = true;
+      m.nextTryMs = millis() + NOTIFY_RETRY_MS;
+    }
+    if (m.pending == 0) {
+      // Kept until the alarm has the result; an alarm deleted by hand is let go.
+      if (!m.isEvent || recordResult(m)) m.used = false;
+    }
+    return;
+  }
+  // Results still to be written (the write failed before).
+  for (int i = 0; i < OUTBOX; i++) {
+    Message &m = outbox[i];
+    if (m.used && m.pending == 0 && recordResult(m)) m.used = false;
+  }
+}
+
+// Who receives the messages: labs/{lab}/private/notify, set in the app by an
+// administrator. Missing: nobody.
+void readRecipients() {
+  JsonDocument doc;
+  int code = 0;
+  if (!getJson("GET", apiUrl(labPath() + "/private/notify"), "", doc, &code)) {
+    if (code == 404) recipients = {};
+    return;
+  }
+  Recipients r = {};
+  JsonObjectConst f = doc["fields"];
+  r.emailOn = f["emailOn"]["booleanValue"] | false;
+  r.whatsappOn = f["whatsappOn"]["booleanValue"] | false;
+  for (JsonVariantConst v : f["emails"]["arrayValue"]["values"].as<JsonArrayConst>()) {
+    const char *e = v["stringValue"] | "";
+    if (r.emailCount < NOTIFY_MAX_TO && strchr(e, '@') != nullptr) {
+      copyText(r.emails[r.emailCount++], e, sizeof(r.emails[0]));
+    }
+  }
+  for (JsonVariantConst v : f["phones"]["arrayValue"]["values"].as<JsonArrayConst>()) {
+    const char *p = v["stringValue"] | "";
+    if (r.phoneCount < NOTIFY_MAX_TO && strlen(p) >= 8) {
+      copyText(r.phones[r.phoneCount++], p, sizeof(r.phones[0]));
+    }
+  }
+  recipients = r;
+}
+
+// --- AI: the closing check (A5) --------------------------------------------
+
+bool groqConfigured() {
+#ifdef GROQ_API_KEY
+  return strncmp(GROQ_API_KEY, "PUT_", 4) != 0;
+#else
+  return false;
+#endif
+}
+
+// One photo and a question for Groq's vision model. The answer's text, or
+// false. Only words come back: nothing here can change what the board does.
+bool askVision(const char *prompt, const char *base64Jpeg, String &answer) {
+#ifdef GROQ_API_KEY
+  JsonDocument text;
+  text.set(prompt);
+  String quoted;  // the prompt as a JSON string, escaped
+  serializeJson(text, quoted);
+  // By hand, so the photo is not copied into a JSON document as well.
+  String body;
+  body.reserve(strlen(base64Jpeg) + quoted.length() + 400);
+  body += "{\"model\":\"";
+  body += GROQ_VISION_MODEL;
+  body += "\",\"temperature\":0,\"max_completion_tokens\":700,";
+  body += "\"response_format\":{\"type\":\"json_object\"},";
+  body += "\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":";
+  body += quoted;
+  body += "},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,";
+  body += base64Jpeg;
+  body += "\"}}]}]}";
+
+  WiFiClientSecure client;
+  client.setInsecure();  // as for Firestore; noted in the report
+  client.setHandshakeTimeout(8);
+  HTTPClient http;
+  http.setConnectTimeout(5000);
+  http.setTimeout(VISION_TIMEOUT_MS);
+  if (!http.begin(client, "https://api.groq.com/openai/v1/chat/completions")) return false;
+  http.addHeader("Content-Type", "application/json");
+  http.addHeader("Authorization", String("Bearer ") + GROQ_API_KEY);
+  const int code = http.sendRequest("POST", body);
+  const String response = code > 0 ? http.getString() : String();
+  http.end();
+  if (code != 200) {
+    Serial.printf("AI did not answer (%d)\n", code);
+    return false;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, response)) return false;
+  const char *content = doc["choices"][0]["message"]["content"] | "";
+  if (content[0] == '\0') return false;
+  answer = content;
+  return true;
+#else
+  (void)prompt;
+  (void)base64Jpeg;
+  (void)answer;
+  return false;
+#endif
+}
+
+const char *const CLOSING_PROMPT =
+    "This photo is from a fixed camera in a university teaching laboratory, taken at closing "
+    "time after the last class, with nobody in the room. List only things you can clearly see "
+    "that should not be left like this overnight: tools or equipment left out (soldering "
+    "irons, power supplies, hot plates, multimeters, laptops, chargers), anything that looks "
+    "switched on (lit displays, indicator lights, glowing parts), open containers or spills, "
+    "bags or personal items. Never guess about what you cannot see. Answer with JSON only: "
+    "{\"items\":[{\"what\":\"soldering iron\",\"where\":\"on the bench, left\","
+    "\"why\":\"left out, may still be hot\"}]}. Use an empty list when nothing needs "
+    "attention. At most 5 items, in English.";
+const int MAX_FINDINGS = 5;
+
+// "Soldering iron (bench, left)".
+void findingName(const char *what, const char *where, char out[64]) {
+  if (where[0] != '\0') {
+    snprintf(out, 64, "%s (%s)", what, where);
+  } else {
+    snprintf(out, 64, "%s", what);
+  }
+  if (out[0] >= 'a' && out[0] <= 'z') out[0] = out[0] - 'a' + 'A';
+}
+
+// One thing the closing check saw, as an equipment-health record for staff
+// to look at and mark fixed. One record per thing per day; in demo mode one
+// per run, marked as a demonstration.
+bool sendFinding(int index, const char *what, const char *where, const char *why, bool demo) {
+  const time_t now = time(nullptr);
+  char day[11];
+  formatDay(labDay(now), day);
+  char id[48];
+  if (demo) {
+    const long minute = static_cast<long>(((now + LAB_UTC_OFFSET_S) % 86400) / 60);
+    snprintf(id, sizeof(id), "demo-ai-close-%s-%02ld%02ld-%d", day, minute / 60, minute % 60,
+             index);
+  } else {
+    snprintf(id, sizeof(id), "ai-close-%s-%d", day, index);
+  }
+  char location[64];
+  findingName(what, where, location);
+  char note[300];
+  snprintf(note, sizeof(note), "%sClosing check (AI): %s. Check it, then mark it fixed.",
+           demo ? "Demo: " : "", why[0] != '\0' ? why : "seen in the closing photo");
+  Write w(labPath() + "/health/" + id);
+  w.onlyIfNew();
+  putText(w.fields, "source", "system");
+  putText(w.fields, "location", location);
+  putText(w.fields, "note", note);
+  putText(w.fields, "status", "open");
+  if (demo) putBool(w.fields, "demo", true);
+  w.serverTime("createdAt");
+  const int code = w.send();
+  return code == 200 || code == 409;
+}
+
+// The photo (with the lights held on), the question, the records. Gives the
+// lights back as soon as the photo is taken.
+void closingCheck() {
+  Photo photo;
+  const bool took = cameraTakePhoto(true, &photo);
+  controllerClosingPhotoTaken();
+  if (!took) {
+    Serial.println("Closing check: no photo");
+    return;
+  }
+  const bool demo = controllerSnapshot().demo;
+  // What the app shows on the Camera page: this photo and what came of it.
+  JsonDocument result;
+  JsonObject fields = result.to<JsonObject>();
+  JsonArray names = fields["items"]["arrayValue"]["values"].to<JsonArray>();
+  if (demo) putBool(fields, "demo", true);
+
+  String answer;
+  JsonDocument doc;
+  const bool asked = askVision(CLOSING_PROMPT, photo.base64, answer);
+  if (!asked) {
+    Serial.println("Closing check: AI unavailable");
+    putText(fields, "result", "unavailable");
+  } else if (deserializeJson(doc, answer)) {
+    Serial.println("Closing check: the AI answer could not be read");
+    putText(fields, "result", "unavailable");
+  } else {
+    int found = 0;
+    for (JsonObjectConst item : doc["items"].as<JsonArrayConst>()) {
+      if (found >= MAX_FINDINGS) break;
+      const char *what = item["what"] | "";
+      if (what[0] == '\0') continue;
+      const char *where = item["where"] | "";
+      sendFinding(found++, what, where, item["why"] | "", demo);
+      char name[64];
+      findingName(what, where, name);
+      names.add<JsonObject>()["stringValue"] = name;
+    }
+    putText(fields, "result", found > 0 ? "found" : "clear");
+    Serial.printf("Closing check: %d thing(s) to look at\n", found);
+  }
+  putPhoto("closing", photo, result.as<JsonObjectConst>());
+  free(photo.base64);
 }
 
 // --- Downloads --------------------------------------------------------------
@@ -583,14 +1110,44 @@ void readWeek() {
       WeekEntry &entry = week[count++];
       entry.day = static_cast<uint8_t>(day);
       copyText(entry.session.id, getText(f["id"]), sizeof(entry.session.id));
-      copyText(entry.session.title, getText(f["subject"]), sizeof(entry.session.title));
+      // The course code is shorter, so it fits the OLED; else the subject.
+      const char *code = getText(f["code"]);
+      copyText(entry.session.title, code[0] != '\0' ? code : getText(f["subject"]),
+               sizeof(entry.session.title));
       entry.session.start = static_cast<int16_t>(start);
       entry.session.end = static_cast<int16_t>(end);
     }
   } else if (code != 404) {
     return;  // keep the saved copy
   }
+  // Outside the semester the weekly classes do not happen.
+  char today[11];
+  formatDay(labDay(time(nullptr)), today);
+  if ((semesterFrom[0] != '\0' && strcmp(today, semesterFrom) < 0) ||
+      (semesterTo[0] != '\0' && strcmp(today, semesterTo) > 0)) {
+    count = 0;
+  }
   controllerSetWeek(week, count);
+}
+
+// timetable/cancel-{date}: the classes cancelled on that day.
+void readCancelled(int32_t day) {
+  char date[11];
+  formatDay(day, date);
+  JsonDocument doc;
+  int code = 0;
+  static char ids[MAX_CANCELLED][32];
+  memset(ids, 0, sizeof(ids));
+  int count = 0;
+  if (getJson("GET", apiUrl(labPath() + "/timetable/cancel-" + date), "", doc, &code)) {
+    for (JsonVariantConst v : doc["fields"]["ids"]["arrayValue"]["values"].as<JsonArrayConst>()) {
+      if (count >= MAX_CANCELLED) break;
+      copyText(ids[count++], v["stringValue"] | "", sizeof(ids[0]));
+    }
+  } else if (code != 404) {
+    return;  // keep what it had
+  }
+  controllerSetCancelled(day, ids, count);
 }
 
 void readBookings(int32_t day) {
@@ -646,6 +1203,10 @@ void readSettings() {
   lab::AutomationSettings s = lab::defaultSettings();
   if (getJson("GET", apiUrl(labPath() + "/settings/lab"), "", doc, &code)) {
     JsonObjectConst f = doc["fields"];
+    copyText(semesterFrom, f["semesterFrom"]["stringValue"] | "", sizeof(semesterFrom));
+    copyText(semesterTo, f["semesterTo"]["stringValue"] | "", sizeof(semesterTo));
+    const char *name = f["name"]["stringValue"] | "";
+    if (name[0] != '\0') copyText(labName, name, sizeof(labName));
     s.vacancyMinutes = constrain(getInt(f["vacancyMinutes"], 15), 1L, 120L);
     s.preparationMinutes = constrain(getInt(f["preparationMinutes"], 15), 0L, 60L);
     // Within the limits whatever the database says; see lab_safety.h.
@@ -708,6 +1269,16 @@ void cloudService() {
   const Status first = controllerSnapshot();
   if (first.motion) motionForLive = motionForHistory = true;
   if (controllerTakePhotoRequest()) alarmPhotoWaiting = true;
+  if (controllerClosingPhotoRequest()) {
+    closingAsked = true;
+    closingAskedAt = millis();
+  }
+  // Offline too long: the lights would be off again, so no photo today.
+  if (closingAsked && millis() - closingAskedAt > CLOSING_SETTLE_MS + 12000) {
+    closingAsked = false;
+    controllerClosingPhotoTaken();
+    Serial.println("Closing check skipped: no connection");
+  }
   if (WiFi.status() != WL_CONNECTED || !configured() || !clockIsSet() || !signIn()) return;
 
   if (uploadTimer.due(1000)) {
@@ -717,6 +1288,7 @@ void cloudService() {
     if ((failedAt == 0 || millis() - failedAt >= RETRY_EVERY_MS) && controllerNextEvent(&event)) {
       if (sendEvent(event)) {
         controllerEventSaved(event);
+        queueAlarm(event);
         failedAt = 0;
       } else {
         failedAt = millis() | 1;
@@ -736,9 +1308,21 @@ void cloudService() {
     }
   }
 
+  serviceOutbox();
+
   if (alarmPhotoWaiting && photoTimer.due(RETRY_EVERY_MS / 2)) {
     if (sendPhoto(true)) alarmPhotoWaiting = false;
     photoTimer.done();
+  }
+
+  if (closingAsked && millis() - closingAskedAt >= CLOSING_SETTLE_MS) {
+    closingAsked = false;
+    if (groqConfigured()) {
+      closingCheck();
+    } else {
+      controllerClosingPhotoTaken();
+      Serial.println("Closing check skipped: no Groq key in secrets.h");
+    }
   }
 
   // Quicker in demo mode only; see DEMO_EVERY_MS.
@@ -774,6 +1358,10 @@ void cloudService() {
     for (int i = 0; i < lab::kProblems; i++) {
       if ((found & (1 << i)) == 0) continue;
       if (sendProblem(i)) controllerProblemSaved(i);
+      if (newProblem >= 0) {
+        queueProblem(problemRecord[newProblem].c_str(), newProblem, newProblemDemo);
+        newProblem = -1;
+      }
       break;  // one at a time is plenty
     }
     // Closed only once it was opened, so a short problem still leaves its
@@ -798,8 +1386,10 @@ void cloudService() {
     scheduleTimer.done();
     scheduleDay = day;
     readDevices();
+    readSettings();  // first: the semester decides which classes count
     readWeek();
+    readCancelled(day);
     readBookings(day);
-    readSettings();
+    readRecipients();
   }
 }

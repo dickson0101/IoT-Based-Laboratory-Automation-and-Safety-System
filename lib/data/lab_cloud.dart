@@ -213,6 +213,29 @@ class LabCloud implements LabBackend {
     // From the start of this week, so the days already shown are complete.
     final today = LabTime.day(_state.labNow);
     final from = LabTime.key(today.subtract(const Duration(days: 7)));
+
+    // Only the cancellation documents have a date; the week has none.
+    _listen(
+      'cancelled classes',
+      () => _lab
+          .collection('timetable')
+          .where('date', isGreaterThanOrEqualTo: from)
+          .snapshots(),
+      (snapshot) {
+        final all = <String, Map<String, String>>{};
+        for (final doc in snapshot.docs) {
+          final date = _text(doc.data()['date']);
+          final classes = doc.data()['classes'];
+          if (date == null || classes is! Map) continue;
+          all[date] = {
+            for (final e in classes.entries)
+              if (e.key is String && e.value is Map)
+                e.key as String: _text((e.value as Map)['reason']) ?? '',
+          };
+        }
+        _state.applyCancellations(all);
+      },
+    );
     _listen(
       'bookings',
       () => _lab
@@ -377,6 +400,8 @@ class LabCloud implements LabBackend {
           _int(d['preparationMinutes']) ?? fallback.preparationMinutes,
       openFromMinute: _int(d['openFromMinute']) ?? fallback.openFromMinute,
       openToMinute: _int(d['openToMinute']) ?? fallback.openToMinute,
+      semesterFrom: _text(d['semesterFrom']),
+      semesterTo: _text(d['semesterTo']),
       bookingLimitMinutes:
           _int(d['bookingLimitMinutes']) ?? fallback.bookingLimitMinutes,
       // Shown as the board will use it: kept within its limits.
@@ -413,6 +438,7 @@ class LabCloud implements LabBackend {
           room: _text(item['room']) ?? '',
           group: _text(item['group']),
           enrolled: _int(item['enrolled']),
+          code: _text(item['code']),
         ),
       );
     }
@@ -563,6 +589,14 @@ class LabCloud implements LabBackend {
       acknowledgedAt: _date(d['acknowledgedAt']),
       report: _text(d['report']),
       demo: d['demo'] == true,
+      emailResult: switch (d['notify']) {
+        final Map<String, dynamic> n => _text(n['email']),
+        _ => null,
+      },
+      whatsappResult: switch (d['notify']) {
+        final Map<String, dynamic> n => _text(n['whatsapp']),
+        _ => null,
+      },
     );
   }
 
@@ -653,8 +687,39 @@ class LabCloud implements LabBackend {
                 'room': e.room,
                 'group': e.group,
                 'enrolled': e.enrolled,
+                'code': e.code,
               },
         ],
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    });
+  }
+
+  @override
+  Future<void> setClassCancelled(
+    String date,
+    String entryId,
+    String? reason,
+    LabUser by,
+  ) {
+    final doc = _lab.collection('timetable').doc('cancel-$date');
+    return _commit((tx) async {
+      final kept = (await tx.get(doc)).data()?['classes'];
+      final classes = <String, Object?>{
+        if (kept is Map)
+          for (final e in kept.entries)
+            if (e.key is String) e.key as String: e.value,
+      };
+      if (reason == null) {
+        classes.remove(entryId);
+      } else {
+        classes[entryId] = {'reason': reason, 'by': by.name};
+      }
+      tx.set(doc, {
+        'date': date,
+        // What the board reads.
+        'ids': classes.keys.toList(),
+        'classes': classes,
         'updatedAt': FieldValue.serverTimestamp(),
       });
     });
@@ -929,6 +994,8 @@ class LabCloud implements LabBackend {
       'preparationMinutes': s.preparationMinutes,
       'openFromMinute': s.openFromMinute,
       'openToMinute': s.openToMinute,
+      'semesterFrom': s.semesterFrom,
+      'semesterTo': s.semesterTo,
       'bookingLimitMinutes': s.bookingLimitMinutes,
       'smokeAlarmMv': s.smokeAlarmMv,
       'heatAlarmC': s.heatAlarmC,

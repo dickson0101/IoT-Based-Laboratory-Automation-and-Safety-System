@@ -394,6 +394,18 @@ void main() {
       // Only on their own booking.
       expect(find.byTooltip('Cancel booking'), findsOneWidget);
       expect(find.byTooltip('Give to a lecturer'), findsNothing);
+      // Under the week grid.
+      await tester.scrollUntilVisible(
+        find.widgetWithText(TextButton, 'Book').first,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      // Mid-screen, clear of the tab bar.
+      await Scrollable.ensureVisible(
+        tester.element(find.widgetWithText(TextButton, 'Book').first),
+        alignment: 0.5,
+      );
+      await tester.pump();
       await tester.tap(find.widgetWithText(TextButton, 'Book').first);
       await settle(tester);
       await tester.enterText(find.byType(TextField).last, 'Study');
@@ -411,7 +423,10 @@ void main() {
       await tapText(tester, 'Schedule');
       await tester.tap(find.byTooltip('Add class'));
       await settle(tester);
-      await tester.enterText(find.byType(TextField).first, 'Robotics');
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Subject'),
+        'Robotics',
+      );
       await tapText(tester, 'Add class');
       expect(backend.storedWeek[0]!.single.subject, 'Robotics');
     });
@@ -467,12 +482,14 @@ void main() {
       });
     }
 
-    testWidgets('notifications admit they are not built', (tester) async {
+    testWidgets('notifications list people to tick, and never say Delivered', (
+      tester,
+    ) async {
       await open(tester, exampleLab());
       await tapText(tester, 'Settings');
       await tapText(tester, 'Notifications');
-      expect(find.text('Not set up yet'), findsWidgets);
-      expect(find.byType(Switch), findsNothing);
+      expect(find.text('Email'), findsOneWidget);
+      expect(find.text('WhatsApp'), findsOneWidget);
       expect(find.textContaining('Delivered'), findsNothing);
     });
   });

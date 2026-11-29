@@ -4,16 +4,18 @@ import '../models/lab_models.dart';
 ///
 /// One row per class, with a header row:
 ///
-///     day,start,end,subject,lecturer,group,enrolled
-///     Monday,09:00,11:00,Embedded Systems,Dr. Irene,ES-3A,30
+///     day,start,end,subject,lecturer,group,enrolled,code
+///     Monday,09:00,11:00,Embedded Systems,Dr. Irene,ES-3A,30,EEE3013
 ///
 /// Day can be a name (Monday, Mon) or a number (1 = Monday ... 7 = Sunday).
 /// Times can be 24-hour (14:30) or 12-hour (2:30 PM). Group and enrolled may
-/// be left empty. A spreadsheet saved as "CSV (Comma delimited)" works as is.
+/// be left empty, and so can code (the course code, the last column, which
+/// older files do not have). A spreadsheet saved as "CSV (Comma delimited)"
+/// works as is.
 class TimetableCsv {
   const TimetableCsv._();
 
-  static const header = 'day,start,end,subject,lecturer,group,enrolled';
+  static const header = 'day,start,end,subject,lecturer,group,enrolled,code';
 
   static const _dayNames = [
     'monday',
@@ -28,8 +30,8 @@ class TimetableCsv {
   /// A two-row example to start a new file from.
   static String template() =>
       '$header\n'
-      'Monday,09:00,11:00,Embedded Systems,Dr. Irene,ES-3A,30\n'
-      'Wednesday,14:00,17:00,Computer Networks Lab,Mr. Faizal,CN-2C,24\n';
+      'Monday,09:00,11:00,Embedded Systems,Dr. Irene,ES-3A,30,EEE3013\n'
+      'Wednesday,14:00,17:00,Computer Networks Lab,Mr. Faizal,CN-2C,24,EEE2024\n';
 
   /// The whole week as CSV, Monday first, each day in start-time order.
   static String export(Map<int, List<ScheduleEntry>> schedule) {
@@ -49,6 +51,7 @@ class TimetableCsv {
             e.lecturer,
             e.group ?? '',
             e.enrolled?.toString() ?? '',
+            e.code ?? '',
           ].map(_quote).join(','),
         );
       }
@@ -122,6 +125,9 @@ class TimetableCsv {
           room: room,
           group: cells.length > 5 && cells[5].isNotEmpty ? cells[5] : null,
           enrolled: enrolled,
+          code: cells.length > 7 && cells[7].isNotEmpty
+              ? cells[7].toUpperCase()
+              : null,
         ),
       );
     }
@@ -185,8 +191,17 @@ class TimetableCsv {
   /// Quotes a cell that contains a comma or a quote, as spreadsheets do.
   /// The header and [rows] as CSV text, for checking rows built in the app
   /// (from a photo) exactly as a file would be checked.
-  static String fromRows(List<List<String>> rows) =>
-      [header, for (final row in rows) row.map(_quote).join(',')].join('\n');
+  /// [rows] are day, start, end, subject, lecturer, group and, optionally,
+  /// code (no enrolled number: a photo does not show it).
+  static String fromRows(List<List<String>> rows) => [
+    header,
+    for (final row in rows)
+      [
+        ...row.take(6),
+        '',
+        if (row.length > 6) row[6] else '',
+      ].map(_quote).join(','),
+  ].join('\n');
 
   static String _quote(String cell) => cell.contains(',') || cell.contains('"')
       ? '"${cell.replaceAll('"', '""')}"'

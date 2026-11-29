@@ -78,16 +78,8 @@ class _AutomationSettingsScreenState extends State<AutomationSettingsScreen> {
               semanticFormatterCallback: (v) => '${v.round()} minutes',
               onChanged: (v) => setState(() => _prepare = v),
             ),
-            const Hint(
-              'Lights do not start early. They wait for someone to come in.',
-            ),
             const SizedBox(height: 28),
             Text('Alarm levels', style: theme.textTheme.titleMedium),
-            const SizedBox(height: 4),
-            const Hint(
-              'Only within safe limits, so an alarm can never be switched '
-              'off from here.',
-            ),
             const SizedBox(height: 16),
             Text(
               'Smoke alarm above: ${_smoke.round()} mV',
@@ -103,11 +95,6 @@ class _AutomationSettingsScreenState extends State<AutomationSettingsScreen> {
               semanticFormatterCallback: (v) => '${v.round()} millivolts',
               onChanged: (v) => setState(() => _smoke = v),
             ),
-            Hint(
-              'Clean air reads about 500 to 600 mV. Above ${_smoke.round()} mV '
-              'for 5 seconds is possible smoke; 30 seconds more, or above '
-              '${_smoke.round() + 800} mV, is the alarm.',
-            ),
             const SizedBox(height: 16),
             Text(
               'Too hot at: ${_heat.round()} °C',
@@ -120,10 +107,6 @@ class _AutomationSettingsScreenState extends State<AutomationSettingsScreen> {
               divisions: LabSettings.heatAlarmMaxC - LabSettings.heatAlarmMinC,
               semanticFormatterCallback: (v) => '${v.round()} degrees',
               onChanged: (v) => setState(() => _heat = v),
-            ),
-            Hint(
-              'The alarm sounds after 10 seconds at ${_heat.round()} °C and '
-              'clears below ${_heat.round() - 5} °C. 28 to 30 °C is normal here.',
             ),
             const SizedBox(height: 24),
             FilledButton(

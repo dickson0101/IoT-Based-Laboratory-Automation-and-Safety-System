@@ -64,6 +64,12 @@ void controllerSetDevices(const DeviceInfo d[lab::kSlots]) {
 }
 void controllerSetSettings(const lab::AutomationSettings &) {}
 void controllerSetWeek(const WeekEntry *e, int n) { weekGot.assign(e, e + n); }
+static std::vector<std::string> cancelledGot;
+static int cancelledSet = 0;
+void controllerSetCancelled(int32_t, const char ids[][32], int n) {
+  cancelledGot.assign(ids, ids + n);
+  cancelledSet++;
+}
 void controllerSetBookings(int32_t, const lab::Session *b, int n) {
   bookingsGot.assign(b, b + n);
   bookingsSet++;
@@ -73,6 +79,14 @@ void controllerEventSaved(const LabEvent &) {}
 bool controllerNextAbsence(AbsenceRecord *) { return false; }
 void controllerAbsenceSaved(const AbsenceRecord &) {}
 bool controllerTakePhotoRequest() { return false; }
+static bool closingWanted = false;
+static int closingTaken = 0;
+bool controllerClosingPhotoRequest() {
+  const bool asked = closingWanted;
+  closingWanted = false;
+  return asked;
+}
+void controllerClosingPhotoTaken() { closingTaken++; }
 bool cameraTakePhoto(bool, Photo *out) {
   out->base64 = static_cast<char *>(malloc(5));
   strcpy(out->base64, "QUJD");
@@ -119,6 +133,16 @@ static void fresh() {
   devicesSet = bookingsSet = 0;
   idToken = "token";
   tokenAt = millis();
+  cancelledGot.clear();
+  cancelledSet = 0;
+  closingWanted = false;
+  closingTaken = 0;
+  closingAsked = false;
+  memset(outbox, 0, sizeof(outbox));
+  memset(queued, 0, sizeof(queued));
+  queuedNext = 0;
+  recipients = {};
+  newProblem = -1;
   memset(handled, 0, sizeof(handled));
   memset(&board, 0, sizeof(board));
   board.temperature = 25;
@@ -441,14 +465,368 @@ static void demoProblemIsMarked() {
   CHECK(std::string(w["update"]["fields"]["note"]["stringValue"] | "").rfind("Demo: ", 0) == 0);
 }
 
+static JsonDocument photoDoc(const char *name) {
+  JsonDocument doc;
+  for (const Sent &s : fake::sent) {
+    if (s.url.find(std::string("/camera/") + name + "?") != std::string::npos) {
+      CHECK(!deserializeJson(doc, s.body.c_str()));
+    }
+  }
+  return doc;
+}
+
 static void photoIsValidJson() {
+  strcpy(board.eventId, "evt-7");
   CHECK(sendPhoto(true));
+  CHECK(keys(photoDoc("latest")["fields"].as<JsonObjectConst>()) ==
+        (Names{"jpeg", "width", "height", "capturedAt"}));
+  // An alarm's photo is also kept on its own, with its alarm.
+  JsonDocument alarm = photoDoc("alarm");
+  CHECK(keys(alarm["fields"].as<JsonObjectConst>()) ==
+        (Names{"jpeg", "width", "height", "capturedAt", "eventId"}));
+  CHECK(std::string(alarm["fields"]["eventId"]["stringValue"] | "") == "evt-7");
+  // An ordinary photo does not replace it.
+  fake::sent.clear();
+  CHECK(sendPhoto(false));
+  CHECK(photoDoc("alarm").isNull());
+}
+
+// A fake Groq that sees [items], and a Firestore that saves everything.
+static void groqSees(const std::string &items, int groqCode = 200) {
+  fake::server = [items, groqCode](const Sent &s, std::string *out) {
+    if (s.url.find("api.groq.com") != std::string::npos) {
+      JsonDocument answer;
+      answer["choices"][0]["message"]["content"] = "{\"items\":" + items + "}";
+      std::string text;
+      serializeJson(answer, text);
+      *out = text;
+      return groqCode;
+    }
+    *out = "{}";
+    return 200;
+  };
+}
+
+static std::vector<JsonDocument> healthWrites() {
+  std::vector<JsonDocument> found;
+  for (const Sent &s : fake::sent) {
+    if (s.url.find(":commit") == std::string::npos) continue;
+    JsonDocument doc;
+    if (deserializeJson(doc, s.body.c_str(), DeserializationOption::NestingLimit(20))) continue;
+    if (std::string(doc["writes"][0]["update"]["name"] | "").find("/health/") != std::string::npos) {
+      found.push_back(doc);
+    }
+  }
+  return found;
+}
+
+// A5: the photo goes to Groq with the question; each thing it saw becomes an
+// open health record; the lights are given back as soon as the photo is in.
+static void closingCheckRecordsWhatAiSaw() {
+  groqSees("[{\"what\":\"soldering iron\",\"where\":\"bench, left\",\"why\":\"left out\"},"
+           "{\"what\":\"\"},{\"what\":\"bag\"}]");
+  closingCheck();
+  CHECK(closingTaken == 1);
+  const Sent *groq = nullptr;
+  for (const Sent &s : fake::sent) {
+    if (s.url.find("api.groq.com") != std::string::npos) groq = &s;
+  }
+  CHECK(groq != nullptr);
+  if (groq != nullptr) {
+    JsonDocument body;
+    CHECK(!deserializeJson(body, groq->body.c_str(), DeserializationOption::NestingLimit(20)));
+    CHECK(std::string(body["model"] | "") == GROQ_VISION_MODEL);
+    CHECK(std::string(body["messages"][0]["content"][1]["image_url"]["url"] | "") ==
+          "data:image/jpeg;base64,QUJD");
+    CHECK(std::string(body["messages"][0]["content"][0]["text"] | "").find("closing") !=
+          std::string::npos);
+  }
+  // The photo and the result, for the Camera page.
+  JsonDocument closing = photoDoc("closing");
+  CHECK(std::string(closing["fields"]["result"]["stringValue"] | "") == "found");
+  CHECK(closing["fields"]["items"]["arrayValue"]["values"].size() == 2);
+  CHECK(std::string(closing["fields"]["items"]["arrayValue"]["values"][0]["stringValue"] | "") ==
+        "Soldering iron (bench, left)");
+  CHECK(std::string(closing["fields"]["jpeg"]["bytesValue"] | "") == "QUJD");
+  const std::vector<JsonDocument> writes = healthWrites();
+  CHECK(writes.size() == 2);  // the empty one is skipped
+  if (writes.size() == 2) {
+    JsonObjectConst w = writes[0]["writes"][0];
+    CHECK(std::string(w["update"]["name"] | "").find("/health/ai-close-2026-11-23-0") !=
+          std::string::npos);
+    JsonObjectConst f = w["update"]["fields"];
+    CHECK(std::string(f["location"]["stringValue"] | "") == "Soldering iron (bench, left)");
+    CHECK(std::string(f["source"]["stringValue"] | "") == "system");
+    CHECK(std::string(f["status"]["stringValue"] | "") == "open");
+    CHECK(std::string(f["note"]["stringValue"] | "").find("Closing check (AI): left out") == 0);
+    CHECK(w["currentDocument"]["exists"] == false);
+    CHECK(std::string(writes[1]["writes"][0]["update"]["fields"]["location"]["stringValue"] | "") ==
+          "Bag");
+  }
+}
+
+static void closingCheckWithoutAnAnswerSavesNothing() {
+  groqSees("[]", 503);
+  closingCheck();
+  CHECK(closingTaken == 1);
+  CHECK(healthWrites().empty());
+  // The photo is still kept, saying AI did not answer.
+  CHECK(std::string(photoDoc("closing")["fields"]["result"]["stringValue"] | "") == "unavailable");
+}
+
+static void closingCheckInDemoIsMarked() {
+  board.demo = true;
+  groqSees("[{\"what\":\"multimeter\",\"why\":\"left on\"}]");
+  closingCheck();
+  const std::vector<JsonDocument> writes = healthWrites();
+  CHECK(writes.size() == 1);
+  if (writes.size() == 1) {
+    JsonObjectConst w = writes[0]["writes"][0];
+    CHECK(std::string(w["update"]["name"] | "").find("/health/demo-ai-close-") != std::string::npos);
+    CHECK(w["update"]["fields"]["demo"]["booleanValue"] == true);
+    CHECK(std::string(w["update"]["fields"]["note"]["stringValue"] | "").rfind("Demo: ", 0) == 0);
+  }
+}
+
+// The request waits for the lights, then runs once inside the normal loop.
+static void closingRequestRunsAfterTheLightsSettle() {
+  fake::online = true;
+  groqSees("[]");
+  closingWanted = true;
+  cloudService();
+  CHECK(closingTaken == 0);
+  fake::ms += CLOSING_SETTLE_MS;
+  cloudService();
+  CHECK(closingTaken == 1);
+  cloudService();
+  CHECK(closingTaken == 1);
+}
+
+// --- Alarm messages -----------------------------------------------------------
+
+static void twoOfEach() {
+  recipients.emailOn = recipients.whatsappOn = true;
+  recipients.emailCount = 2;
+  strcpy(recipients.emails[0], "a@example.test");
+  strcpy(recipients.emails[1], "b@example.test");
+  recipients.phoneCount = 2;
+  strcpy(recipients.phones[0], "60123456789");
+  strcpy(recipients.phones[1], "60198765432");
+}
+
+// Email and WhatsApp accept everything; Firestore saves everything.
+static void servicesAccept(int emailCode = 200, int whatsappCode = 200) {
+  fake::server = [emailCode, whatsappCode](const Sent &s, std::string *out) {
+    if (s.url.find("emailjs.com") != std::string::npos) {
+      *out = "OK";
+      return emailCode;
+    }
+    if (s.url.find("ultramsg.com") != std::string::npos) {
+      *out = whatsappCode == 200 ? "{\"sent\":\"true\",\"message\":\"ok\"}" : "{\"error\":\"x\"}";
+      return whatsappCode;
+    }
+    *out = "{}";
+    return 200;
+  };
+}
+
+static int sentTo(const char *host) {
+  int n = 0;
+  for (const Sent &s : fake::sent) n += s.url.find(host) != std::string::npos;
+  return n;
+}
+
+static LabEvent confirmedSmoke() {
+  LabEvent e = someEvent();
+  e.category = Category::Safety;
+  e.confirmedAt = e.occurredAt;
+  e.smokeMv = 2300;
+  return e;
+}
+
+static void instanceIsTakenFromAPastedAddress() {
+  char id[24];
+  CHECK(ultraMsgInstance(id));
+  CHECK(std::string(id) == "instance123456");
+}
+
+static void confirmedAlarmGoesOutOnceOnBothChannels() {
+  twoOfEach();
+  servicesAccept();
+  const LabEvent e = confirmedSmoke();
+  queueAlarm(e);
+  queueAlarm(e);  // the same alarm again: nothing more
+  for (int i = 0; i < 6; i++) serviceOutbox();
+  CHECK(sentTo("emailjs.com") == 1);      // one email, to both addresses
+  CHECK(sentTo("ultramsg.com") == 2);     // one WhatsApp per phone
+  JsonDocument email;
+  for (const Sent &s : fake::sent) {
+    if (s.url.find("emailjs.com") != std::string::npos) deserializeJson(email, s.body.c_str());
+  }
+  CHECK(std::string(email["template_params"]["to_email"] | "") == "a@example.test,b@example.test");
+  CHECK(std::string(email["template_params"]["subject"] | "").find("Smoke alarm") == 0);
+  CHECK(std::string(email["template_params"]["message"] | "").find("2300 mV") != std::string::npos);
+  CHECK(std::string(email["accessToken"] | "") == "private-test");
+  bool whatsappToInstance = false, formBody = false;
+  for (const Sent &s : fake::sent) {
+    if (s.url == "https://api.ultramsg.com/instance123456/messages/chat") whatsappToInstance = true;
+    if (s.body.find("token=token-test&to=60123456789&body=Smoke%20alarm") == 0) formBody = true;
+  }
+  CHECK(whatsappToInstance);
+  CHECK(formBody);
+  // The result goes on the alarm, only what the services answered.
   JsonDocument doc = lastWrite();
-  CHECK(keys(doc["fields"].as<JsonObjectConst>()) == (Names{"jpeg", "width", "height", "capturedAt"}));
+  JsonObjectConst w = doc["writes"][0];
+  CHECK(std::string(w["update"]["name"] | "").find("/alerts/") != std::string::npos);
+  CHECK(w["updateMask"]["fieldPaths"].size() == 1);
+  JsonObjectConst n = w["update"]["fields"]["notify"]["mapValue"]["fields"];
+  CHECK(std::string(n["email"]["stringValue"] | "") == "accepted");
+  CHECK(std::string(n["whatsapp"]["stringValue"] | "") == "accepted");
+  for (int i = 0; i < OUTBOX; i++) CHECK(!outbox[i].used);
+}
+
+static void failedChannelIsTriedThreeTimesThenMarkedFailed() {
+  twoOfEach();
+  servicesAccept(200, 500);
+  queueAlarm(confirmedSmoke());
+  for (int round = 0; round < 6; round++) {
+    for (int i = 0; i < 3; i++) serviceOutbox();
+    fake::ms += NOTIFY_RETRY_MS;
+  }
+  CHECK(sentTo("emailjs.com") == 1);
+  CHECK(sentTo("ultramsg.com") == 2 * NOTIFY_TRIES);
+  JsonDocument doc = lastWrite();
+  JsonObjectConst n = doc["writes"][0]["update"]["fields"]["notify"]["mapValue"]["fields"];
+  CHECK(std::string(n["email"]["stringValue"] | "") == "accepted");
+  CHECK(std::string(n["whatsapp"]["stringValue"] | "") == "failed");
+}
+
+static void onlyConfirmedRecentAlarmsAreSent() {
+  twoOfEach();
+  servicesAccept();
+  LabEvent suspected = someEvent();
+  suspected.confirmedAt = 0;
+  queueAlarm(suspected);
+  LabEvent old = confirmedSmoke();
+  strcpy(old.id, "old");
+  old.occurredAt = static_cast<uint32_t>(fake::now(nullptr)) - NOTIFY_MAX_AGE_S - 60;
+  queueAlarm(old);
+  for (int i = 0; i < 4; i++) serviceOutbox();
+  CHECK(sentTo("emailjs.com") == 0);
+  CHECK(sentTo("ultramsg.com") == 0);
+}
+
+static void switchedOffOrNobodyMeansNothingSent() {
+  twoOfEach();
+  recipients.whatsappOn = false;
+  recipients.emailCount = 0;
+  servicesAccept();
+  queueAlarm(confirmedSmoke());
+  for (int i = 0; i < 4; i++) serviceOutbox();
+  CHECK(sentTo("emailjs.com") == 0);
+  CHECK(sentTo("ultramsg.com") == 0);
+}
+
+static void newSensorProblemSendsOneEmail() {
+  twoOfEach();
+  servicesAccept();
+  CHECK(sendProblem(0));
+  CHECK(newProblem == 0);
+  queueProblem(problemRecord[0].c_str(), newProblem, false);
+  queueProblem(problemRecord[0].c_str(), newProblem, false);
+  for (int i = 0; i < 4; i++) serviceOutbox();
+  CHECK(sentTo("emailjs.com") == 1);
+  CHECK(sentTo("ultramsg.com") == 0);  // email only
+}
+
+static void recipientsAreReadAndChecked() {
+  answer(200,
+         "{\"fields\":{\"emailOn\":{\"booleanValue\":true},\"whatsappOn\":{\"booleanValue\":false},"
+         "\"emails\":{\"arrayValue\":{\"values\":[{\"stringValue\":\"x@example.test\"},"
+         "{\"stringValue\":\"not an email\"}]}},"
+         "\"phones\":{\"arrayValue\":{\"values\":[{\"stringValue\":\"60123456789\"}]}}}}");
+  readRecipients();
+  CHECK(recipients.emailOn);
+  CHECK(!recipients.whatsappOn);
+  CHECK(recipients.emailCount == 1);
+  CHECK(std::string(recipients.emails[0]) == "x@example.test");
+  CHECK(recipients.phoneCount == 1);
+  answer(404, "{}");
+  readRecipients();
+  CHECK(recipients.emailCount == 0 && !recipients.emailOn);
+}
+
+// A class cancelled for the day is passed on; none saved means none.
+static void cancelledClassesAreRead() {
+  answer(200,
+         "{\"fields\":{\"ids\":{\"arrayValue\":{\"values\":[{\"stringValue\":\"sch-1\"},"
+         "{\"stringValue\":\"sch-9\"}]}}}}");
+  readCancelled(20000);
+  CHECK(cancelledSet == 1);
+  CHECK(cancelledGot == (std::vector<std::string>{"sch-1", "sch-9"}));
+  CHECK(fake::sent.back().url.find("/timetable/cancel-2026-11-23") != std::string::npos);
+  answer(404, "{}");
+  readCancelled(20000);
+  CHECK(cancelledGot.empty());
+  answer(500, "{}");
+  readCancelled(20000);
+  CHECK(cancelledSet == 2);  // a failed read changes nothing
+}
+
+static void courseCodeNamesTheClass() {
+  answer(200,
+         "{\"fields\":{\"entries\":{\"arrayValue\":{\"values\":["
+         "{\"mapValue\":{\"fields\":{\"day\":{\"integerValue\":\"0\"},\"id\":{\"stringValue\":\"a\"},"
+         "\"start\":{\"stringValue\":\"9:00 AM\"},\"end\":{\"stringValue\":\"11:00 AM\"},"
+         "\"subject\":{\"stringValue\":\"Embedded Systems\"},\"code\":{\"stringValue\":\"EEE3013\"}}}},"
+         "{\"mapValue\":{\"fields\":{\"day\":{\"integerValue\":\"1\"},\"id\":{\"stringValue\":\"b\"},"
+         "\"start\":{\"stringValue\":\"9:00 AM\"},\"end\":{\"stringValue\":\"11:00 AM\"},"
+         "\"subject\":{\"stringValue\":\"Networks\"}}}}]}}}}");
+  readWeek();
+  CHECK(weekGot.size() == 2);
+  if (weekGot.size() == 2) {
+    CHECK(std::string(weekGot[0].session.title) == "EEE3013");
+    CHECK(std::string(weekGot[1].session.title) == "Networks");
+  }
+}
+
+// Outside the semester the weekly classes are not passed on.
+static void noClassesOutsideTheSemester() {
+  const std::string week =
+      "{\"fields\":{\"entries\":{\"arrayValue\":{\"values\":["
+      "{\"mapValue\":{\"fields\":{\"day\":{\"integerValue\":\"0\"},\"id\":{\"stringValue\":\"a\"},"
+      "\"start\":{\"stringValue\":\"9:00 AM\"},\"end\":{\"stringValue\":\"11:00 AM\"},"
+      "\"subject\":{\"stringValue\":\"Embedded Systems\"}}}}]}}}}";
+  answer(200, week);
+  strcpy(semesterFrom, "2026-12-01");  // the fake day is 2026-11-23
+  strcpy(semesterTo, "2027-03-31");
+  readWeek();
+  CHECK(weekGot.empty());
+  strcpy(semesterFrom, "2026-09-01");
+  strcpy(semesterTo, "2026-12-20");
+  readWeek();
+  CHECK(weekGot.size() == 1);
+  semesterFrom[0] = semesterTo[0] = '\0';
+  readWeek();
+  CHECK(weekGot.size() == 1);
 }
 
 int main() {
   RUN(liveMatchesTheContract);
+  RUN(closingCheckRecordsWhatAiSaw);
+  RUN(cancelledClassesAreRead);
+  RUN(noClassesOutsideTheSemester);
+  RUN(courseCodeNamesTheClass);
+  RUN(instanceIsTakenFromAPastedAddress);
+  RUN(confirmedAlarmGoesOutOnceOnBothChannels);
+  RUN(failedChannelIsTriedThreeTimesThenMarkedFailed);
+  RUN(onlyConfirmedRecentAlarmsAreSent);
+  RUN(switchedOffOrNobodyMeansNothingSent);
+  RUN(newSensorProblemSendsOneEmail);
+  RUN(recipientsAreReadAndChecked);
+  RUN(closingCheckWithoutAnAnswerSavesNothing);
+  RUN(closingCheckInDemoIsMarked);
+  RUN(closingRequestRunsAfterTheLightsSettle);
   RUN(historyIsCreateOnly);
   RUN(newAlertIsComplete);
   RUN(alertUpdateTouchesOnlyWhatTheRulesAllow);

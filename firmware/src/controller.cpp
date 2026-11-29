@@ -54,6 +54,8 @@ lab::Median5 smokeMedian;
 lab::Monitor monitor;
 uint8_t problems = 0;
 uint8_t recoveries = 0;
+lab::ClosingCheck closing;
+bool closingPhotoWanted = false;
 uint32_t demoUntil = 0;  // in uptime seconds; 0: off
 uint32_t demoFrom = 0;
 int16_t demoStart = -1;
@@ -70,6 +72,17 @@ AbsenceRecord absences[MAX_ABSENCES];
 
 lab::Session today[lab::kMaxSessions];
 int todayCount = 0;
+int32_t cancelledDay = -1;
+char cancelledIds[MAX_CANCELLED][32];
+int cancelledCount = 0;
+
+bool cancelledToday(int32_t day, const char *id) {
+  if (day != cancelledDay || id[0] == '\0') return false;
+  for (int i = 0; i < cancelledCount; i++) {
+    if (strcmp(cancelledIds[i], id) == 0) return true;
+  }
+  return false;
+}
 int32_t todayDay = -1;
 bool todayStale = true;
 
@@ -92,8 +105,12 @@ uint32_t uptimeSeconds() { return static_cast<uint32_t>(esp_timer_get_time() / 1
 using lab::copyText;
 
 void writeOutputs() {
+  // A5: the lights stay on for the closing photo, never during an event.
+  const bool hold = closing.holdingLights(uptimeSeconds()) &&
+                    safety.state() == lab::SafetyState::Normal;
   for (int i = 0; i < lab::kSlots; i++) {
-    digitalWrite(OUTPUT_PINS[i], automation.on(i) ? HIGH : LOW);
+    const bool on = automation.on(i) || (hold && automation.kind(i) == lab::Kind::Light);
+    digitalWrite(OUTPUT_PINS[i], on ? HIGH : LOW);
   }
 }
 
@@ -248,7 +265,8 @@ void buildToday(int32_t day) {
   if (day < 0) return;
   const int weekday = (day + 3) % 7;  // 1 Jan 1970 was a Thursday
   for (int i = 0; i < weekCount && todayCount < lab::kMaxSessions; i++) {
-    if (week[i].day == weekday) today[todayCount++] = week[i].session;
+    if (week[i].day != weekday || cancelledToday(day, week[i].session.id)) continue;
+    today[todayCount++] = week[i].session;
   }
   if (booked.day != day) return;
   for (int i = 0; i < booked.count && todayCount < lab::kMaxSessions; i++) {
@@ -308,6 +326,16 @@ void decide() {
     absences[chosen].session = absence.session;
     absencesChanged = true;
   }
+  lab::ClosingCheck::Input closingIn;
+  closingIn.day = input.day;
+  closingIn.minute = input.minute;
+  closingIn.nowSeconds = input.nowSeconds;
+  closingIn.occupied = status.occupied;
+  closingIn.alarm = safety.state() != lab::SafetyState::Normal;
+  closingIn.sessions = today;
+  closingIn.sessionCount = todayCount;
+  closingIn.emptyWaitSeconds = status.demo ? CLOSING_DEMO_WAIT_S : CLOSING_WAIT_S;
+  if (closing.tick(closingIn)) closingPhotoWanted = true;
   writeOutputs();
 
   bool changed = status.safety != safety.state() || status.causes != safety.causes() ||
@@ -668,6 +696,8 @@ bool requestDemo(bool on, int16_t minute) {
   demoUntil = on ? uptimeSeconds() + DEMO_LASTS_S : 0;
   demoFrom = uptimeSeconds();
   demoStart = on ? minute : -1;
+  // So the closing check can be shown again in a demo.
+  if (on) closing.allowAgain();
   tickWanted = true;
   status.revision++;
   return true;
@@ -755,6 +785,20 @@ void controllerSetWeek(const WeekEntry *entries, int count) {
   weekChanged = todayStale = tickWanted = true;
 }
 
+void controllerSetCancelled(int32_t day, const char ids[][32], int count) {
+  Guard guard;
+  count = constrain(count, 0, MAX_CANCELLED);
+  if (day == cancelledDay && count == cancelledCount &&
+      memcmp(cancelledIds, ids, count * sizeof(cancelledIds[0])) == 0) {
+    return;
+  }
+  cancelledDay = day;
+  cancelledCount = count;
+  memset(cancelledIds, 0, sizeof(cancelledIds));
+  memcpy(cancelledIds, ids, count * sizeof(cancelledIds[0]));
+  todayStale = tickWanted = true;
+}
+
 void controllerSetBookings(int32_t day, const lab::Session *bookings, int count) {
   Guard guard;
   count = constrain(count, 0, MAX_BOOKINGS);
@@ -823,6 +867,19 @@ bool controllerTakePhotoRequest() {
   const bool wanted = photoWanted;
   photoWanted = false;
   return wanted;
+}
+
+bool controllerClosingPhotoRequest() {
+  Guard guard;
+  const bool wanted = closingPhotoWanted;
+  closingPhotoWanted = false;
+  return wanted;
+}
+
+void controllerClosingPhotoTaken() {
+  Guard guard;
+  closing.photoTaken();
+  tickWanted = true;  // the lights go back at the next step
 }
 
 void controllerSetLux(float lux) {

@@ -29,6 +29,16 @@ abstract class LabBackend {
     change,
   );
 
+  /// Cancels one class on one date ("2026-12-02"), with a reason, or puts it
+  /// back when [reason] is null. The board leaves a cancelled class out of
+  /// that day only: no early cooling, no "nobody came".
+  Future<void> setClassCancelled(
+    String date,
+    String entryId,
+    String? reason,
+    LabUser by,
+  );
+
   /// Fails if any of its half hours is already taken, or if it would take
   /// the person over [limitMinutes] for that day (null: no limit for them).
   ///

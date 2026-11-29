@@ -23,6 +23,8 @@ class _LabSettingsScreenState extends State<LabSettingsScreen> {
   late int _from = _lab.settings.openFromMinute;
   late int _to = _lab.settings.openToMinute;
   late int _limit = _lab.settings.bookingLimitMinutes;
+  late String? _semFrom = _lab.settings.semesterFrom;
+  late String? _semTo = _lab.settings.semesterTo;
   bool _busy = false;
 
   @override
@@ -35,6 +37,11 @@ class _LabSettingsScreenState extends State<LabSettingsScreen> {
 
   Future<void> _save() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
+    if (_semFrom != null &&
+        _semTo != null &&
+        _semTo!.compareTo(_semFrom!) < 0) {
+      return;
+    }
     setState(() => _busy = true);
     final saved = await runAction(
       context,
@@ -46,6 +53,9 @@ class _LabSettingsScreenState extends State<LabSettingsScreen> {
           openFromMinute: _from,
           openToMinute: _to,
           bookingLimitMinutes: _limit,
+          semesterFrom: _semFrom,
+          semesterTo: _semTo,
+          noSemester: _semFrom == null && _semTo == null,
         ),
       ),
       done: 'Laboratory details saved.',
@@ -94,6 +104,35 @@ class _LabSettingsScreenState extends State<LabSettingsScreen> {
     );
   }
 
+  Future<void> _pickDate({required bool start}) async {
+    final now = DateTime.now();
+    final current = start ? _semFrom : _semTo;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: current == null ? now : DateTime.parse(current),
+      firstDate: DateTime(now.year - 1),
+      lastDate: DateTime(now.year + 3),
+      helpText: start ? 'Semester starts' : 'Semester ends',
+    );
+    if (picked == null) return;
+    final key = LabTime.key(
+      DateTime.utc(picked.year, picked.month, picked.day),
+    );
+    setState(() => start ? _semFrom = key : _semTo = key);
+  }
+
+  Widget _dateButton(String label, String? key, {required bool start}) {
+    return OutlinedButton.icon(
+      onPressed: () => _pickDate(start: start),
+      icon: const Icon(Icons.event_outlined),
+      label: Text(
+        key == null
+            ? label
+            : '$label: ${LabTime.date(DateTime.parse('${key}T00:00:00Z'))}',
+      ),
+    );
+  }
+
   List<int> _limits() {
     final hours = {60, 120, 180, 240, 360, 480, _limit}..remove(0);
     return [...hours.toList()..sort(), 0];
@@ -118,6 +157,31 @@ class _LabSettingsScreenState extends State<LabSettingsScreen> {
               _hour('From', _from, (m) => _from = m),
               const SizedBox(height: 14),
               _hour('Until', _to, (m) => _to = m),
+              const SizedBox(height: 24),
+              const SectionHeader(title: 'Semester'),
+              _dateButton('Starts', _semFrom, start: true),
+              const SizedBox(height: 10),
+              _dateButton('Ends', _semTo, start: false),
+              if (_semFrom != null || _semTo != null)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: () => setState(() => _semFrom = _semTo = null),
+                    child: const Text('No semester dates'),
+                  ),
+                ),
+              if (_semFrom != null &&
+                  _semTo != null &&
+                  _semTo!.compareTo(_semFrom!) < 0)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    'The end is before the start.',
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ),
               const SizedBox(height: 24),
               const SectionHeader(title: 'Without approval'),
               DropdownButtonFormField<int>(

@@ -3,6 +3,7 @@
 #include <stdio.h>
 
 #include "../../lib/lab_core/src/lab_automation.h"
+#include "../../lib/lab_core/src/lab_closing.h"
 #include "../../lib/lab_core/src/lab_safety.h"
 #include "../../lib/lab_core/src/lab_schedule.h"
 
@@ -906,6 +907,88 @@ static void randomSequencesKeepTheSafetyPromises() {
   }
 }
 
+// A5: once, after the last session, once the room has stayed empty.
+static void closingCheckWaitsForTheLastSessionAndAnEmptyRoom() {
+  Session s[2] = {};
+  s[0].start = 9 * 60;
+  s[0].end = 11 * 60;
+  s[1].start = 14 * 60;
+  s[1].end = 16 * 60;
+  ClosingCheck c;
+  ClosingCheck::Input in = {};
+  in.day = 100;
+  in.minute = 12 * 60;  // between the two: not yet
+  in.nowSeconds = 1000;
+  in.sessions = s;
+  in.sessionCount = 2;
+  in.emptyWaitSeconds = 60;
+  for (int i = 0; i < 120; i++, in.nowSeconds++) CHECK(!c.tick(in));
+  in.minute = 16 * 60;  // after the last
+  in.occupied = true;
+  for (int i = 0; i < 120; i++, in.nowSeconds++) CHECK(!c.tick(in));
+  in.occupied = false;
+  int fired = 0;
+  for (int i = 0; i < 59; i++, in.nowSeconds++) fired += c.tick(in);
+  CHECK(fired == 0);
+  for (int i = 0; i < 600; i++, in.nowSeconds++) fired += c.tick(in);
+  CHECK(fired == 1);  // once a day
+  in.day = 101;
+  for (int i = 0; i < 120; i++, in.nowSeconds++) fired += c.tick(in);
+  CHECK(fired == 2);  // and again the next day
+}
+
+static void closingCheckHoldsTheLightsBriefly() {
+  Session s = {};
+  s.start = 9 * 60;
+  s.end = 10 * 60;
+  ClosingCheck c;
+  ClosingCheck::Input in = {};
+  in.day = 5;
+  in.minute = 11 * 60;
+  in.nowSeconds = 50;
+  in.sessions = &s;
+  in.sessionCount = 1;
+  in.emptyWaitSeconds = 10;
+  bool fired = false;
+  for (int i = 0; i < 20 && !fired; i++) fired = c.tick(in), in.nowSeconds++;
+  CHECK(fired);
+  CHECK(c.holdingLights(in.nowSeconds));
+  CHECK(!c.holdingLights(in.nowSeconds + kClosingHoldSeconds));  // never longer
+  c.photoTaken();
+  CHECK(!c.holdingLights(in.nowSeconds));
+}
+
+static void closingCheckSkipsAlarmsDaysWithoutClassesAndNoClock() {
+  Session s = {};
+  s.start = 9 * 60;
+  s.end = 10 * 60;
+  ClosingCheck c;
+  ClosingCheck::Input in = {};
+  in.day = 5;
+  in.minute = 11 * 60;
+  in.nowSeconds = 50;
+  in.sessions = &s;
+  in.sessionCount = 1;
+  in.emptyWaitSeconds = 10;
+  in.alarm = true;
+  int fired = 0;
+  for (int i = 0; i < 100; i++, in.nowSeconds++) fired += c.tick(in);
+  in.alarm = false;
+  in.sessionCount = 0;
+  for (int i = 0; i < 100; i++, in.nowSeconds++) fired += c.tick(in);
+  in.sessionCount = 1;
+  in.minute = -1;
+  for (int i = 0; i < 100; i++, in.nowSeconds++) fired += c.tick(in);
+  CHECK(fired == 0);
+  // A demo may show it again the same day.
+  in.minute = 11 * 60;
+  for (int i = 0; i < 100; i++, in.nowSeconds++) fired += c.tick(in);
+  CHECK(fired == 1);
+  c.allowAgain();
+  for (int i = 0; i < 100; i++, in.nowSeconds++) fired += c.tick(in);
+  CHECK(fired == 2);
+}
+
 int main() {
   RUN(warmupIgnoresSmoke);
   RUN(warmupStillSeesHeat);
@@ -975,6 +1058,9 @@ int main() {
   RUN(timesParse);
   RUN(oledLineFits);
   RUN(randomSequencesKeepTheSafetyPromises);
+  RUN(closingCheckWaitsForTheLastSessionAndAnEmptyRoom);
+  RUN(closingCheckHoldsTheLightsBriefly);
+  RUN(closingCheckSkipsAlarmsDaysWithoutClassesAndNoClock);
   printf("%d tests, %d checks, %d failures\n", tests, checks, failures);
   return failures == 0 ? 0 : 1;
 }

@@ -15,10 +15,15 @@ import '../theme/app_theme.dart';
 /// once for everyone. Others just read it. Nothing shows until there is a
 /// note, so Home never waits on it.
 class DailyInsightCard extends StatefulWidget {
-  const DailyInsightCard({super.key, this.preview});
+  const DailyInsightCard({
+    super.key,
+    this.preview,
+    this.previewStats = const {},
+  });
 
   /// A fixed note, for tests and the layout preview.
   final String? preview;
+  final Map<String, int> previewStats;
 
   @override
   State<DailyInsightCard> createState() => _DailyInsightCardState();
@@ -26,6 +31,7 @@ class DailyInsightCard extends StatefulWidget {
 
 class _DailyInsightCardState extends State<DailyInsightCard> {
   String? _text;
+  Map<String, int> _stats = const {};
   bool _writing = false;
 
   /// The day already looked at, so each day is tried once per app run.
@@ -44,14 +50,22 @@ class _DailyInsightCardState extends State<DailyInsightCard> {
       }
     }
     if (text == null && !_writing) return const SizedBox.shrink();
-    return _Note(text: text);
+    return _Note(
+      text: text,
+      stats: widget.preview != null ? widget.previewStats : _stats,
+    );
   }
 
   Future<void> _fetch(LabState lab, String day) async {
     try {
       final saved = await loadInsight(day);
       if (saved != null) {
-        if (mounted) setState(() => _text = saved.text);
+        if (mounted) {
+          setState(() {
+            _text = saved.text;
+            _stats = saved.stats;
+          });
+        }
         return;
       }
       final me = lab.me;
@@ -79,14 +93,32 @@ class _DailyInsightCardState extends State<DailyInsightCard> {
         health: lab.health,
         minutesRecordedYesterday: recorded,
       );
+      final stats = AiReports.dayStats(
+        today: today,
+        schedule: {
+          for (var d = 0; d < 7; d++)
+            d: lab.classesOn(today.add(Duration(days: d - today.weekday + 1))),
+        },
+        bookings: lab.bookings,
+        attendance: lab.attendance,
+        alerts: lab.alerts,
+        health: lab.health,
+        minutesRecordedYesterday: recorded,
+      );
       final answer = await GroqClient().askForJson(AiReports.dayPrompt(facts));
       final note = await saveInsightOnce(
         day,
         AiReports.dayInsight(answer),
+        stats: stats,
         byId: me.id,
         model: GroqClient.model,
       );
-      if (mounted) setState(() => _text = note.text);
+      if (mounted) {
+        setState(() {
+          _text = note.text;
+          _stats = note.stats;
+        });
+      }
     } catch (error) {
       // A nice-to-have: Home carries on without it.
       debugPrint("Today's note not written: $error");
@@ -97,10 +129,11 @@ class _DailyInsightCardState extends State<DailyInsightCard> {
 }
 
 class _Note extends StatelessWidget {
-  const _Note({required this.text});
+  const _Note({required this.text, required this.stats});
 
   /// Null while it is being written.
   final String? text;
+  final Map<String, int> stats;
 
   @override
   Widget build(BuildContext context) {
@@ -137,7 +170,11 @@ class _Note extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
+              if (stats.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                _Tiles(stats: stats),
+              ],
+              const SizedBox(height: 10),
               if (text == null)
                 Row(
                   children: [
@@ -162,6 +199,119 @@ class _Note extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// The day in pictures: one tile per number, coloured when it needs a look.
+class _Tiles extends StatelessWidget {
+  const _Tiles({required this.stats});
+
+  final Map<String, int> stats;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    const warn = Color(0xFFB3261E);
+    final online = stats['minutesOnlineYesterday'];
+    final tiles = <(IconData, String, String, Color)>[
+      (
+        Icons.school_outlined,
+        '${stats['classesToday'] ?? 0}',
+        'classes today',
+        scheme.primary,
+      ),
+      (
+        Icons.event_available_outlined,
+        '${stats['bookingsToday'] ?? 0}',
+        'bookings today',
+        const Color(0xFF00796B),
+      ),
+      (
+        Icons.local_fire_department_outlined,
+        '${stats['alarmsYesterday'] ?? 0}',
+        'alarms yesterday',
+        (stats['alarmsYesterday'] ?? 0) > 0 ? warn : AppTheme.muted(context),
+      ),
+      (
+        Icons.event_busy_outlined,
+        '${stats['noShowsYesterday'] ?? 0}',
+        'no-shows yesterday',
+        (stats['noShowsYesterday'] ?? 0) > 0
+            ? const Color(0xFFB26A00)
+            : AppTheme.muted(context),
+      ),
+      (
+        Icons.build_outlined,
+        '${stats['openProblems'] ?? 0}',
+        'problems open',
+        (stats['openProblems'] ?? 0) > 0
+            ? const Color(0xFFB26A00)
+            : AppTheme.muted(context),
+      ),
+      if (online != null)
+        (
+          Icons.wifi,
+          '${(online * 100 / 1440).round()}%',
+          'board online yesterday',
+          const Color(0xFF1565C0),
+        ),
+    ];
+    return LayoutBuilder(
+      builder: (context, c) {
+        final perRow = c.maxWidth >= 420 ? 3 : 2;
+        final width = (c.maxWidth - (perRow - 1) * 8) / perRow;
+        return Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final (icon, value, label, color) in tiles)
+              Container(
+                width: width,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Theme.of(context).colorScheme.surface,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: color.withValues(alpha: 0.14),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(icon, size: 19, color: color),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            value,
+                            style: const TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          Text(
+                            label,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTheme.label(context)
+                                .copyWith(fontSize: 12),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }

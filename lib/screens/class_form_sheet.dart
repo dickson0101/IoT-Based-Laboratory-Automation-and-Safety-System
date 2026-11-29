@@ -20,6 +20,7 @@ class ClassFormSheet extends StatefulWidget {
 
 class _ClassFormSheetState extends State<ClassFormSheet> {
   late final _subject = TextEditingController(text: widget.existing?.subject);
+  late final _code = TextEditingController(text: widget.existing?.code);
   late final _lecturer = TextEditingController(text: widget.existing?.lecturer);
   late final _group = TextEditingController(text: widget.existing?.group);
   late int _start =
@@ -31,6 +32,7 @@ class _ClassFormSheetState extends State<ClassFormSheet> {
   @override
   void dispose() {
     _subject.dispose();
+    _code.dispose();
     _lecturer.dispose();
     _group.dispose();
     super.dispose();
@@ -52,6 +54,7 @@ class _ClassFormSheetState extends State<ClassFormSheet> {
     }
     final existing = widget.existing;
     final group = _group.text.trim();
+    final code = _code.text.trim().toUpperCase();
     Navigator.of(context).pop(
       ScheduleEntry(
         id: existing?.id ?? 'sch-${DateTime.now().microsecondsSinceEpoch}',
@@ -62,6 +65,7 @@ class _ClassFormSheetState extends State<ClassFormSheet> {
         room: LabScope.of(context).settings.title,
         group: group.isEmpty ? null : group,
         enrolled: existing?.enrolled,
+        code: code.isEmpty ? null : code,
       ),
     );
   }
@@ -94,6 +98,16 @@ class _ClassFormSheetState extends State<ClassFormSheet> {
       children: [
         Hint('Repeats every ${LabTime.weekdays[widget.weekday]}.'),
         const SizedBox(height: 14),
+        TextField(
+          controller: _code,
+          maxLength: 16,
+          textCapitalization: TextCapitalization.characters,
+          decoration: const InputDecoration(
+            labelText: 'Course code (optional)',
+            hintText: 'e.g. EEE3013',
+          ),
+        ),
+        const SizedBox(height: 8),
         TextField(
           controller: _subject,
           maxLength: 60,

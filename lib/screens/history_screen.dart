@@ -1,6 +1,13 @@
-import 'package:flutter/material.dart';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+
+import '../data/daily_insight_store.dart';
 import '../data/reading_history.dart';
+import '../logic/history_export.dart';
 import '../logic/booking_policy.dart';
 import '../logic/history_buckets.dart';
 import '../logic/lab_time.dart';
@@ -55,6 +62,129 @@ class _HistoryScreenState extends State<HistoryScreen> {
 
   void _reload() => _records = _load();
 
+  final _chartKey = GlobalKey();
+
+  String get _fileStem {
+    final day = switch (_range) {
+      HistoryRange.day => _chosen == null ? 'day' : LabTime.key(_chosen!),
+      _ => LabTime.key(LabTime.wall(DateTime.now())),
+    };
+    return 'lab-${_metric.label.toLowerCase()}-${_range.name}-$day';
+  }
+
+  Future<void> _saveBytes(String name, Uint8List bytes, String mime) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await FilePicker.saveFile(
+        dialogTitle: 'Save',
+        fileName: name,
+        bytes: bytes,
+        mimeType: mime,
+      );
+    } catch (error) {
+      debugPrint('Not saved: $error');
+      showMessage(messenger, 'Could not save the file.');
+    }
+  }
+
+  /// The chart as it is on screen, sharp enough for slides.
+  Future<void> _savePicture() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final boundary =
+        _chartKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+    if (boundary == null) {
+      showMessage(messenger, 'There is no chart to save.');
+      return;
+    }
+    final image = await boundary.toImage(pixelRatio: 3);
+    final png = await image.toByteData(format: ui.ImageByteFormat.png);
+    if (png == null) return;
+    await _saveBytes('$_fileStem.png', png.buffer.asUint8List(), 'image/png');
+  }
+
+  Future<void> _saveReadings({required bool excel}) async {
+    final records = await _records;
+    final rows = HistoryExport.readingsRows(
+      bucketReadings(
+        records,
+        _range,
+        HistoryMetric.temperature,
+        now: DateTime.now(),
+      ),
+    );
+    await _saveBytes(
+      '$_fileStem.${excel ? 'xlsx' : 'csv'}',
+      excel
+          ? HistoryExport.excel('Readings', HistoryExport.readingsHeader, rows)
+          : HistoryExport.csv(HistoryExport.readingsHeader, rows),
+      excel
+          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          : 'text/csv',
+    );
+  }
+
+  Future<void> _saveNotes({required bool excel}) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final notes = await loadAllInsights();
+    if (notes.isEmpty) {
+      showMessage(messenger, 'No daily notes saved yet.');
+      return;
+    }
+    final rows = HistoryExport.notesRows(notes);
+    await _saveBytes(
+      'lab-daily-notes.${excel ? 'xlsx' : 'csv'}',
+      excel
+          ? HistoryExport.excel('Daily notes', HistoryExport.notesHeader, rows)
+          : HistoryExport.csv(HistoryExport.notesHeader, rows),
+      excel
+          ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+          : 'text/csv',
+    );
+  }
+
+  Future<void> _download() async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        Widget item(IconData icon, String title, String value) => ListTile(
+          leading: Icon(icon),
+          title: Text(title),
+          onTap: () => Navigator.of(sheetContext).pop(value),
+        );
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              item(Icons.image_outlined, 'Chart as a picture', 'png'),
+              item(Icons.table_chart_outlined, '$_rangeLabel as Excel', 'xlsx'),
+              item(Icons.description_outlined, '$_rangeLabel as CSV', 'csv'),
+              item(
+                Icons.auto_awesome_outlined,
+                'All daily notes as Excel',
+                'notes-xlsx',
+              ),
+              item(Icons.notes_outlined, 'All daily notes as CSV', 'notes-csv'),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+    switch (choice) {
+      case 'png':
+        await _savePicture();
+      case 'xlsx':
+        await _saveReadings(excel: true);
+      case 'csv':
+        await _saveReadings(excel: false);
+      case 'notes-xlsx':
+        await _saveNotes(excel: true);
+      case 'notes-csv':
+        await _saveNotes(excel: false);
+    }
+  }
+
   void _setRange(HistoryRange range) {
     if (range == HistoryRange.day) {
       _chooseDay();
@@ -93,6 +223,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
       appBar: AppBar(
         title: const Text('History & reports'),
         actions: [
+          IconButton(
+            onPressed: _download,
+            tooltip: 'Download',
+            icon: const Icon(Icons.download_outlined),
+          ),
           IconButton(
             onPressed: () => setState(_reload),
             tooltip: 'Refresh',
@@ -194,26 +329,29 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 }
                 return Column(
                   children: [
-                    SectionCard(
-                      title: _metric.label,
-                      action: Text(
-                        _rangeLabel,
-                        style: Theme.of(context).textTheme.bodySmall
-                            ?.copyWith(color: AppTheme.muted(context)),
-                      ),
-                      padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
-                      children: [
-                        _TrendChart(
-                          buckets: bucketReadings(
-                            records,
-                            _range,
-                            _metric,
-                            now: DateTime.now(),
-                          ),
-                          metric: _metric,
-                          range: _range,
+                    RepaintBoundary(
+                      key: _chartKey,
+                      child: SectionCard(
+                        title: _metric.label,
+                        action: Text(
+                          _rangeLabel,
+                          style: Theme.of(context).textTheme.bodySmall
+                              ?.copyWith(color: AppTheme.muted(context)),
                         ),
-                      ],
+                        padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
+                        children: [
+                          _TrendChart(
+                            buckets: bucketReadings(
+                              records,
+                              _range,
+                              _metric,
+                              now: DateTime.now(),
+                            ),
+                            metric: _metric,
+                            range: _range,
+                          ),
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 20),
                     _Summary(records: records, label: _rangeLabel),
@@ -232,6 +370,85 @@ class _HistoryScreenState extends State<HistoryScreen> {
       ),
     );
   }
+}
+
+/// Everything the board measured in one bar's stretch of time.
+Future<void> showBucketDetails(
+  BuildContext context,
+  HistoryBucket bucket,
+  HistoryRange range,
+) {
+  final records = bucket.records;
+  double? average(double? Function(DeviceReading) of) {
+    final values = [for (final r in records) ?of(r)];
+    return values.isEmpty
+        ? null
+        : values.reduce((a, b) => a + b) / values.length;
+  }
+
+  double? highest(double? Function(DeviceReading) of) {
+    final values = [for (final r in records) ?of(r)];
+    return values.isEmpty ? null : values.reduce((a, b) => a > b ? a : b);
+  }
+
+  String show(double? v, String unit, {int decimals = 0}) =>
+      v == null ? '—' : '${v.toStringAsFixed(decimals)}$unit';
+
+  final temp = average((r) => r.temperatureC);
+  final hot = highest((r) => r.temperatureC);
+  final humidity = average((r) => r.humidityPercent);
+  final light = average((r) => r.lightLux);
+  final smoke = average((r) => r.smokeMilliVolts.toDouble());
+  final smokeTop = highest((r) => r.smokeMilliVolts.toDouble());
+  final inUse = records.where((r) => r.radarPresent || r.pirMotion).length;
+  final length = range == HistoryRange.lastHour ? 5 : 60;
+  final start = bucket.label;
+
+  return showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    builder: (sheetContext) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              '$start · $length minutes',
+              style: Theme.of(sheetContext).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 8),
+            if (records.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Text('No records: the board was off or offline.'),
+              )
+            else
+              ...ruledList(sheetContext, [
+                DataRow2(
+                  label: 'Temperature',
+                  value:
+                      '${show(temp, ' °C', decimals: 1)} '
+                      '(up to ${show(hot, ' °C', decimals: 1)})',
+                ),
+                DataRow2(label: 'Humidity', value: show(humidity, '%')),
+                DataRow2(label: 'Light', value: show(light, ' lux')),
+                DataRow2(
+                  label: 'Smoke sensor',
+                  value:
+                      '${show(smoke, ' mV')} (up to ${show(smokeTop, ' mV')})',
+                ),
+                DataRow2(
+                  label: 'Someone in',
+                  value: '$inUse of ${records.length} min',
+                ),
+              ]),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 /// A short message in place of the chart.
@@ -301,9 +518,10 @@ class _Summary extends StatelessWidget {
             text: hot ? 'Danger' : 'Normal',
           ),
         ),
-        DataRow2(label: 'In use', value: _duration(inUse)),
+        DataRow2(label: 'Someone in', value: _duration(inUse)),
         DataRow2(label: 'Empty', value: _duration(records.length - inUse)),
-        DataRow2(label: 'Records', value: '${records.length}'),
+        // One record a minute while the board is on and connected.
+        DataRow2(label: 'Board online', value: _duration(records.length)),
       ]),
     );
   }
@@ -641,6 +859,8 @@ class _TrendChart extends StatelessWidget {
           // Shares and counts start at zero; temperature does not, and
           // plotting it from zero would flatten the whole series.
           baselineAtZero: metric != HistoryMetric.temperature,
+          startAtEnd: range == HistoryRange.today,
+          onTap: (i) => showBucketDetails(context, buckets[i], range),
         ),
         const SizedBox(height: 14),
         Divider(height: 1, color: AppTheme.line(context)),

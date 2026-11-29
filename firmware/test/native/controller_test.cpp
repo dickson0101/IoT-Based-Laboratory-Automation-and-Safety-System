@@ -60,6 +60,8 @@ static void boot() {
   todayStale = tickWanted = true;
   eventsChanged = absencesChanged = setupChanged = weekChanged = bookedChanged = false;
   photoWanted = motionSinceTick = false;
+  cancelledDay = -1;
+  cancelledCount = 0;
   outputsBegin();
   controllerBegin();
 }
@@ -492,8 +494,33 @@ static void fitsInNvs() {
          static_cast<unsigned>(all + largest));
 }
 
+// A class cancelled for today is not today's: no cooling, no record.
+static void cancelledClassIsLeftOutOfThatDayOnly() {
+  boot();
+  WeekEntry w[1];
+  memset(w, 0, sizeof(w));
+  const int32_t day = labDay(time(nullptr));
+  w[0].day = static_cast<uint8_t>((day + 3) % 7);
+  strcpy(w[0].session.id, "sch-1");
+  strcpy(w[0].session.title, "EEE3013");
+  w[0].session.start = 0;
+  w[0].session.end = 1439;
+  controllerSetWeek(w, 1);
+  run(2);
+  CHECK(todayCount == 1);
+  char ids[1][32] = {"sch-1"};
+  controllerSetCancelled(day, ids, 1);
+  run(2);
+  CHECK(todayCount == 0);
+  // Cancelled for another day: today keeps it.
+  controllerSetCancelled(day + 1, ids, 1);
+  run(2);
+  CHECK(todayCount == 1);
+}
+
 int main() {
   RUN(startsWithEverythingOff);
+  RUN(cancelledClassIsLeftOutOfThatDayOnly);
   RUN(occupancySwitchesOn);
   RUN(smokeCutsCoolingAndKeepsLights);
   RUN(alarmSurvivesPowerCut);

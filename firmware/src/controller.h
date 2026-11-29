@@ -8,6 +8,7 @@
 #include <Arduino.h>
 
 #include "lab_automation.h"
+#include "lab_closing.h"
 #include "lab_monitor.h"
 #include "lab_safety.h"
 #include "lab_text.h"
@@ -112,6 +113,10 @@ bool requestRoomCheck(const char *eventId, Outcome outcome, const char *by);
 void controllerSetDevices(const DeviceInfo devices[lab::kSlots]);
 void controllerSetSettings(const lab::AutomationSettings &settings);
 void controllerSetWeek(const WeekEntry *entries, int count);
+// Classes cancelled on one day (their timetable ids): left out of that day
+// only, so no early cooling and no "nobody came" for them.
+const int MAX_CANCELLED = 8;
+void controllerSetCancelled(int32_t day, const char ids[][32], int count);
 void controllerSetBookings(int32_t day, const lab::Session *bookings, int count);
 
 // The next thing waiting to be uploaded, and the receipt once it is.
@@ -122,6 +127,10 @@ void controllerAbsenceSaved(const AbsenceRecord &sent);
 
 // True once after an alarm begins, so the camera takes a picture right away.
 bool controllerTakePhotoRequest();
+// A5: true once a day, when the closing photo should be taken. The lights
+// are held on until controllerClosingPhotoTaken() or 20 seconds.
+bool controllerClosingPhotoRequest();
+void controllerClosingPhotoTaken();
 void controllerSetLux(float lux);
 
 bool clockIsSet();

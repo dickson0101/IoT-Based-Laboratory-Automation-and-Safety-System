@@ -697,6 +697,7 @@ describe('urgent lecturer (give to a lecturer)', () => {
 describe("today's note (A3)", () => {
   const note = (uid, extra = {}) => ({
     text: 'Quiet day yesterday. Two classes today.',
+    stats: { classesToday: 2, alarmsYesterday: 0 },
     createdAt: serverTimestamp(), byId: uid, model: 'openai/gpt-oss-120b', ...extra,
   });
   const day = labDate();
@@ -728,5 +729,65 @@ describe("today's note (A3)", () => {
     await assertFails(setDoc(ref(), note('tech', { text: 'x'.repeat(1201) })));
     await assertFails(setDoc(ref(), note('tech', { createdAt: Timestamp.now() })));
     await assertFails(setDoc(ref('today'), note('tech')));
+  });
+});
+
+describe('alarm message recipients (item 14)', () => {
+  const ref = (uid) => doc(as(uid), `${LAB}/private/notify`);
+  const list = (uid, extra = {}) => ({
+    emailOn: true, whatsappOn: true,
+    emails: ['a@example.test'], phones: ['60123456789'],
+    people: { tech: { email: true, whatsapp: true } },
+    updatedBy: people[uid].name, updatedAt: serverTimestamp(), ...extra,
+  });
+
+  test('only an administrator sets them; only they and the board read them', async () => {
+    await assertSucceeds(setDoc(ref('admin'), list('admin')));
+    await assertSucceeds(getDoc(ref('admin')));
+    await assertSucceeds(getDoc(ref('board')));
+    for (const uid of ['tech', 'lecturer', 'student']) {
+      await assertFails(getDoc(ref(uid)));
+      await assertFails(setDoc(ref(uid), list(uid)));
+    }
+    await assertFails(setDoc(ref('board'), list('board')));
+    await assertFails(deleteDoc(ref('admin')));
+  });
+
+  test('at most ten of each, no other fields, real name and time', async () => {
+    const six = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11'];
+    await assertFails(setDoc(ref('admin'), list('admin', { emails: six })));
+    await assertFails(setDoc(ref('admin'), list('admin', { phones: six })));
+    await assertFails(setDoc(ref('admin'), list('admin', { note: 'x' })));
+    await assertFails(setDoc(ref('admin'), list('admin', { updatedBy: 'Someone' })));
+    await assertFails(setDoc(ref('admin'), list('admin', { updatedAt: Timestamp.now() })));
+    await assertFails(setDoc(doc(as('admin'), `${LAB}/private/other`), list('admin')));
+  });
+
+  test('the board writes what the services answered on the alarm', async () => {
+    const alertPath = `${LAB}/alerts/ev9`;
+    await seed((db) => setDoc(doc(db, alertPath), {
+      schema: 2, category: 'safety', title: 'Smoke', stage: 'confirmed', receivedAt: Timestamp.now(),
+    }));
+    await assertSucceeds(updateDoc(doc(as('board'), alertPath),
+      { notify: { email: 'accepted', whatsapp: 'failed' } }));
+    await assertFails(updateDoc(doc(as('tech'), alertPath), { notify: { email: 'accepted' } }));
+  });
+});
+
+describe('semester dates', () => {
+  const ref = (uid) => doc(as(uid), `${LAB}/settings/lab`);
+
+  test('an administrator sets them as dates, or clears them', async () => {
+    await assertSucceeds(setDoc(ref('admin'), { semesterFrom: '2026-09-01', semesterTo: '2026-12-20' }));
+    await assertSucceeds(setDoc(ref('admin'), { semesterFrom: null, semesterTo: null }));
+    await assertFails(setDoc(ref('admin'), { semesterFrom: 'next Monday' }));
+    await assertFails(setDoc(ref('tech'), { semesterFrom: '2026-09-01' }));
+  });
+
+  test('staff cancel one class on one day in the timetable', async () => {
+    const cancel = { date: '2026-12-02', ids: ['class-1'], classes: { 'class-1': { reason: 'Leave', by: 'Tom Tech' } } };
+    await assertSucceeds(setDoc(doc(as('tech'), `${LAB}/timetable/cancel-2026-12-02`), cancel));
+    await assertFails(setDoc(doc(as('lecturer'), `${LAB}/timetable/cancel-2026-12-03`), cancel));
+    await assertSucceeds(getDoc(doc(as('board'), `${LAB}/timetable/cancel-2026-12-02`)));
   });
 });

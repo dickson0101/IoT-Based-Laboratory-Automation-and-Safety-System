@@ -683,7 +683,10 @@ void main() {
       );
       await tester.tap(find.byTooltip('Add class'));
       await settle(tester);
-      await tester.enterText(find.byType(TextField).first, 'Robotics');
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Subject'),
+        'Robotics',
+      );
       await tapText(tester, 'Add class');
       expect(find.text('Booked already'), findsOneWidget);
       expect(backend.writes, isEmpty);

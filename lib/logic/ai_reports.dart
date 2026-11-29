@@ -152,6 +152,41 @@ $facts''';
     ].join('\n');
   }
 
+  /// The same day in numbers, for the tiles on Home and the History file.
+  static Map<String, int> dayStats({
+    required DateTime today,
+    required Map<int, List<ScheduleEntry>> schedule,
+    required List<Booking> bookings,
+    required List<AttendanceItem> attendance,
+    required List<AlertItem> alerts,
+    required List<HealthItem> health,
+    int? minutesRecordedYesterday,
+  }) {
+    final yesterdayKey = LabTime.key(today.subtract(const Duration(days: 1)));
+    final todayKey = LabTime.key(today);
+    bool onDay(DateTime moment, String key) =>
+        LabTime.key(LabTime.wall(moment)) == key;
+    return {
+      'classesToday': (schedule[today.weekday - 1] ?? const []).length,
+      'bookingsToday': bookings.where((b) => b.date == todayKey).length,
+      'alarmsYesterday': alerts
+          .where(
+            (a) => !a.demo && !a.isLegacy && onDay(a.occurredAt, yesterdayKey),
+          )
+          .length,
+      'noShowsYesterday': attendance
+          .where(
+            (a) =>
+                a.date == yesterdayKey &&
+                !a.demo &&
+                a.result == AttendanceResult.noShow,
+          )
+          .length,
+      'openProblems': health.where((h) => h.open).length,
+      'minutesOnlineYesterday': ?minutesRecordedYesterday,
+    };
+  }
+
   static String dayPrompt(String facts) => '''
 You write the short daily note at the top of a university teaching laboratory's app, read by lab staff. Use ONLY the facts below; never invent numbers, names or events. Do not talk about money or electricity cost.
 

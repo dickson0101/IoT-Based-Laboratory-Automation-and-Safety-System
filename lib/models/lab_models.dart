@@ -41,10 +41,21 @@ class ScheduleEntry {
     required this.room,
     this.group,
     this.enrolled,
+    this.code,
   });
 
   final String id;
   final String subject;
+
+  /// The course code, e.g. "EEE3013"; null when none was given.
+  final String? code;
+
+  /// The code when there is one, else the subject: short enough for the
+  /// week grid and the board's screen.
+  String get shortName => switch (code) {
+    final c? when c.isNotEmpty => c,
+    _ => subject,
+  };
   final String startTime;
   final String endTime;
   final String lecturer;
@@ -68,6 +79,7 @@ class ScheduleEntry {
     String? room,
     String? group,
     int? enrolled,
+    String? code,
   }) {
     return ScheduleEntry(
       id: id,
@@ -78,6 +90,7 @@ class ScheduleEntry {
       room: room ?? this.room,
       group: group ?? this.group,
       enrolled: enrolled ?? this.enrolled,
+      code: code ?? this.code,
     );
   }
 }

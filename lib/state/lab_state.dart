@@ -80,6 +80,7 @@ class LabState extends ChangeNotifier {
     alerts = const [];
     _devices = const [];
     schedule = const {};
+    cancelled = const {};
     scheduleLoaded = false;
     bookings = const [];
     bookingsLoaded = false;
@@ -476,6 +477,26 @@ class LabState extends ChangeNotifier {
     );
   }
 
+  /// Moves a weekly class to another day and time in one change, so it is
+  /// never in both places or in neither.
+  Future<String?> moveClass(int fromDay, int toDay, ScheduleEntry moved) {
+    if (!isStaff) return _refuse();
+    return _save(
+      (b) => b.editTimetable((week) {
+        final next = {
+          for (final e in week.entries)
+            e.key: [
+              for (final c in e.value)
+                if (c.id != moved.id) c,
+            ],
+        };
+        next[toDay] = [...?next[toDay], moved]..sort(_byStart);
+        if (fromDay != toDay) next[fromDay] = [...?next[fromDay]];
+        return next;
+      }),
+    );
+  }
+
   Future<String?> removeClass(int day, String id) {
     if (!isStaff) return _refuse();
     return _save(
@@ -488,6 +509,44 @@ class LabState extends ChangeNotifier {
           ],
         },
       ),
+    );
+  }
+
+  /// The weekly classes on [day]: none outside the semester.
+  List<ScheduleEntry> classesOn(DateTime day) =>
+      settings.inSemester(LabTime.key(day))
+      ? schedule[day.weekday - 1] ?? const []
+      : const [];
+
+  /// Date ("2026-12-02") -> class id -> why it is cancelled that day.
+  Map<String, Map<String, String>> cancelled = const {};
+
+  void applyCancellations(Map<String, Map<String, String>> next) {
+    cancelled = next;
+    notifyListeners();
+  }
+
+  /// Why [entry] does not happen on [day], or null when it does.
+  String? cancelReason(DateTime day, ScheduleEntry entry) =>
+      cancelled[LabTime.key(day)]?[entry.id];
+
+  Future<String?> cancelClass(
+    DateTime day,
+    ScheduleEntry entry,
+    String reason,
+  ) {
+    final me = this.me;
+    if (!isStaff || me == null) return _refuse();
+    return _save(
+      (b) => b.setClassCancelled(LabTime.key(day), entry.id, reason.trim(), me),
+    );
+  }
+
+  Future<String?> restoreClass(DateTime day, ScheduleEntry entry) {
+    final me = this.me;
+    if (!isStaff || me == null) return _refuse();
+    return _save(
+      (b) => b.setClassCancelled(LabTime.key(day), entry.id, null, me),
     );
   }
 
@@ -584,7 +643,7 @@ class LabState extends ChangeNotifier {
   ]..sort((a, b) => a.start.compareTo(b.start));
 
   List<RoomSession> _classesOn(DateTime day) => [
-    for (final e in schedule[day.weekday - 1] ?? const <ScheduleEntry>[])
+    for (final e in classesOn(day))
       if (TimetableCsv.minutesOf(e.startTime) case final start?)
         if (TimetableCsv.minutesOf(e.endTime) case final end?)
           RoomSession(e.subject, start, end, e.lecturer, isBooking: false),

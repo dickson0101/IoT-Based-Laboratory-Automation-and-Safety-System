@@ -164,6 +164,17 @@ class _AlertReportScreenState extends State<AlertReportScreen> {
       if (event.closedAt case final time?) ('Closed', at(time)),
       if (event.checkedBy case final name?) ('Room checked by', name),
       if (event.outcome case final outcome?) ('It was', outcome.label),
+      // Only what the services answered the board: never "delivered".
+      if (event.emailResult case final r?)
+        (
+          'Email',
+          r == 'accepted' ? 'Accepted by EmailJS' : 'Failed after 3 tries',
+        ),
+      if (event.whatsappResult case final r?)
+        (
+          'WhatsApp',
+          r == 'accepted' ? 'Accepted by UltraMsg' : 'Failed after 3 tries',
+        ),
       if (event.demo) ('Demo', 'Not counted'),
     ];
 

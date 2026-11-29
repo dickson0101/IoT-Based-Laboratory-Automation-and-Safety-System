@@ -82,5 +82,22 @@ const uint32_t DEMO_HEALTH_EVERY_MS = 2000;
 // otherwise), so a pulled wire shows within about 10 seconds.
 const uint32_t DEMO_SILENT_MS = 8000;
 
+// A5 closing check: how long the room must stay empty after the last class
+// or booking before the photo; and the AI's time to answer.
+const uint32_t CLOSING_WAIT_S = 60;
+const uint32_t CLOSING_DEMO_WAIT_S = 10;
+const uint32_t VISION_TIMEOUT_MS = 20000;
+// The lights need a moment, and the camera's exposure too, before the photo.
+const uint32_t CLOSING_SETTLE_MS = 3000;
+// Groq's only free model that looks at photos (a preview model in 2026-11).
+#define GROQ_VISION_MODEL "qwen/qwen3.8-27b"
+
+// Alarm messages (item 14): each message, each channel, at most this many
+// tries, this far apart. Older alarms (after a restart) are not sent.
+const int NOTIFY_TRIES = 3;
+const uint32_t NOTIFY_RETRY_MS = 30000;
+const uint32_t NOTIFY_MAX_AGE_S = 6 * 3600;
+const int NOTIFY_MAX_TO = 10;  // recipients per channel
+
 const int32_t LAB_UTC_OFFSET_S = 8 * 3600;
 const time_t CLOCK_IS_SET_AFTER = 1700000000;

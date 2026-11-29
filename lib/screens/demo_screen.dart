@@ -39,12 +39,6 @@ class _DemoScreenState extends State<DemoScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           children: [
-            const Text(
-              'Automation waits 20 seconds instead of 15 minutes, and the '
-              'board updates the app every second instead of every 15. '
-              'Safety times do not change. It switches itself off after 10 '
-              'minutes, so the free daily database limit is not used up.',
-            ),
             const SizedBox(height: 20),
             if (active) ...[
               Text(
@@ -102,7 +96,7 @@ class _DemoScreenState extends State<DemoScreen> {
             ],
             const SizedBox(height: 28),
             Text(
-              'What the system does, and how to show it',
+              'Functions to show',
               style: Theme.of(context).textTheme.titleMedium,
             ),
             const SizedBox(height: 8),
@@ -116,87 +110,20 @@ class _DemoScreenState extends State<DemoScreen> {
 
 /// One thing the system does, and what to do in front of an audience to
 /// show it.
-typedef _Step = ({IconData icon, String title, String how});
+typedef _Step = ({IconData icon, String title});
 
 const List<_Step> _guide = [
-  (
-    icon: Icons.local_fire_department_outlined,
-    title: 'Smoke alarm',
-    how:
-        'Let a little gas out of an unlit lighter next to the smoke sensor '
-        "for 2 seconds. The phone turns red; press \"I'll handle it\". Safety "
-        'is never shortened by demo mode.',
-  ),
-  (
-    icon: Icons.lightbulb_outline,
-    title: 'Lights follow people',
-    how:
-        'Stand in front of the box: the lights come on and the radar or PIR '
-        'cell on Home lights up. Step away: they go off after 20 seconds. '
-        'Switch the fan off first, because the radar sees a running fan as '
-        'a person.',
-  ),
-  (
-    icon: Icons.ac_unit,
-    title: 'Cooling before a class',
-    how:
-        'Start demo mode pretending it is 7:45 am. Cooling starts before the '
-        'first class; the lights wait until someone is in.',
-  ),
-  (
-    icon: Icons.touch_app_outlined,
-    title: 'Control from the phone',
-    how:
-        'On Home, tap a light tile. The LED in the box follows within about '
-        '10 seconds.',
-  ),
-  (
-    icon: Icons.videocam_outlined,
-    title: 'Room camera',
-    how:
-        "Open the Camera page. On the lab's Wi-Fi it is live; elsewhere it "
-        'shows the latest photo and when it was taken.',
-  ),
-  (
-    icon: Icons.health_and_safety_outlined,
-    title: 'A sensor stops working',
-    how:
-        'In demo mode, pull out only the middle (data) wire of the '
-        'temperature sensor. Home and Alerts show it at once, and within '
-        'about 10 seconds Equipment health has a demo record. Push the wire '
-        'back in: the board marks the record fixed by itself and keeps it.',
-  ),
-  (
-    icon: Icons.event_available_outlined,
-    title: 'Booking the lab',
-    how:
-        'On Schedule, choose a free time and book it. The board shows the '
-        'booking on its screen.',
-  ),
-  (
-    icon: Icons.document_scanner_outlined,
-    title: 'Timetable from a photo (AI)',
-    how:
-        'On Schedule, tap the menu and Import from photo. Photograph a '
-        'printed timetable straight on. Check each class it read, fix or '
-        'remove any mistake, then Add.',
-  ),
-  (
-    icon: Icons.edit_note,
-    title: 'Alarm report written by AI',
-    how:
-        'After the smoke alarm above, press Room checked. Open it in Alerts '
-        'and press Draft with AI: the app works out the times, AI only '
-        'writes them up. Read it, change it, then save.',
-  ),
-  (
-    icon: Icons.auto_awesome_outlined,
-    title: "Today's note (AI)",
-    how:
-        'Open the app as staff for the first time in a day: Home shows a '
-        'short note on yesterday and today, written once from the records '
-        'and the same for everyone.',
-  ),
+  (icon: Icons.local_fire_department_outlined, title: 'Smoke alarm'),
+  (icon: Icons.lightbulb_outline, title: 'Lights follow people'),
+  (icon: Icons.ac_unit, title: 'Cooling before a class'),
+  (icon: Icons.touch_app_outlined, title: 'Control from the phone'),
+  (icon: Icons.videocam_outlined, title: 'Room camera'),
+  (icon: Icons.health_and_safety_outlined, title: 'A sensor stops working'),
+  (icon: Icons.event_available_outlined, title: 'Booking the lab'),
+  (icon: Icons.document_scanner_outlined, title: 'Timetable from a photo (AI)'),
+  (icon: Icons.edit_note, title: 'Alarm report written by AI'),
+  (icon: Icons.nightlight_outlined, title: 'Closing check (AI)'),
+  (icon: Icons.auto_awesome_outlined, title: "Today's note (AI)"),
 ];
 
 class _GuideRow extends StatelessWidget {
@@ -217,11 +144,7 @@ class _GuideRow extends StatelessWidget {
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(step.title, style: theme.textTheme.titleSmall),
-                const SizedBox(height: 2),
-                Text(step.how, style: theme.textTheme.bodyMedium),
-              ],
+              children: [Text(step.title, style: theme.textTheme.titleSmall)],
             ),
           ),
         ],

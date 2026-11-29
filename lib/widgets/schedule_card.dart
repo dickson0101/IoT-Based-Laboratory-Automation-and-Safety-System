@@ -17,9 +17,25 @@ class ScheduleCard extends StatelessWidget {
     this.isNow = false,
     this.onEdit,
     this.onDelete,
+    this.cancelReason,
+    this.onCancelDay,
+    this.onRestore,
+    this.onMove,
   });
 
+  /// Moves the class to another free time, every week (staff).
+  final VoidCallback? onMove;
+
   final ScheduleEntry entry;
+
+  /// Set when this class does not happen on the day shown.
+  final String? cancelReason;
+
+  /// Cancels it for the day shown (staff).
+  final VoidCallback? onCancelDay;
+
+  /// Puts back a class cancelled for the day shown (staff).
+  final VoidCallback? onRestore;
   final int preparationMinutes;
 
   /// True only for today's class that is on at this moment.
@@ -91,7 +107,23 @@ class ScheduleCard extends StatelessWidget {
                         ),
                       ),
                     ),
-                  Text(entry.subject, style: theme.textTheme.titleSmall),
+                  if (entry.code case final code? when code.isNotEmpty)
+                    Text(
+                      code,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                  Text(
+                    entry.subject,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      decoration: cancelReason == null
+                          ? null
+                          : TextDecoration.lineThrough,
+                    ),
+                  ),
                   if (who.isNotEmpty) ...[
                     const SizedBox(height: 2),
                     Text(
@@ -100,10 +132,41 @@ class ScheduleCard extends StatelessWidget {
                     ),
                   ],
                   const SizedBox(height: 6),
-                  Text(
-                    'Cooling starts $preparationMinutes min before',
-                    style: theme.textTheme.bodySmall?.copyWith(color: muted),
-                  ),
+                  if (cancelReason case final reason?) ...[
+                    Text(
+                      reason.isEmpty
+                          ? 'Cancelled this day'
+                          : 'Cancelled this day: $reason',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: scheme.error,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (onRestore != null)
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          alignment: Alignment.centerLeft,
+                        ),
+                        onPressed: onRestore,
+                        child: const Text('Undo'),
+                      ),
+                  ] else ...[
+                    Text(
+                      'Cooling starts $preparationMinutes min before',
+                      style: theme.textTheme.bodySmall?.copyWith(color: muted),
+                    ),
+                    if (onCancelDay != null)
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          alignment: Alignment.centerLeft,
+                        ),
+                        onPressed: onCancelDay,
+                        icon: const Icon(Icons.event_busy_outlined, size: 18),
+                        label: const Text('Cancel this day'),
+                      ),
+                  ],
                 ],
               ),
             ),
@@ -115,6 +178,13 @@ class ScheduleCard extends StatelessWidget {
                     onPressed: onEdit,
                     icon: const Icon(Icons.edit_outlined, size: 20),
                     tooltip: 'Edit',
+                    color: muted,
+                  ),
+                if (onMove != null)
+                  IconButton(
+                    onPressed: onMove,
+                    icon: const Icon(Icons.open_with, size: 20),
+                    tooltip: 'Move',
                     color: muted,
                   ),
                 if (onDelete != null)

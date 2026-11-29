@@ -8,9 +8,8 @@ class FoundText {
   final double left, top, right, bottom;
 }
 
-/// The classes read from a photo, as rows in the CSV column order
-/// (day, start, end, subject, lecturer, group), plus anything the reader
-/// was unsure of.
+/// The classes read from a photo, as rows: day, start, end, subject,
+/// lecturer, group, code; plus anything the reader was unsure of.
 class PhotoTimetable {
   const PhotoTimetable(this.rows, this.note);
 
@@ -70,11 +69,11 @@ Work out every class. A timetable is usually a grid: days down one side and time
 - Lines directly below a class with a similar x range (lecturer, group, room) belong to that class.
 
 Answer with JSON only, in exactly this form:
-{"classes":[{"day":"Monday","start":"09:00","end":"11:00","subject":"Embedded Systems","lecturer":"Dr. Irene","group":"ES-3A"}],"note":""}
+{"classes":[{"day":"Monday","start":"09:00","end":"11:00","code":"EEE3013","subject":"Embedded Systems","lecturer":"Dr. Irene","group":"ES-3A"}],"note":""}
 
 Rules:
 - day is the full English day name.
-- Keep a course code with its subject, e.g. "EEE3013 Embedded Systems".
+- code is the course code (letters and digits like EEE3013) when shown, else "". Keep it out of subject.
 - start and end are 24-hour HH:MM.
 - lecturer and group are "" when the timetable does not show them. Never invent a name.
 - Leave out anything that is not a class (titles, breaks, lunch, legends).
@@ -108,6 +107,7 @@ $layout''';
               cell(c['subject']),
               cell(c['lecturer']),
               cell(c['group']),
+              cell(c['code']).toUpperCase(),
             ],
     ];
     final note = cell(json['note']);

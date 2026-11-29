@@ -1,22 +1,40 @@
+import 'dart:convert';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../data/app_auth.dart';
+import '../data/groq_client.dart';
+import '../data/sheet_file.dart';
+import '../data/timetable_photo_reader.dart';
+import '../logic/people_import.dart';
 import '../models/lab_models.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/action_feedback.dart';
 import '../widgets/ui_kit.dart';
+import 'people_import_screen.dart';
 
-/// Who has access to this laboratory. Only administrators change it; nobody
-/// can give themselves a profile.
+/// Who has access to this laboratory, by role. Only administrators change
+/// it; nobody can give themselves a profile. People can be added one by one,
+/// or many at once from a CSV or Excel file or a photo of a printed list.
 class PeopleScreen extends StatelessWidget {
   const PeopleScreen({super.key});
 
-  void _edit(BuildContext context, {LabUser? user}) {
+  static const _tabs = [
+    UserRole.administrator,
+    UserRole.viewer,
+    UserRole.technician,
+    UserRole.student,
+  ];
+
+  void _edit(BuildContext context, {LabUser? user, UserRole? role}) {
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (_) => _UserForm(user: user),
+      builder: (_) => _UserForm(user: user, initialRole: role),
     );
   }
 
@@ -38,41 +56,232 @@ class PeopleScreen extends StatelessWidget {
     );
   }
 
+  Future<void> _check(BuildContext context, List<PersonRow> rows) async {
+    final messenger = ScaffoldMessenger.of(context);
+    if (rows.isEmpty) {
+      showMessage(messenger, 'Nobody was found.');
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute<int>(builder: (_) => PeopleImportScreen(rows: rows)),
+    );
+  }
+
+  Future<void> _fromFile(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final List<PersonRow> rows;
+    try {
+      final file = await FilePicker.pickFile(
+        dialogTitle: 'Choose a CSV or Excel file',
+        type: FileType.custom,
+        allowedExtensions: const ['csv', 'xlsx'],
+      );
+      if (file == null) return;
+      final bytes = await file.readAsBytes();
+      rows = PeopleImport.fromTable(
+        readSheet(bytes, excel: file.name.toLowerCase().endsWith('.xlsx')),
+      );
+    } catch (error) {
+      debugPrint('People file not read: $error');
+      showMessage(messenger, 'Could not read the file.');
+      return;
+    }
+    if (context.mounted) await _check(context, rows);
+  }
+
+  Future<void> _fromPhoto(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    if (kIsWeb) {
+      showMessage(messenger, 'Adding from a photo works in the phone app.');
+      return;
+    }
+    if (!GroqClient.configured) {
+      showMessage(messenger, 'AI is not set up in this app.');
+      return;
+    }
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Take a photo of the list'),
+              onTap: () => Navigator.of(sheetContext).pop(ImageSource.camera),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Choose a picture or screenshot'),
+              onTap: () => Navigator.of(sheetContext).pop(ImageSource.gallery),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (source == null || !context.mounted) return;
+    final picture = await ImagePicker().pickImage(
+      source: source,
+      maxWidth: 2400,
+      imageQuality: 90,
+    );
+    if (picture == null || !context.mounted) return;
+    final navigator = Navigator.of(context);
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const PopScope(
+        canPop: false,
+        child: AlertDialog(
+          content: Row(
+            children: [
+              CircularProgressIndicator(),
+              SizedBox(width: 20),
+              Expanded(child: Text('Reading the list…')),
+            ],
+          ),
+        ),
+      ),
+    );
+    List<PersonRow>? rows;
+    String? failure;
+    try {
+      final layout = await readPhotoLayout(picture.path);
+      rows = PeopleImport.fromAnswer(
+        await GroqClient().askForJson(PeopleImport.prompt(layout)),
+      );
+    } on GroqException catch (e) {
+      failure = e.message;
+    } on FormatException {
+      failure = 'The AI answer could not be read. Try again.';
+    }
+    navigator.pop();
+    if (!context.mounted) return;
+    if (rows == null) {
+      showMessage(messenger, failure ?? 'The photo could not be read.');
+      return;
+    }
+    await _check(context, rows);
+  }
+
+  Future<void> _template(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await FilePicker.saveFile(
+        dialogTitle: 'Save template',
+        fileName: 'people-template.csv',
+        bytes: utf8.encode(PeopleImport.template()),
+        mimeType: 'text/csv',
+      );
+    } catch (error) {
+      debugPrint('Template not saved: $error');
+      showMessage(messenger, 'Could not save the file.');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final lab = LabScope.of(context);
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('People'),
-        actions: [
-          if (lab.isAdmin)
-            IconButton(
-              onPressed: () => _edit(context),
-              icon: const Icon(Icons.person_add_alt),
-              tooltip: 'Add person',
-            ),
-        ],
-      ),
-      body: SafeArea(
-        top: false,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-          children: [
-            for (final user in lab.users)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: _PersonCard(
-                  user: user,
-                  isMe: user.id == lab.me?.id,
-                  onEdit: lab.isAdmin ? () => _edit(context, user: user) : null,
-                  onRemove: lab.isAdmin && user.id != lab.me?.id
-                      ? () => _remove(context, user)
-                      : null,
+    return DefaultTabController(
+      length: _tabs.length,
+      child: Builder(
+        builder: (context) => Scaffold(
+          appBar: AppBar(
+            title: const Text('People'),
+            actions: [
+              if (lab.isAdmin)
+                IconButton(
+                  onPressed: () => _edit(
+                    context,
+                    role: _tabs[DefaultTabController.of(context).index],
+                  ),
+                  icon: const Icon(Icons.person_add_alt),
+                  tooltip: 'Add person',
                 ),
-              ),
-            if (lab.users.isEmpty) const Text('Loading people.'),
-          ],
+            ],
+            bottom: TabBar(
+              isScrollable: true,
+              tabAlignment: TabAlignment.start,
+              tabs: [
+                for (final role in _tabs)
+                  Tab(
+                    text:
+                        '${roleTab(role)} '
+                        '${lab.users.where((u) => u.role == role).length}',
+                  ),
+              ],
+            ),
+          ),
+          body: SafeArea(
+            top: false,
+            child: TabBarView(
+              children: [
+                for (final role in _tabs)
+                  ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                    children: [
+                      if (lab.isAdmin) ...[
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            FilledButton.tonalIcon(
+                              onPressed: () => _edit(context, role: role),
+                              icon: const Icon(Icons.person_add_alt),
+                              label: Text('Add ${roleTab(role).toLowerCase()}'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () => _fromFile(context),
+                              icon: const Icon(Icons.upload_file_outlined),
+                              label: const Text('CSV / Excel'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () => _fromPhoto(context),
+                              icon: const Icon(Icons.document_scanner_outlined),
+                              label: const Text('From a photo'),
+                            ),
+                            TextButton.icon(
+                              onPressed: () => _template(context),
+                              icon: const Icon(Icons.description_outlined),
+                              label: const Text('Template'),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                      ],
+                      for (final user in lab.users)
+                        if (user.role == role)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: _PersonCard(
+                              user: user,
+                              isMe: user.id == lab.me?.id,
+                              onEdit: lab.isAdmin
+                                  ? () => _edit(context, user: user)
+                                  : null,
+                              onRemove: lab.isAdmin && user.id != lab.me?.id
+                                  ? () => _remove(context, user)
+                                  : null,
+                            ),
+                          ),
+                      if (lab.users.isEmpty)
+                        const Text('Loading people.')
+                      else if (!lab.users.any((u) => u.role == role))
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 24),
+                          child: Text(
+                            'No ${roleTab(role).toLowerCase()} yet.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: AppTheme.muted(context)),
+                          ),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -158,9 +367,12 @@ class _PersonCard extends StatelessWidget {
 
 /// Add or edit one person.
 class _UserForm extends StatefulWidget {
-  const _UserForm({this.user});
+  const _UserForm({this.user, this.initialRole});
 
   final LabUser? user;
+
+  /// For someone new: the role of the tab it was opened from.
+  final UserRole? initialRole;
 
   @override
   State<_UserForm> createState() => _UserFormState();
@@ -174,7 +386,8 @@ class _UserFormState extends State<_UserForm> {
   final _password = TextEditingController();
 
   // The least access, unless someone chooses more.
-  late UserRole _role = widget.user?.role ?? UserRole.student;
+  late UserRole _role =
+      widget.user?.role ?? widget.initialRole ?? UserRole.student;
 
   /// The sign-in made on an earlier try, so a retry does not make it again.
   ({String id, String email})? _created;

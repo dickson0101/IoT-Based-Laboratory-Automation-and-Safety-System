@@ -86,6 +86,8 @@ class AlertItem {
     this.acknowledgedAt,
     this.report,
     this.demo = false,
+    this.emailResult,
+    this.whatsappResult,
   });
 
   final String id;
@@ -110,6 +112,11 @@ class AlertItem {
   final DateTime? acknowledgedAt;
   final String? report;
   final bool demo;
+
+  /// What the email and WhatsApp services answered the board: "accepted"
+  /// or "failed"; null when nothing was sent on that channel.
+  final String? emailResult;
+  final String? whatsappResult;
 
   bool get isLegacy => stage == AlertStage.legacy;
 
@@ -137,7 +144,24 @@ class LabSettings {
     this.bookingLimitMinutes = 120,
     this.smokeAlarmMv = 1200,
     this.heatAlarmC = 45,
+    this.semesterFrom,
+    this.semesterTo,
   });
+
+  /// The semester, "2026-09-01" to "2026-12-20", both days included. The
+  /// timetable repeats every week only between them; null: no dates set,
+  /// so it always does.
+  final String? semesterFrom;
+  final String? semesterTo;
+
+  /// Whether the weekly timetable applies on [dayKey] ("2026-12-02").
+  bool inSemester(String dayKey) {
+    final from = semesterFrom;
+    final to = semesterTo;
+    if (from != null && dayKey.compareTo(from) < 0) return false;
+    if (to != null && dayKey.compareTo(to) > 0) return false;
+    return true;
+  }
 
   /// The limits the board keeps to whatever is saved (lab_safety.h), so no
   /// setting can switch an alarm off.
@@ -181,6 +205,9 @@ class LabSettings {
     int? bookingLimitMinutes,
     int? smokeAlarmMv,
     int? heatAlarmC,
+    String? semesterFrom,
+    String? semesterTo,
+    bool noSemester = false,
   }) => LabSettings(
     name: name ?? this.name,
     building: building ?? this.building,
@@ -192,6 +219,8 @@ class LabSettings {
     bookingLimitMinutes: bookingLimitMinutes ?? this.bookingLimitMinutes,
     smokeAlarmMv: smokeAlarmMv ?? this.smokeAlarmMv,
     heatAlarmC: heatAlarmC ?? this.heatAlarmC,
+    semesterFrom: noSemester ? null : semesterFrom ?? this.semesterFrom,
+    semesterTo: noSemester ? null : semesterTo ?? this.semesterTo,
   );
 }
 

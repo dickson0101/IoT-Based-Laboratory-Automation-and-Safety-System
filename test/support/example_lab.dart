@@ -50,6 +50,18 @@ class FakeBackend implements LabBackend {
   }
 
   @override
+  Future<void> setClassCancelled(
+    String date,
+    String entryId,
+    String? reason,
+    LabUser by,
+  ) => _write(reason == null ? 'restoreClass' : 'cancelClass', (
+    date,
+    entryId,
+    reason,
+  ));
+
+  @override
   Future<void> createBooking(
     Booking booking, {
     required int? limitMinutes,

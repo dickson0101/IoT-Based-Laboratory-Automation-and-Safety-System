@@ -44,10 +44,12 @@ class GroqClient {
   static bool get configured => _builtInKey.isNotEmpty;
 
   /// The model's answer to [prompt], asked for as a JSON object.
-  Future<String> askForJson(String prompt) async {
+  Future<String> askForJson(String prompt) => _ask(prompt, model);
+
+  Future<String> _ask(Object content, String model) async {
     if (_key.isEmpty) {
       throw const GroqException(
-        'Photo import is not set up: this app was built without a Groq key.',
+        'AI is not set up: this app was built without a Groq key.',
       );
     }
     final http.Response response;
@@ -62,7 +64,7 @@ class GroqClient {
             body: jsonEncode({
               'model': model,
               'messages': [
-                {'role': 'user', 'content': prompt},
+                {'role': 'user', 'content': content},
               ],
               'temperature': 0,
               'response_format': {'type': 'json_object'},
@@ -86,7 +88,7 @@ class GroqClient {
       default:
         throw GroqException('Groq could not answer (${response.statusCode}).');
     }
-    Object? content;
+    Object? reply;
     final json = jsonDecode(utf8.decode(response.bodyBytes));
     if (json is Map) {
       final choices = json['choices'];
@@ -94,11 +96,11 @@ class GroqClient {
           ? choices.first
           : null;
       final message = first is Map ? first['message'] : null;
-      content = message is Map ? message['content'] : null;
+      reply = message is Map ? message['content'] : null;
     }
-    if (content is! String || content.trim().isEmpty) {
+    if (reply is! String || reply.trim().isEmpty) {
       throw const GroqException('Groq gave an empty answer. Try again.');
     }
-    return content;
+    return reply;
   }
 }

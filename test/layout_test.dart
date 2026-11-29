@@ -9,6 +9,7 @@ import 'package:lab_monitoring_system/models/lab_models.dart';
 import 'package:lab_monitoring_system/models/lab_records.dart';
 import 'package:lab_monitoring_system/models/lab_status.dart';
 import 'package:lab_monitoring_system/logic/timetable_photo.dart';
+import 'package:lab_monitoring_system/data/notify_store.dart';
 import 'package:lab_monitoring_system/screens/alert_report_screen.dart';
 import 'package:lab_monitoring_system/screens/alerts_screen.dart';
 import 'package:lab_monitoring_system/screens/automation_settings_screen.dart';
@@ -245,6 +246,12 @@ final screens = <String, (Widget, LabState Function())>{
   'laboratory': (const LabSettingsScreen(), busyLab),
   'thresholds': (const AutomationSettingsScreen(), busyLab),
   'notifications': (const NotificationSettingsScreen(), busyLab),
+  'notifications, filled': (
+    const NotificationSettingsScreen(
+      preview: NotifyList(email: {'uid-viewer'}, whatsapp: {}),
+    ),
+    busyLab,
+  ),
   'demo': (const DemoScreen(), busyLab),
   'report a problem': (const ReportProblemScreen(), busyLab),
   'class form': (const Material(child: ClassFormSheet(weekday: 0)), busyLab),

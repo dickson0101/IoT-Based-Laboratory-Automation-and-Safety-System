@@ -67,12 +67,15 @@ enum HistoryMetric {
 
 /// One bar on the History chart: the average over a stretch of time.
 class HistoryBucket {
-  const HistoryBucket(this.label, this.value);
+  const HistoryBucket(this.label, this.value, [this.records = const []]);
 
   final String label;
 
   /// Null leaves the slot empty: no records then.
   final double? value;
+
+  /// The minute records in this stretch, for its details.
+  final List<DeviceReading> records;
 }
 
 /// Averages records into bars: 5-minute bars for the last hour, and one bar
@@ -87,10 +90,15 @@ List<HistoryBucket> bucketReadings(
 }) {
   final groups = <int, List<double>>{};
   final labels = <int, String>{};
+  final kept = <int, List<DeviceReading>>{};
   for (final r in readings) {
+    final t = r.recordedAt.toLocal();
+    final slot = range == HistoryRange.lastHour
+        ? t.hour * 12 + t.minute ~/ 5
+        : t.hour;
+    (kept[slot] ??= []).add(r);
     final value = metric.valueOf(r);
     if (value == null) continue;
-    final t = r.recordedAt.toLocal();
     final (int key, String label) = range == HistoryRange.lastHour
         ? (
             t.hour * 12 + t.minute ~/ 5,
@@ -105,7 +113,8 @@ List<HistoryBucket> bucketReadings(
   if (range == HistoryRange.lastHour) {
     final keys = groups.keys.toList()..sort();
     return [
-      for (final k in keys) HistoryBucket(labels[k]!, average(groups[k]!)),
+      for (final k in keys)
+        HistoryBucket(labels[k]!, average(groups[k]!), kept[k] ?? const []),
     ];
   }
   final last = range == HistoryRange.today && now != null ? now.hour : 23;
@@ -114,7 +123,7 @@ List<HistoryBucket> bucketReadings(
       HistoryBucket(_hour(h), switch (groups[h]) {
         null => null,
         final v => average(v),
-      }),
+      }, kept[h] ?? const []),
   ];
 }
 

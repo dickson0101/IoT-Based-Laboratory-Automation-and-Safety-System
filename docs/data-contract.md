@@ -77,6 +77,7 @@ restart replays nothing), and checks every request itself.
 | `outcome`, `checkedBy` | board, from an accepted room check | real, false, test |
 | `acknowledged`, `acknowledgedBy`, `acknowledgedById`, `acknowledgedAt` | staff, once | |
 | `report` | staff | |
+| `notify` | board | `{email, whatsapp}`: "accepted" or "failed", what the service answered the board (never "delivered") |
 
 Records without `schema` predate v2.1. They are history only and never raise
 or block an alarm.
@@ -194,6 +195,30 @@ In demo mode the id starts with `demo-` and `demo` is true: not counted.
 - In demo mode the board reports a quiet sensor after 8 seconds (2 minutes
   otherwise), as `demo-sys-{problem}-{date}-{hhmm}` with `demo: true` and a
   note starting "Demo:".
+- The closing check (A5): once a day, after the last class or booking has
+  ended and the room has been empty for a minute (10 seconds in demo mode),
+  the board holds the lights on for at most 20 seconds, takes a photo and
+  asks Groq's vision model what was left out. Each thing it names (at most
+  five) becomes a board record `ai-close-{date}-{n}`: `location` "What
+  (where)", `note` "Closing check (AI): why. Check it, then mark it fixed."
+  In demo mode `demo-ai-close-{date}-{hhmm}-{n}` with `demo: true`. Without a
+  Groq key in the board's secrets.h the check is skipped. It never touches
+  safety, and nothing is recorded when the room is clear.
+
+## `private/notify` (administrator; read by administrators and the board)
+
+Who receives alarm messages: `emailOn`, `whatsappOn` (bool), `emails` and
+`phones` (lists of at most 5; phones as digits with the country code),
+`updatedBy` (the administrator's name), `updatedAt` (server time).
+
+The board sends (item 14): a confirmed smoke or heat alarm by email and
+WhatsApp, a new sensor problem by email. Possible smoke and an offline board
+send nothing. Each alarm once per channel, at most 3 tries 30 seconds apart,
+and only alarms from the last 6 hours (so a restart does not resend old
+ones). Email goes through EmailJS (one message to all addresses), WhatsApp
+through UltraMsg (one per number). The keys are only in the board's
+`secrets.h`. The connection does not check certificates, as for Firestore
+(a limitation noted in the report).
 
 ## `insights/{yyyy-mm-dd}` (A3: staff, create once)
 
@@ -218,3 +243,25 @@ account without a profile can read nothing.
 ## Not in yet
 
 Radar zones, lamp self-check, AI, EmailJS and WhatsApp.
+
+## Added 2026-11-29
+
+- `timetable/week` entries may have `code` (the course code, e.g.
+  "EEE3013"). The board shows the code on the OLED when there is one.
+- `timetable/cancel-{date}` (staff): `date`, `ids` (the cancelled class ids,
+  what the board reads), `classes` (`{id: {reason, by}}`), `updatedAt`. The
+  board leaves those classes out of that day only: no early cooling, no
+  "nobody came".
+- `settings/lab` may have `semesterFrom` and `semesterTo` ("2026-09-01", or
+  null). Outside them the weekly classes do not happen: the board passes an
+  empty week, and the app shows no classes and lets the time be booked.
+- `camera/alarm` (board): the photo taken when an alarm began, with
+  `eventId`. `camera/closing` (board): the closing check's photo with
+  `result` ("found", "clear", "unavailable") and `items` (what AI saw left
+  out). Both have `jpeg`, `width`, `height`, `capturedAt`.
+- `private/notify` also has `people` (`{uid: {email, whatsapp}}`): who the
+  administrator ticked. `emails` and `phones` (at most 10 each) are what the
+  board reads. Students are never on it.
+- `insights/{date}` may have `stats` (classes and bookings that day, alarms
+  and no-shows the day before, problems open, minutes the board was online
+  the day before). History can download every note as CSV or Excel.
