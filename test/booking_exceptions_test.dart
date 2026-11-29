@@ -129,7 +129,7 @@ Future<void> settle(WidgetTester tester) async {
 }
 
 Future<void> open(WidgetTester tester, LabState lab) async {
-  tester.view.physicalSize = const Size(412, 1600);
+  tester.view.physicalSize = const Size(412, 2600);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
@@ -696,7 +696,7 @@ void main() {
   });
 
   testWidgets('History names who, and excuses', (tester) async {
-    tester.view.physicalSize = const Size(412, 1600);
+    tester.view.physicalSize = const Size(412, 2600);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final lab = missed([2], backend: backend);
@@ -712,7 +712,7 @@ void main() {
     );
     await settle(tester);
     expect(find.textContaining('Example Student'), findsOneWidget);
-    expect(find.text('No-show'), findsOneWidget);
+    expect(find.text('Did not come'), findsOneWidget);
     await tapText(tester, 'Excuse');
     expect(backend.writes.single.$1, 'excuse');
   });

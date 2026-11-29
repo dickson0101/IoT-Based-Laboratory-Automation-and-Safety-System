@@ -6,7 +6,9 @@ import '../models/lab_models.dart';
 import '../state/lab_state.dart';
 import '../widgets/action_feedback.dart';
 
-/// Adds or edits a class that repeats on one weekday.
+/// Adds or edits a class that repeats every week. Its day and times are
+/// changed here too, so moving a class is just editing it. Pops with the day
+/// (0 is Monday) and the class.
 class ClassFormSheet extends StatefulWidget {
   const ClassFormSheet({super.key, required this.weekday, this.existing});
 
@@ -22,7 +24,7 @@ class _ClassFormSheetState extends State<ClassFormSheet> {
   late final _subject = TextEditingController(text: widget.existing?.subject);
   late final _code = TextEditingController(text: widget.existing?.code);
   late final _lecturer = TextEditingController(text: widget.existing?.lecturer);
-  late final _group = TextEditingController(text: widget.existing?.group);
+  late int _day = widget.weekday;
   late int _start =
       TimetableCsv.minutesOf(widget.existing?.startTime ?? '') ?? 9 * 60;
   late int _end =
@@ -34,7 +36,6 @@ class _ClassFormSheetState extends State<ClassFormSheet> {
     _subject.dispose();
     _code.dispose();
     _lecturer.dispose();
-    _group.dispose();
     super.dispose();
   }
 
@@ -53,9 +54,9 @@ class _ClassFormSheetState extends State<ClassFormSheet> {
       return;
     }
     final existing = widget.existing;
-    final group = _group.text.trim();
     final code = _code.text.trim().toUpperCase();
-    Navigator.of(context).pop(
+    Navigator.of(context).pop((
+      _day,
       ScheduleEntry(
         id: existing?.id ?? 'sch-${DateTime.now().microsecondsSinceEpoch}',
         subject: subject,
@@ -63,11 +64,11 @@ class _ClassFormSheetState extends State<ClassFormSheet> {
         endTime: TimetableCsv.clock12(_end),
         lecturer: _lecturer.text.trim(),
         room: LabScope.of(context).settings.title,
-        group: group.isEmpty ? null : group,
+        group: existing?.group,
         enrolled: existing?.enrolled,
         code: code.isEmpty ? null : code,
       ),
-    );
+    ));
   }
 
   Widget _timeField(String label, int value, ValueChanged<int> onChanged) {
@@ -96,8 +97,6 @@ class _ClassFormSheetState extends State<ClassFormSheet> {
     return SheetBody(
       title: editing ? 'Edit class' : 'Add class',
       children: [
-        Hint('Repeats every ${LabTime.weekdays[widget.weekday]}.'),
-        const SizedBox(height: 14),
         TextField(
           controller: _code,
           maxLength: 16,
@@ -117,6 +116,17 @@ class _ClassFormSheetState extends State<ClassFormSheet> {
           ),
         ),
         const SizedBox(height: 8),
+        DropdownButtonFormField<int>(
+          initialValue: _day,
+          isExpanded: true,
+          decoration: const InputDecoration(labelText: 'Day, every week'),
+          items: [
+            for (var d = 0; d < 7; d++)
+              DropdownMenuItem(value: d, child: Text(LabTime.weekdays[d])),
+          ],
+          onChanged: (d) => setState(() => _day = d ?? _day),
+        ),
+        const SizedBox(height: 14),
         _timeField('Start', _start, (m) => _start = m),
         const SizedBox(height: 14),
         _timeField('End', _end, (m) => _end = m),
@@ -142,13 +152,6 @@ class _ClassFormSheetState extends State<ClassFormSheet> {
             ],
             onChanged: (name) => _lecturer.text = name ?? '',
           ),
-        const SizedBox(height: 14),
-        TextField(
-          controller: _group,
-          decoration: const InputDecoration(
-            labelText: 'Student group (optional)',
-          ),
-        ),
         if (_error case final error?) ...[
           const SizedBox(height: 10),
           Hint(error, color: Theme.of(context).colorScheme.error),

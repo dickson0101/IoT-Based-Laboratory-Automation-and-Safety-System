@@ -43,7 +43,7 @@ Future<void> settle(WidgetTester tester) async {
 }
 
 Future<void> open(WidgetTester tester, LabState lab) async {
-  tester.view.physicalSize = const Size(412, 1400);
+  tester.view.physicalSize = const Size(412, 2600);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(

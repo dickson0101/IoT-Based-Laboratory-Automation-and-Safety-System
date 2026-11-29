@@ -1,13 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lab_monitoring_system/data/daily_insight_store.dart';
 import 'package:lab_monitoring_system/logic/ai_reports.dart';
 import 'package:lab_monitoring_system/models/booking.dart';
 import 'package:lab_monitoring_system/models/lab_models.dart';
 import 'package:lab_monitoring_system/models/lab_records.dart';
 import 'package:lab_monitoring_system/state/lab_state.dart';
 import 'package:lab_monitoring_system/widgets/daily_insight_card.dart';
-
-import 'support/example_lab.dart';
 
 /// A moment given as the lab's wall clock (UTC+8).
 DateTime labAt(int y, int m, int d, int h, int min) =>
@@ -184,22 +183,26 @@ void main() {
     });
   });
 
-  testWidgets('the note shows on its own, marked as written by AI', (
+  testWidgets('the note pops up with its words, marked as written by AI', (
     tester,
   ) async {
-    final lab = exampleLab();
     await tester.pumpWidget(
       MaterialApp(
-        home: LabScope(
-          state: lab,
-          child: const Scaffold(
-            body: DailyInsightCard(preview: 'A quiet day yesterday.'),
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showDailyNote(
+              context,
+              const DailyInsight('A quiet day yesterday.', {}, '2026-11-28'),
+            ),
+            child: const Text('open'),
           ),
         ),
       ),
     );
-    expect(find.text("Today's note"), findsOneWidget);
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
     expect(find.text('Written by AI'), findsOneWidget);
+    expect(find.text('OK'), findsOneWidget);
     expect(find.text('A quiet day yesterday.'), findsOneWidget);
   });
 

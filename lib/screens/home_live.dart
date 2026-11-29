@@ -271,6 +271,7 @@ class SensorGrid extends StatelessWidget {
       _ => 'Clean',
     };
 
+    final student = lab.me?.role == UserRole.student;
     final cells = [
       _Sensor(
         icon: Icons.thermostat,
@@ -300,28 +301,31 @@ class SensorGrid extends StatelessWidget {
         label: smoke == null || !online ? 'Air (smoke)' : 'Air · $smoke mV',
         alert: safety != null && safety.level != SafetyLevel.normal,
       ),
-      _Sensor(
-        icon: Icons.sensors,
-        hue: AppHue.purple,
-        value: switch (radar) {
-          true => 'Someone',
-          false => 'Nobody',
-          null => '--',
-        },
-        label: 'Radar · people',
-        active: radar ?? false,
-      ),
-      _Sensor(
-        icon: Icons.directions_walk,
-        hue: AppHue.indigo,
-        value: switch (pir) {
-          true => 'Moving',
-          false => 'Quiet',
-          null => '--',
-        },
-        label: 'PIR · movement',
-        active: pir ?? false,
-      ),
+      // The two presence sensors are for staff; a student sees the room.
+      if (!student) ...[
+        _Sensor(
+          icon: Icons.sensors,
+          hue: AppHue.purple,
+          value: switch (radar) {
+            true => 'Someone',
+            false => 'Nobody',
+            null => '--',
+          },
+          label: 'Radar · people',
+          active: radar ?? false,
+        ),
+        _Sensor(
+          icon: Icons.directions_walk,
+          hue: AppHue.indigo,
+          value: switch (pir) {
+            true => 'Moving',
+            false => 'Quiet',
+            null => '--',
+          },
+          label: 'PIR · movement',
+          active: pir ?? false,
+        ),
+      ],
     ];
 
     return Material(

@@ -651,9 +651,13 @@ bool queueMessage(const char *key, bool isEvent, uint8_t channels, const char *s
   return true;
 }
 
+void countAlarm();  // the day's numbers, below
+
 // A confirmed smoke or heat alarm, once, while it is recent.
 void queueAlarm(const LabEvent &e) {
   if (e.confirmedAt == 0 || e.category == Category::Connectivity) return;
+  // Each real alarm once in the day's numbers (demos are not counted).
+  if (!e.demo && !wasQueued(e.id)) countAlarm();
   const time_t now = time(nullptr);
   if (now > static_cast<time_t>(e.occurredAt) &&
       now - static_cast<time_t>(e.occurredAt) > static_cast<time_t>(NOTIFY_MAX_AGE_S)) {
@@ -855,6 +859,136 @@ void readRecipients() {
     }
   }
   recipients = r;
+}
+
+// --- The day in numbers (dailyStats/{date}) ---------------------------------
+//
+// Once a minute the board adds what it measures to that day's totals; every
+// ten minutes it sends only what is new, as increments (and highest and
+// lowest), so a restart loses nothing already sent, and two sends never
+// count twice. Offline, the totals wait. The app's Report reads one small
+// document a day: a year is 365 reads.
+
+struct DayStats {
+  int32_t day;  // -1: nothing waiting
+  uint16_t minutes, occupied, lights, cooling, tempN, humN, luxN;
+  float tempSum, tempMax, tempMin, humSum, luxSum;
+  int32_t smokeMax;
+  uint8_t alarms;
+};
+DayStats dayWaiting = {-1};
+DayStats dayCarried = {-1};  // yesterday's, not sent before midnight
+
+void resetStats(DayStats &d, int32_t day) {
+  memset(&d, 0, sizeof(d));
+  d.day = day;
+  d.tempMax = -1000;
+  d.tempMin = 1000;
+  d.smokeMax = -1;
+}
+
+DayStats &statsFor(int32_t day) {
+  if (dayWaiting.day != day) {
+    if (dayWaiting.day >= 0 && dayWaiting.minutes + dayWaiting.alarms > 0) {
+      dayCarried = dayWaiting;  // sent at the next chance
+    }
+    resetStats(dayWaiting, day);
+  }
+  return dayWaiting;
+}
+
+void sampleDay(const Status &s) {
+  if (!clockIsSet()) return;
+  DayStats &d = statsFor(labDay(time(nullptr)));
+  d.minutes++;
+  if (s.occupied) d.occupied++;
+  bool light = false, cool = false;
+  for (int i = 0; i < lab::kSlots; i++) {
+    if (!s.on[i]) continue;
+    if (s.kind[i] == lab::Kind::Light) light = true;
+    if (s.kind[i] == lab::Kind::Cooling) cool = true;
+  }
+  if (light) d.lights++;
+  if (cool) d.cooling++;
+  if (!isnan(s.temperature)) {
+    d.tempSum += s.temperature;
+    d.tempN++;
+    if (s.temperature > d.tempMax) d.tempMax = s.temperature;
+    if (s.temperature < d.tempMin) d.tempMin = s.temperature;
+  }
+  if (!isnan(s.humidity)) {
+    d.humSum += s.humidity;
+    d.humN++;
+  }
+  if (s.lux >= 0) {
+    d.luxSum += s.lux;
+    d.luxN++;
+  }
+  if (s.smokeMv > d.smokeMax) d.smokeMax = s.smokeMv;
+}
+
+void countAlarm() {
+  if (clockIsSet()) statsFor(labDay(time(nullptr))).alarms++;
+}
+
+bool sendDay(const DayStats &d) {
+  char date[11];
+  formatDay(d.day, date);
+  Write w(labPath() + "/dailyStats/" + date);
+  putText(w.fields, "date", date);
+  // Only the date is written as is; everything else adds to what is there.
+  JsonArray mask = w.write["updateMask"]["fieldPaths"].to<JsonArray>();
+  mask.add("date");
+  JsonArray t = w.write["updateTransforms"].to<JsonArray>();
+  auto add = [&](const char *field, long value) {
+    if (value == 0) return;
+    JsonObject x = t.add<JsonObject>();
+    x["fieldPath"] = field;
+    x["increment"]["integerValue"] = String(value);
+  };
+  auto addReal = [&](const char *field, float value) {
+    if (value == 0) return;
+    JsonObject x = t.add<JsonObject>();
+    x["fieldPath"] = field;
+    x["increment"]["doubleValue"] = value;
+  };
+  auto most = [&](const char *field, const char *how, float value) {
+    JsonObject x = t.add<JsonObject>();
+    x["fieldPath"] = field;
+    x[how]["doubleValue"] = value;
+  };
+  add("minutes", d.minutes);
+  add("occupiedMinutes", d.occupied);
+  add("lightMinutes", d.lights);
+  add("coolingMinutes", d.cooling);
+  add("alarms", d.alarms);
+  add("tempCount", d.tempN);
+  addReal("tempSum", d.tempSum);
+  add("humidityCount", d.humN);
+  addReal("humiditySum", d.humSum);
+  add("lightCount", d.luxN);
+  addReal("lightSum", d.luxSum);
+  if (d.tempN > 0) {
+    most("tempMax", "maximum", d.tempMax);
+    most("tempMin", "minimum", d.tempMin);
+  }
+  if (d.smokeMax >= 0) most("smokeMax", "maximum", static_cast<float>(d.smokeMax));
+  // Not w.serverTime(): it starts the list again and would drop the above.
+  JsonObject at = t.add<JsonObject>();
+  at["fieldPath"] = "updatedAt";
+  at["setToServerValue"] = "REQUEST_TIME";
+  return w.send() == 200;
+}
+
+// Yesterday's first, then today's so far.
+void flushDays() {
+  if (dayCarried.day >= 0) {
+    if (!sendDay(dayCarried)) return;
+    dayCarried.day = -1;
+  }
+  if (dayWaiting.day >= 0 && dayWaiting.minutes + dayWaiting.alarms > 0) {
+    if (sendDay(dayWaiting)) resetStats(dayWaiting, dayWaiting.day);
+  }
 }
 
 // --- AI: the closing check (A5) --------------------------------------------
@@ -1269,6 +1403,12 @@ void cloudService() {
   const Status first = controllerSnapshot();
   if (first.motion) motionForLive = motionForHistory = true;
   if (controllerTakePhotoRequest()) alarmPhotoWaiting = true;
+  // The day's numbers are kept whether or not the board is online.
+  static Timer sampleTimer;
+  if (sampleTimer.due(HISTORY_EVERY_MS)) {
+    sampleTimer.done();
+    sampleDay(controllerSnapshot());
+  }
   if (controllerClosingPhotoRequest()) {
     closingAsked = true;
     closingAskedAt = millis();
@@ -1344,6 +1484,12 @@ void cloudService() {
       sentRevision = s.revision;
       motionForLive = false;
     }
+  }
+
+  static Timer dayTimer;
+  if (dayTimer.due(DAY_STATS_EVERY_MS) || dayCarried.day >= 0) {
+    dayTimer.done();
+    flushDays();
   }
 
   if (historyTimer.due(HISTORY_EVERY_MS)) {

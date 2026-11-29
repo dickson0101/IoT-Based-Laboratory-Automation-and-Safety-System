@@ -278,6 +278,27 @@
 - 你做：装 APK 29/11 22:54；到 Settings → Notifications 勾选收件人；用 Demo 模式试一次警报，看 Email 和 WhatsApp 有没有收到。
 - 还没 commit。
 
+### [~] 19. 2026-11-30 第二轮修改（APK 30/11 02:23，有 Groq key）
+- 每日 note：不再放首页，改成每支手机每天第一次打开时跳出来一次；字更短（25 字以内）；History → Daily notes 可以重看。
+- Camera 的 People today：时间条加了刻度，每 2 小时一个时间。
+- Schedule：最上面大字「Free now / In use now / Free later」加 Book；格子一次显示 3 天，左右滑看其他天，格子更大、写课号和时间。
+- 课的 Move 按钮拿掉；改成 Edit 里可以直接改「星期几」；Student group 拿掉。
+- History：Occupancy 改成 Yes / No 时间条（不再用 %）；Summary 改成「In short」：最热几度几点、有人多久、空着多久、板子开了多久；「No one came」和「Bookings not kept」合成一个 Attendance 清单；多了 Daily notes。
+- Notifications：没有电话的人旁边有 Add phone，填了就能开 WhatsApp。
+- 学生：只剩 Home、Schedule、Settings（没有 Camera、Alerts）；首页不显示雷达和 PIR；Settings 多了 My lab（我的预约、今天订了几小时、30 天内没来几次、实验室规则）和 Report a problem。规则也改成学生读不到相机照片。
+- 发现：`app_secrets.json` 和 `rules-test/node_modules` 被删掉了（Git 不管的文件被清掉）。test 工具已经重装；App 的 Groq key 要你放回 `app_secrets.json`，不然新 APK 的 AI 功能会显示 not set up。
+- 测试：App 503 项、规则 67 项全过。还要：部署新规则（学生不能看相机）。
+- 报告页（2026-11-30 做好，你选「板子每天存一份总结」）：
+  - 板子每分钟把读数加进当天的总数，每 10 分钟送一次「新增的部分」到 `dailyStats/{日期}`（重启不会少算、也不会重复算；断网会等连上再送）。
+  - App：Settings → Report，或 History 右上角的图表按钮。可选 Hour / Day / Week / Month / Year，左右箭头看之前的。
+  - 内容：大数字（有人多久、平均温度和最高温度、警报次数，都和上一期比 ▲▼%）、「这期 vs 上期」的对比长条图、圆环图（有人 / 空着的比例）、三条进度条（板子在线、灯开着、冷气开着）。
+  - 「Slide view and save picture」：横屏 16:9 投影片版面，可以直接存成图片放简报。
+  - Week / Month / Year 要等板子上传后才开始有资料（从上传那天起算）；Hour / Day 用每分钟的记录，以前的也看得到。
+- 测试：App 507、板子 141、规则 68 全过。
+- 2026-11-30 已放上去：规则已部署（学生不能看相机、dailyStats）；板子已上传（每天总结）。重启后听 45 秒：登录 OK、没当机、没有写入错误（包括第一次写每天总结）。
+- 2026-11-30：key 又被放进 `app_secrets.example.json`，已搬到 `app_secrets.json`、范本改回占位字（key 没进 Git）。Groq 接受这个 key。**APK 30/11 02:23 有带 AI**。还没 commit。
+- 以后放 key：要放在 `app_secrets.json`（复制范本改名），不是 `app_secrets.example.json`。
+
 ## 已知限制（写报告时要照实写）
 
 - 所有通过的测试都用假的传感器、假的数据库。板子、手机、真实 Firebase **都还没验证**。

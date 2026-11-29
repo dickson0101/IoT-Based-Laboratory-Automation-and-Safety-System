@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,6 +12,7 @@ import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/camera_view.dart';
 import '../widgets/live_camera_view.dart';
+import '../widgets/occupancy_strip.dart';
 import '../widgets/ui_kit.dart';
 import 'alert_report_screen.dart';
 import 'health_screen.dart';
@@ -28,8 +31,28 @@ class _CameraScreenState extends State<CameraScreen> {
   /// The newest live picture, when live view is running.
   Uint8List? _liveFrame;
 
-  late final Stream<KeptPhoto?> _alarm = watchKeptPhoto('alarm');
-  late final Stream<KeptPhoto?> _closing = watchKeptPhoto('closing');
+  /// The kept photos, followed once for as long as the page is open (a
+  /// list item rebuilt on scrolling must not listen again).
+  KeptPhoto? _alarm, _closing;
+  final List<StreamSubscription<KeptPhoto?>> _watching = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _watching
+      ..add(watchKeptPhoto('alarm').listen((p) => setState(() => _alarm = p)))
+      ..add(
+        watchKeptPhoto('closing').listen((p) => setState(() => _closing = p)),
+      );
+  }
+
+  @override
+  void dispose() {
+    for (final w in _watching) {
+      w.cancel();
+    }
+    super.dispose();
+  }
 
   Uint8List? _current(LabState lab) => _liveFrame ?? lab.photo?.bytes;
 
@@ -118,18 +141,17 @@ class _CameraScreenState extends State<CameraScreen> {
             const SizedBox(height: 20),
             const _PeopleToday(),
             const SizedBox(height: 20),
-            StreamBuilder<KeptPhoto?>(
-              stream: _alarm,
-              builder: (context, snap) => _KeptCard(
+            Builder(
+              builder: (context) => _KeptCard(
                 title: 'Last alarm photo',
                 icon: Icons.local_fire_department_outlined,
-                kept: snap.data,
+                kept: _alarm,
                 empty: 'No alarm photo yet.',
                 lines: [
-                  if (snap.data?.eventId case final id? when id.isNotEmpty)
+                  if (_alarm?.eventId case final id? when id.isNotEmpty)
                     _alarmTitle(lab, id),
                 ],
-                onOpen: switch (snap.data?.eventId) {
+                onOpen: switch (_alarm?.eventId) {
                   final id? when id.isNotEmpty =>
                     () => Navigator.of(context).push(
                       MaterialPageRoute<void>(
@@ -142,10 +164,9 @@ class _CameraScreenState extends State<CameraScreen> {
               ),
             ),
             const SizedBox(height: 16),
-            StreamBuilder<KeptPhoto?>(
-              stream: _closing,
-              builder: (context, snap) {
-                final kept = snap.data;
+            Builder(
+              builder: (context) {
+                final kept = _closing;
                 return _KeptCard(
                   title: 'Closing check',
                   icon: Icons.nightlight_outlined,
@@ -245,162 +266,18 @@ class _PeopleTodayState extends State<_PeopleToday> {
                   style: theme.textTheme.titleMedium,
                 ),
                 const SizedBox(height: 10),
-                _Timeline(minutes: day, from: from, to: to, now: nowMinute),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    for (final (minute, align) in [
-                      (from, TextAlign.left),
-                      ((from + to) ~/ 2, TextAlign.center),
-                      (to % 1440, TextAlign.right),
-                    ])
-                      Expanded(
-                        child: Text(
-                          LabTime.clock(minute),
-                          textAlign: align,
-                          maxLines: 1,
-                          overflow: TextOverflow.fade,
-                          softWrap: false,
-                          style: AppTheme.label(context),
-                        ),
-                      ),
-                  ],
+                OccupancyStrip(
+                  minutes: day,
+                  from: from,
+                  to: to,
+                  now: nowMinute,
                 ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 16,
-                  runSpacing: 6,
-                  children: [
-                    _Key(color: theme.colorScheme.primary, text: 'Someone in'),
-                    _Key(color: AppTheme.raised(context), text: 'Empty'),
-                    _Key(
-                      color: AppTheme.line(context),
-                      text: 'No record',
-                      outlined: true,
-                    ),
-                  ],
-                ),
+                const SizedBox(height: 8),
+                const OccupancyKey(),
               ],
             );
           },
         ),
-      ],
-    );
-  }
-}
-
-/// Lab minute of the day -> someone was in, from the minute records.
-Map<int, bool> occupancyMinutes(List<DeviceReading> records) => {
-  for (final r in records)
-    LabTime.minuteOf(LabTime.wall(r.recordedAt)): r.radarPresent || r.pirMotion,
-};
-
-class _Timeline extends StatelessWidget {
-  const _Timeline({
-    required this.minutes,
-    required this.from,
-    required this.to,
-    required this.now,
-  });
-
-  final Map<int, bool> minutes;
-  final int from, to, now;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return SizedBox(
-      height: 28,
-      child: CustomPaint(
-        size: Size.infinite,
-        painter: _TimelinePainter(
-          minutes: minutes,
-          from: from,
-          to: to,
-          now: now,
-          on: scheme.primary,
-          off: AppTheme.raised(context),
-          none: AppTheme.line(context),
-        ),
-      ),
-    );
-  }
-}
-
-class _TimelinePainter extends CustomPainter {
-  _TimelinePainter({
-    required this.minutes,
-    required this.from,
-    required this.to,
-    required this.now,
-    required this.on,
-    required this.off,
-    required this.none,
-  });
-
-  final Map<int, bool> minutes;
-  final int from, to, now;
-  final Color on, off, none;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final span = (to - from).toDouble();
-    final rect = RRect.fromRectAndRadius(
-      Offset.zero & size,
-      const Radius.circular(6),
-    );
-    canvas.save();
-    canvas.clipRRect(rect);
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()..color = none.withValues(alpha: 0.35),
-    );
-    final width = size.width / span;
-    for (var m = from; m < to; m++) {
-      final state = minutes[m];
-      if (state == null) continue;
-      canvas.drawRect(
-        Rect.fromLTWH((m - from) * width, 0, width + 0.6, size.height),
-        Paint()..color = state ? on : off,
-      );
-    }
-    if (now > from && now < to) {
-      final x = (now - from) * width;
-      canvas.drawRect(
-        Rect.fromLTWH(x - 1, 0, 2, size.height),
-        Paint()..color = const Color(0xFFE0533D),
-      );
-    }
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(_TimelinePainter old) =>
-      old.minutes != minutes || old.now != now || old.on != on;
-}
-
-class _Key extends StatelessWidget {
-  const _Key({required this.color, required this.text, this.outlined = false});
-
-  final Color color;
-  final String text;
-  final bool outlined;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 14,
-          height: 14,
-          decoration: BoxDecoration(
-            color: outlined ? color.withValues(alpha: 0.35) : color,
-            borderRadius: BorderRadius.circular(3),
-          ),
-        ),
-        const SizedBox(width: 6),
-        Text(text, style: AppTheme.label(context)),
       ],
     );
   }

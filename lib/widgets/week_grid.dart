@@ -7,7 +7,7 @@ import '../theme/app_theme.dart';
 
 /// The week as a school timetable: days across, hours down, classes and
 /// bookings as blocks. Tapping a day shows its details underneath.
-class WeekGrid extends StatelessWidget {
+class WeekGrid extends StatefulWidget {
   const WeekGrid({
     super.key,
     required this.selected,
@@ -20,8 +20,49 @@ class WeekGrid extends StatelessWidget {
   final DateTime today;
   final ValueChanged<DateTime> onPick;
 
-  static const double _hourHeight = 44;
-  static const double _timeWidth = 38;
+  static const double _hourHeight = 60;
+  static const double _timeWidth = 40;
+
+  /// Days on screen at once; the others are a swipe away.
+  static const int _daysShown = 3;
+
+  @override
+  State<WeekGrid> createState() => _WeekGridState();
+}
+
+class _WeekGridState extends State<WeekGrid> {
+  final _scroll = ScrollController();
+  DateTime? _shownFor;
+  double _columnWidth = 100;
+
+  DateTime get selected => widget.selected;
+  DateTime get today => widget.today;
+  ValueChanged<DateTime> get onPick => widget.onPick;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// The chosen day in the middle of the three, when it changes.
+  void _follow() {
+    if (_shownFor == selected) return;
+    _shownFor = selected;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      final index = selected.weekday - 1;
+      final target = ((index - 1) * _columnWidth).clamp(
+        0.0,
+        _scroll.position.maxScrollExtent,
+      );
+      _scroll.animateTo(
+        target,
+        duration: const Duration(milliseconds: 250),
+        curve: Curves.easeOut,
+      );
+    });
+  }
 
   Future<void> _jump(BuildContext context) async {
     final picked = await showDatePicker(
@@ -81,6 +122,7 @@ class WeekGrid extends StatelessWidget {
     final to = ((last + 59) ~/ 60) * 60;
     final hours = (to - from) ~/ 60;
     final nowMinute = LabTime.minuteOf(lab.labNow);
+    _follow();
 
     return ColoredBox(
       color: scheme.surface,
@@ -119,60 +161,93 @@ class WeekGrid extends StatelessWidget {
                 ),
               ],
             ),
-            // Day names.
-            Row(
-              children: [
-                const SizedBox(width: _timeWidth),
-                for (final day in days)
-                  Expanded(
-                    child: _DayHead(
-                      day: day,
-                      chosen: day == selected,
-                      isToday: day == today,
-                      onTap: () => onPick(day),
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 4),
-            SizedBox(
-              height: hours * _hourHeight,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  SizedBox(
-                    width: _timeWidth,
-                    child: Stack(
-                      children: [
-                        for (var h = 0; h < hours; h++)
-                          Positioned(
-                            top: h * _hourHeight - 1,
-                            left: 0,
-                            right: 4,
-                            child: Text(
-                              '${(from ~/ 60) + h}:00',
-                              textAlign: TextAlign.right,
-                              style: AppTheme.label(context)
-                                  .copyWith(fontSize: 11),
+            LayoutBuilder(
+              builder: (context, c) {
+                _columnWidth =
+                    (c.maxWidth - WeekGrid._timeWidth) / WeekGrid._daysShown;
+                const headHeight = 54.0;
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      width: WeekGrid._timeWidth,
+                      height: headHeight + 4 + hours * WeekGrid._hourHeight,
+                      child: Stack(
+                        children: [
+                          for (var h = 0; h < hours; h++)
+                            Positioned(
+                              top:
+                                  headHeight + 4 + h * WeekGrid._hourHeight - 1,
+                              left: 0,
+                              right: 4,
+                              child: Text(
+                                '${(from ~/ 60) + h}:00',
+                                textAlign: TextAlign.right,
+                                style: AppTheme.label(context)
+                                    .copyWith(fontSize: 12),
+                              ),
                             ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  for (var i = 0; i < 7; i++)
-                    Expanded(
-                      child: _DayColumn(
-                        blocks: blocks[i]!,
-                        from: from,
-                        hours: hours,
-                        hourHeight: _hourHeight,
-                        chosen: days[i] == selected,
-                        nowMinute: days[i] == today ? nowMinute : null,
-                        onTap: () => onPick(days[i]),
+                        ],
                       ),
                     ),
-                ],
-              ),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        controller: _scroll,
+                        scrollDirection: Axis.horizontal,
+                        child: SizedBox(
+                          width: _columnWidth * 7,
+                          child: Column(
+                            children: [
+                              SizedBox(
+                                height: headHeight,
+                                child: Row(
+                                  children: [
+                                    for (final day in days)
+                                      SizedBox(
+                                        width: _columnWidth,
+                                        child: _DayHead(
+                                          day: day,
+                                          chosen: day == selected,
+                                          isToday: day == today,
+                                          onTap: () => onPick(day),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              SizedBox(
+                                height: hours * WeekGrid._hourHeight,
+                                child: Row(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    for (var i = 0; i < 7; i++)
+                                      SizedBox(
+                                        width: _columnWidth,
+                                        child: _DayColumn(
+                                          blocks: blocks[i]!,
+                                          from: from,
+                                          hours: hours,
+                                          hourHeight: WeekGrid._hourHeight,
+                                          chosen: days[i] == selected,
+                                          nowMinute: days[i] == today
+                                              ? nowMinute
+                                              : null,
+                                          onTap: () => onPick(days[i]),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
             const SizedBox(height: 8),
             Wrap(
@@ -357,23 +432,43 @@ class _BlockView extends StatelessWidget {
       ),
     };
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
       decoration: BoxDecoration(
         color: fill,
         border: border,
         borderRadius: BorderRadius.circular(5),
       ),
-      child: Text(
-        block.title,
-        overflow: TextOverflow.fade,
-        style: TextStyle(
-          color: ink,
-          fontSize: 11,
-          height: 1.15,
-          fontWeight: FontWeight.w600,
-          decoration: block.kind == _Kind.cancelled
-              ? TextDecoration.lineThrough
-              : null,
+      // A short block at large text shows what fits and cuts the rest.
+      child: ClipRect(
+        child: SingleChildScrollView(
+          physics: const NeverScrollableScrollPhysics(),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                block.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: ink,
+                  fontSize: 13,
+                  height: 1.15,
+                  fontWeight: FontWeight.w700,
+                  decoration: block.kind == _Kind.cancelled
+                      ? TextDecoration.lineThrough
+                      : null,
+                ),
+              ),
+              if (block.end - block.start >= 60)
+                Text(
+                  '${LabTime.clock(block.start)}-${LabTime.clock(block.end)}',
+                  maxLines: 1,
+                  overflow: TextOverflow.fade,
+                  softWrap: false,
+                  style: TextStyle(color: ink, fontSize: 11),
+                ),
+            ],
+          ),
         ),
       ),
     );

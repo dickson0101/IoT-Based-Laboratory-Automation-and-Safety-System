@@ -11,7 +11,6 @@ import '../logic/history_export.dart';
 import '../logic/booking_policy.dart';
 import '../logic/history_buckets.dart';
 import '../logic/lab_time.dart';
-import '../models/booking.dart';
 import '../models/device_reading.dart';
 import '../models/lab_models.dart';
 import '../models/lab_records.dart';
@@ -19,10 +18,13 @@ import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/action_feedback.dart';
 import '../widgets/bar_chart.dart';
+import '../widgets/daily_insight_card.dart';
+import '../widgets/occupancy_strip.dart';
 import '../widgets/status_pill.dart';
 import '../widgets/ui_kit.dart';
 import 'alert_report_screen.dart';
 import 'alerts_screen.dart';
+import 'report_screen.dart';
 
 /// What the room did over the last hour or any one day, from the records
 /// the controller stores once a minute, plus the alerts raised.
@@ -224,6 +226,13 @@ class _HistoryScreenState extends State<HistoryScreen> {
         title: const Text('History & reports'),
         actions: [
           IconButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const ReportScreen()),
+            ),
+            tooltip: 'Report',
+            icon: const Icon(Icons.insights_outlined),
+          ),
+          IconButton(
             onPressed: _download,
             tooltip: 'Download',
             icon: const Icon(Icons.download_outlined),
@@ -340,16 +349,19 @@ class _HistoryScreenState extends State<HistoryScreen> {
                         ),
                         padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
                         children: [
-                          _TrendChart(
-                            buckets: bucketReadings(
-                              records,
-                              _range,
-                              _metric,
-                              now: DateTime.now(),
+                          if (_metric == HistoryMetric.occupancy)
+                            _OccupancyView(records: records, range: _range)
+                          else
+                            _TrendChart(
+                              buckets: bucketReadings(
+                                records,
+                                _range,
+                                _metric,
+                                now: DateTime.now(),
+                              ),
+                              metric: _metric,
+                              range: _range,
                             ),
-                            metric: _metric,
-                            range: _range,
-                          ),
                         ],
                       ),
                     ),
@@ -362,9 +374,9 @@ class _HistoryScreenState extends State<HistoryScreen> {
             const SizedBox(height: 26),
             _AlertHistory(alerts: LabScope.of(context).alerts),
             const SizedBox(height: 26),
-            const _BookingProblems(),
+            const _Attendance(),
             const SizedBox(height: 26),
-            _MissedSessions(items: LabScope.of(context).attendance),
+            const _DailyNotes(),
           ],
         ),
       ),
@@ -506,22 +518,58 @@ class _Summary extends StatelessWidget {
         peakTemp != null &&
         peakTemp >= LabScope.of(context).settings.heatAlarmC;
 
+    String hourOf(DeviceReading? r) => r == null
+        ? ''
+        : ' at ${LabTime.clock(LabTime.minuteOf(LabTime.wall(r.recordedAt)))}';
+    DeviceReading? hottest;
+    for (final r in records) {
+      final t = r.temperatureC;
+      if (t != null && (hottest == null || t > hottest.temperatureC!)) {
+        hottest = r;
+      }
+    }
+    final theme = Theme.of(context);
+
+    Widget line(IconData icon, String label, String value, [Widget? pill]) =>
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: Row(
+            children: [
+              Icon(icon, color: theme.colorScheme.primary),
+              const SizedBox(width: 12),
+              Expanded(child: Text(label, style: theme.textTheme.bodyLarge)),
+              Text(
+                value,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+              if (pill != null) ...[const SizedBox(width: 8), pill],
+            ],
+          ),
+        );
+
     return SectionCard(
-      title: 'Summary · ${label.toLowerCase()}',
+      title: 'In short · ${label.toLowerCase()}',
       children: ruledList(context, [
-        DataRow2(
-          label: 'Peak temperature',
-          value: peakTemp == null ? '—' : '${peakTemp.toStringAsFixed(1)} °C',
-          emphasis: true,
-          trailing: StatusPill(
+        line(
+          Icons.thermostat,
+          'Hottest',
+          peakTemp == null
+              ? '—'
+              : '${peakTemp.toStringAsFixed(1)} °C${hourOf(hottest)}',
+          StatusPill(
             level: hot ? StatusLevel.critical : StatusLevel.normal,
-            text: hot ? 'Danger' : 'Normal',
+            text: hot ? 'Too hot' : 'Normal',
           ),
         ),
-        DataRow2(label: 'Someone in', value: _duration(inUse)),
-        DataRow2(label: 'Empty', value: _duration(records.length - inUse)),
-        // One record a minute while the board is on and connected.
-        DataRow2(label: 'Board online', value: _duration(records.length)),
+        line(Icons.groups_outlined, 'Someone in the room', _duration(inUse)),
+        line(
+          Icons.meeting_room_outlined,
+          'Room empty',
+          _duration(records.length - inUse),
+        ),
+        line(Icons.wifi, 'Board was on', _duration(records.length)),
       ]),
     );
   }
@@ -617,126 +665,248 @@ class _AlertHistory extends StatelessWidget {
   }
 }
 
-/// Bookings that were late or not kept, with who made them.
-class _BookingProblems extends StatelessWidget {
-  const _BookingProblems();
+/// Who did not come, or came late, to classes and bookings: one list,
+/// newest first. Demo records are not counted.
+class _Attendance extends StatelessWidget {
+  const _Attendance();
 
   @override
   Widget build(BuildContext context) {
     final lab = LabScope.of(context);
-    final found = <(BookingRecord, BookingOutcome)>[];
+    final theme = Theme.of(context);
+    final rows = <({String date, int start, Widget child})>[];
+
+    for (final item in lab.attendance) {
+      if (item.demo || item.result != AttendanceResult.noShow) continue;
+      rows.add((
+        date: item.date,
+        start: item.start,
+        child: _AttendanceRow(
+          icon: Icons.school_outlined,
+          title: item.title,
+          when:
+              '${LabTime.date(DateTime.parse('${item.date}T00:00:00Z'))}, '
+              '${LabTime.clock(item.start)}',
+          status: 'Nobody came',
+          level: StatusLevel.warning,
+        ),
+      ));
+    }
     for (final record in lab.bookingRecords) {
       final outcome = lab.outcomeOf(record);
-      if (outcome == BookingOutcome.late || outcome == BookingOutcome.noShow) {
-        found.add((record, outcome));
+      if (outcome != BookingOutcome.late && outcome != BookingOutcome.noShow) {
+        continue;
       }
-    }
-    found.sort((a, b) {
-      final byDate = b.$1.booking.date.compareTo(a.$1.booking.date);
-      return byDate != 0
-          ? byDate
-          : b.$1.booking.startMinute.compareTo(a.$1.booking.startMinute);
-    });
-
-    Widget row(BookingRecord record, BookingOutcome outcome) {
       final b = record.booking;
       final late = outcome == BookingOutcome.late;
       final excused = record.excusedBy;
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(b.byName, style: Theme.of(context).textTheme.titleSmall),
-            Hint(
-              '${LabTime.date(b.day)}, ${LabTime.clock(b.startMinute)} to '
-              '${LabTime.clock(b.endMinute)}: ${b.purpose}',
-            ),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 8,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                StatusPill(
-                  level: late || excused != null
-                      ? StatusLevel.offline
-                      : StatusLevel.warning,
-                  text: late
-                      ? 'Late'
-                      : excused != null
-                      ? 'No-show, excused'
-                      : 'No-show',
-                ),
-                if (lab.isAdmin && !late && excused == null)
-                  TextButton(
-                    onPressed: () => runAction(
-                      context,
-                      lab.excuseBooking(record),
-                      done: 'Excused. It does not count.',
-                    ),
-                    child: const Text('Excuse'),
+      rows.add((
+        date: b.date,
+        start: b.startMinute,
+        child: _AttendanceRow(
+          icon: Icons.event_available_outlined,
+          title: '${b.byName} · ${b.purpose}',
+          when: '${LabTime.date(b.day)}, ${LabTime.clock(b.startMinute)}',
+          status: late
+              ? 'Late'
+              : excused != null
+              ? 'Did not come, excused'
+              : 'Did not come',
+          level: late || excused != null
+              ? StatusLevel.offline
+              : StatusLevel.warning,
+          action: lab.isAdmin && !late && excused == null
+              ? TextButton(
+                  onPressed: () => runAction(
+                    context,
+                    lab.excuseBooking(record),
+                    done: 'Excused. It does not count.',
                   ),
-              ],
-            ),
-            if (excused != null) Hint('Excused by $excused'),
-          ],
+                  child: const Text('Excuse'),
+                )
+              : null,
         ),
-      );
+      ));
     }
+    rows.sort((x, y) {
+      final byDate = y.date.compareTo(x.date);
+      return byDate != 0 ? byDate : y.start.compareTo(x.start);
+    });
 
     return SectionCard(
-      title: 'Bookings not kept',
-      children: found.isEmpty
-          ? const [
+      title: 'Attendance',
+      children: rows.isEmpty
+          ? [
               Padding(
-                padding: EdgeInsets.symmetric(vertical: 14),
-                child: Text('Every booking was kept.'),
-              ),
-            ]
-          : [
-              ...ruledList(context, [
-                for (final (record, outcome) in found) row(record, outcome),
-              ]),
-              const Padding(
-                padding: EdgeInsets.only(bottom: 12),
-                child: Hint(
-                  'The sensors only know that someone was in, not who. '
-                  'Excuse it if they had a reason or the sensor was wrong.',
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                child: Text(
+                  'Everyone came.',
+                  style: theme.textTheme.bodyMedium,
                 ),
               ),
-            ],
+            ]
+          : ruledList(context, [for (final r in rows.take(30)) r.child]),
     );
   }
 }
 
-/// Classes the board found empty. Demo ones are not counted.
-class _MissedSessions extends StatelessWidget {
-  const _MissedSessions({required this.items});
+class _AttendanceRow extends StatelessWidget {
+  const _AttendanceRow({
+    required this.icon,
+    required this.title,
+    required this.when,
+    required this.status,
+    required this.level,
+    this.action,
+  });
 
-  final List<AttendanceItem> items;
+  final IconData icon;
+  final String title, when, status;
+  final StatusLevel level;
+  final Widget? action;
 
   @override
   Widget build(BuildContext context) {
-    final counted = [
-      for (final item in items)
-        if (!item.demo && item.result == AttendanceResult.noShow) item,
-    ];
-    return SectionCard(
-      title: 'No one came',
-      children: counted.isEmpty
-          ? const [
-              Padding(
-                padding: EdgeInsets.symmetric(vertical: 14),
-                child: Text('No missed classes on record.'),
-              ),
-            ]
-          : ruledList(context, [
-              for (final item in counted)
-                DataRow2(
-                  label: item.title,
-                  value: '${item.date}, ${LabTime.clock(item.start)}',
-                ),
-            ]),
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 12),
+      child: Row(
+        children: [
+          Icon(icon, color: AppTheme.muted(context)),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: theme.textTheme.titleSmall),
+                Text(when, style: AppTheme.label(context)),
+                const SizedBox(height: 4),
+                StatusPill(level: level, text: status),
+              ],
+            ),
+          ),
+          ?action,
+        ],
+      ),
+    );
+  }
+}
+
+/// Every day's note (A3), to read again.
+class _DailyNotes extends StatefulWidget {
+  const _DailyNotes();
+
+  @override
+  State<_DailyNotes> createState() => _DailyNotesState();
+}
+
+class _DailyNotesState extends State<_DailyNotes> {
+  late final Future<List<DailyInsight>> _notes = loadAllInsights();
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<DailyInsight>>(
+      future: _notes,
+      builder: (context, snap) {
+        final notes = snap.data ?? const <DailyInsight>[];
+        return SectionCard(
+          title: 'Daily notes',
+          children: notes.isEmpty
+              ? [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    child: Text(
+                      snap.connectionState == ConnectionState.done
+                          ? 'No notes yet.'
+                          : 'Loading.',
+                    ),
+                  ),
+                ]
+              : ruledList(context, [
+                  for (final n in notes.take(14))
+                    InkWell(
+                      onTap: () => showDailyNote(context, n),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.auto_awesome_outlined),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    LabTime.date(
+                                      DateTime.parse('${n.day}T00:00:00Z'),
+                                    ),
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .titleSmall,
+                                  ),
+                                  Text(
+                                    n.text,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: AppTheme.label(context),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const Icon(Icons.chevron_right),
+                          ],
+                        ),
+                      ),
+                    ),
+                ]),
+        );
+      },
+    );
+  }
+}
+
+/// Someone in or not, as Yes / No over the time shown: no percentages.
+class _OccupancyView extends StatelessWidget {
+  const _OccupancyView({required this.records, required this.range});
+
+  final List<DeviceReading> records;
+  final HistoryRange range;
+
+  @override
+  Widget build(BuildContext context) {
+    final lab = LabScope.of(context);
+    final minutes = occupancyMinutes(records);
+    final inUse = minutes.values.where((v) => v).length;
+    final nowMinute = LabTime.minuteOf(lab.labNow);
+    final (int from, int to) = switch (range) {
+      HistoryRange.lastHour => (
+        (nowMinute - 60).clamp(0, 1439),
+        nowMinute.clamp(60, 1440),
+      ),
+      _ => (
+        0,
+        range == HistoryRange.today ? (nowMinute + 1).clamp(60, 1440) : 1440,
+      ),
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Someone in for ${LabTime.hours(inUse)}',
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        const SizedBox(height: 12),
+        OccupancyStrip(
+          minutes: minutes,
+          from: from,
+          to: to,
+          now: range == HistoryRange.today || range == HistoryRange.lastHour
+              ? nowMinute
+              : null,
+        ),
+        const SizedBox(height: 8),
+        const OccupancyKey(),
+      ],
     );
   }
 }

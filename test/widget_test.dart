@@ -75,6 +75,7 @@ void main() {
 
     testWidgets('signing out returns to sign-in', (tester) async {
       await open(tester, exampleLab(role: UserRole.student));
+      tester.view.physicalSize = const Size(412, 2600);
       await tapText(tester, 'Settings');
       await tapText(tester, 'Sign out');
       await tapText(tester, 'Sign out');
@@ -357,16 +358,21 @@ void main() {
   });
 
   group('Schedule', () {
-    testWidgets('all seven days are visible', (tester) async {
+    testWidgets('three days show at once; the rest are a swipe away', (
+      tester,
+    ) async {
       await open(tester, exampleLab());
       await tapText(tester, 'Schedule');
-      for (final day in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']) {
+      for (final day in ['Mon', 'Tue', 'Wed']) {
         expect(find.text(day).hitTestable(), findsOneWidget);
       }
+      expect(find.text('Sun'), findsOneWidget);
+      expect(find.text('Sun').hitTestable(), findsNothing);
     });
 
     testWidgets('nothing promises lights before anyone is in', (tester) async {
       await open(tester, exampleLab());
+      tester.view.physicalSize = const Size(412, 2600);
       await tapText(tester, 'Schedule');
       expect(find.textContaining('Lights come on 15'), findsNothing);
       expect(find.textContaining('Cooling starts 15 min before'), findsWidgets);
@@ -388,6 +394,7 @@ void main() {
     testWidgets('a student books a free time', (tester) async {
       final backend = FakeBackend();
       await open(tester, exampleLab(role: UserRole.student, backend: backend));
+      tester.view.physicalSize = const Size(412, 2600);
       await tapText(tester, 'Schedule');
       expect(find.byTooltip('Add class'), findsNothing);
       expect(find.byTooltip('Edit'), findsNothing);
@@ -409,7 +416,7 @@ void main() {
       await tester.tap(find.widgetWithText(TextButton, 'Book').first);
       await settle(tester);
       await tester.enterText(find.byType(TextField).last, 'Study');
-      await tester.tap(find.widgetWithText(FilledButton, 'Book'));
+      await tester.tap(find.widgetWithText(FilledButton, 'Book').last);
       await settle(tester);
       expect(backend.writes.single.$1, 'book');
     });

@@ -9,7 +9,6 @@ import '../data/groq_client.dart';
 import '../data/timetable_photo_reader.dart';
 
 import '../logic/booking_policy.dart';
-import '../logic/class_move.dart';
 import '../logic/free_times.dart';
 import '../logic/lab_time.dart';
 import '../logic/timetable_csv.dart';
@@ -19,7 +18,6 @@ import '../models/lab_models.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/action_feedback.dart';
-import '../widgets/arrival_board.dart';
 import '../widgets/schedule_card.dart';
 import '../widgets/ui_kit.dart';
 import '../widgets/week_grid.dart';
@@ -50,62 +48,25 @@ class _TimetableScreenState extends State<TimetableScreen> {
   Future<void> _editClass({ScheduleEntry? existing}) async {
     final lab = LabScope.of(context);
     final weekday = _day(lab).weekday - 1;
-    final result = await showModalBottomSheet<ScheduleEntry>(
+    final picked = await showModalBottomSheet<(int, ScheduleEntry)>(
       context: context,
       isScrollControlled: true,
       builder: (_) => ClassFormSheet(weekday: weekday, existing: existing),
     );
-    if (result == null || !mounted) return;
-    final clear = await _confirmOverBookings(lab, {
-      weekday: [result],
-    });
-    if (!clear || !mounted) return;
-    await runAction(
-      context,
-      lab.putClass(weekday, result),
-      done: existing == null
-          ? '"${result.subject}" added every ${LabTime.weekdays[weekday]}.'
-          : '"${result.subject}" updated.',
-    );
-  }
-
-  /// To another free time, every week: pick from what fits.
-  Future<void> _moveClass(ScheduleEntry entry) async {
-    final lab = LabScope.of(context);
-    final fromDay = _day(lab).weekday - 1;
-    final picked = await showModalBottomSheet<(int, int)>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (_) => _MoveSheet(
-        entry: entry,
-        starts: freeStartsFor(
-          entry,
-          fromDay,
-          lab.schedule,
-          openFrom: lab.settings.openFromMinute,
-          openTo: lab.settings.openToMinute,
-        ),
-      ),
-    );
     if (picked == null || !mounted) return;
-    final (toDay, start) = picked;
-    final oldStart = TimetableCsv.minutesOf(entry.startTime) ?? 0;
-    final oldEnd = TimetableCsv.minutesOf(entry.endTime) ?? oldStart;
-    final moved = entry.copyWith(
-      startTime: TimetableCsv.clock12(start),
-      endTime: TimetableCsv.clock12(start + oldEnd - oldStart),
-    );
+    final (day, result) = picked;
     final clear = await _confirmOverBookings(lab, {
-      toDay: [moved],
+      day: [result],
     });
     if (!clear || !mounted) return;
     await runAction(
       context,
-      lab.moveClass(fromDay, toDay, moved),
-      done:
-          '${entry.shortName} moved to ${LabTime.weekdays[toDay]} '
-          '${LabTime.clock(start)}, every week.',
+      existing != null && day != weekday
+          ? lab.moveClass(weekday, day, result)
+          : lab.putClass(day, result),
+      done: existing == null
+          ? '"${result.subject}" added every ${LabTime.weekdays[day]}.'
+          : '"${result.subject}" saved, every ${LabTime.weekdays[day]}.',
     );
   }
 
@@ -432,7 +393,7 @@ class _TimetableScreenState extends State<TimetableScreen> {
                   ),
               ],
             ),
-            const ArrivalBoard(),
+            if (loaded) _nowLine(lab),
             WeekGrid(
               selected: day,
               today: LabTime.day(lab.labNow),
@@ -500,6 +461,102 @@ class _TimetableScreenState extends State<TimetableScreen> {
                 ),
               ),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// Right now in one line: in use until when, or free and bookable.
+  Widget _nowLine(LabState lab) {
+    final today = LabTime.day(lab.labNow);
+    final minute = LabTime.minuteOf(lab.labNow);
+    String? busy;
+    int? until;
+    for (final e in lab.classesOn(today)) {
+      final start = TimetableCsv.minutesOf(e.startTime) ?? 0;
+      final end = TimetableCsv.minutesOf(e.endTime) ?? 0;
+      if (lab.cancelReason(today, e) == null &&
+          start <= minute &&
+          minute < end) {
+        busy = '${e.shortName} class';
+        until = end;
+      }
+    }
+    for (final b in lab.bookingsOn(today)) {
+      if (b.startMinute <= minute && minute < b.endMinute) {
+        busy = 'Booked by ${b.byName}';
+        until = b.endMinute;
+      }
+    }
+    final free = lab.freeTimesOn(today);
+    final next = free.isEmpty ? null : free.first;
+    final freeNow = busy == null && next != null && next.start <= minute + 30;
+
+    final (String title, String detail) = busy != null
+        ? (
+            'In use now',
+            '$busy until ${LabTime.clock(until!)}'
+                '${next == null ? '' : '. Free from ${LabTime.clock(next.start)}'}',
+          )
+        : freeNow
+        ? ('Free now', 'Until ${LabTime.clock(next.end)}')
+        : next != null
+        ? (
+            'Free later',
+            'From ${LabTime.clock(next.start)} to ${LabTime.clock(next.end)}',
+          )
+        : ('No free time left today', 'Look at the other days below');
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final (Color fill, Color ink) = freeNow
+        ? (dark
+              ? (const Color(0xFF173A28), const Color(0xFF8FE0AE))
+              : (const Color(0xFFE4F5EA), const Color(0xFF0F5C31)))
+        : (dark
+              ? (const Color(0xFF3A2E10), const Color(0xFFFFD27A))
+              : (const Color(0xFFFFF4D6), const Color(0xFF6B4A00)));
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+      child: Material(
+        color: fill,
+        borderRadius: BorderRadius.circular(AppTheme.radius),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
+          child: Row(
+            children: [
+              Icon(
+                freeNow ? Icons.event_available : Icons.schedule,
+                color: ink,
+                size: 32,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        color: ink,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Text(detail, style: TextStyle(color: ink, fontSize: 15)),
+                  ],
+                ),
+              ),
+              if (next != null)
+                FilledButton(
+                  // The theme's buttons fill the width; this one sits in a row.
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(88, 48),
+                  ),
+                  onPressed: () => _book(today, next),
+                  child: const Text('Book'),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -580,7 +637,6 @@ class _TimetableScreenState extends State<TimetableScreen> {
           preparationMinutes: lab.settings.preparationMinutes,
           onEdit: lab.isStaff ? () => _editClass(existing: entry) : null,
           onDelete: lab.isStaff ? () => _deleteClass(entry) : null,
-          onMove: lab.isStaff ? () => _moveClass(entry) : null,
           cancelReason: lab.cancelReason(day, entry),
           onCancelDay: lab.isStaff && !_isPast(lab, day, end)
               ? () => _cancelDay(day, entry)
@@ -833,65 +889,6 @@ class _Note extends StatelessWidget {
 }
 
 /// The whole week at once, so no day has to be scrolled to.
-/// The free times a class fits in, day by day; tapping one picks it.
-class _MoveSheet extends StatelessWidget {
-  const _MoveSheet({required this.entry, required this.starts});
-
-  final ScheduleEntry entry;
-  final Map<int, List<int>> starts;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return SafeArea(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.8,
-        ),
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-          children: [
-            Text('Move ${entry.shortName}', style: theme.textTheme.titleLarge),
-            const SizedBox(height: 4),
-            Text(
-              '${entry.startTime} to ${entry.endTime} now. Pick a new start; '
-              'it repeats every week.',
-              style: theme.textTheme.bodyMedium,
-            ),
-            const SizedBox(height: 12),
-            if (starts.isEmpty)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 16),
-                child: Text('No free time this long in opening hours.'),
-              ),
-            for (final day in starts.keys) ...[
-              Padding(
-                padding: const EdgeInsets.only(top: 12, bottom: 6),
-                child: Text(
-                  LabTime.weekdays[day],
-                  style: theme.textTheme.titleSmall,
-                ),
-              ),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final start in starts[day]!)
-                    ActionChip(
-                      label: Text(LabTime.clock(start)),
-                      onPressed: () => Navigator.of(context).pop((day, start)),
-                    ),
-                ],
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 /// A booking or a free time.
 class _TimeRow extends StatelessWidget {
   const _TimeRow({

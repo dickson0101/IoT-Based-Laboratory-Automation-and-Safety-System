@@ -169,21 +169,24 @@ class LabCloud implements LabBackend {
       }
     });
 
-    _listen(
-      'camera',
-      () => _lab.collection('camera').doc('latest').snapshots(),
-      (snapshot) {
-        final jpeg = snapshot.data()?['jpeg'];
-        _state.applyPhoto(
-          jpeg is Blob
-              ? CameraPhoto(
-                  bytes: jpeg.bytes,
-                  takenAt: _date(snapshot.data()?['capturedAt']),
-                )
-              : null,
-        );
-      },
-    );
+    // Students do not see the camera (the rules agree).
+    if (role != UserRole.student) {
+      _listen(
+        'camera',
+        () => _lab.collection('camera').doc('latest').snapshots(),
+        (snapshot) {
+          final jpeg = snapshot.data()?['jpeg'];
+          _state.applyPhoto(
+            jpeg is Blob
+                ? CameraPhoto(
+                    bytes: jpeg.bytes,
+                    takenAt: _date(snapshot.data()?['capturedAt']),
+                  )
+                : null,
+          );
+        },
+      );
+    }
 
     _listen('devices', () => _lab.collection('devices').snapshots(), (
       snapshot,

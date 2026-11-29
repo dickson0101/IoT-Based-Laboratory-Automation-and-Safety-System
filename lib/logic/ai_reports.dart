@@ -191,8 +191,7 @@ $facts''';
 You write the short daily note at the top of a university teaching laboratory's app, read by lab staff. Use ONLY the facts below; never invent numbers, names or events. Do not talk about money or electricity cost.
 
 Answer with JSON only: {"insight":"..."}
-- 2 to 4 short sentences in plain English: what stood out yesterday, what to expect today, and at most one practical suggestion (for example a sensor to check, or a class nobody came to).
-- If nothing notable happened, say so in one sentence and give today's plan.
+- One or two short sentences, 25 words at most, in plain English: the one thing that most needs attention, or today's plan if nothing does.
 
 Facts:
 $facts''';
@@ -201,7 +200,7 @@ $facts''';
   static String dayInsight(String answer) {
     final text = _text(_object(answer)['insight']);
     if (text.isEmpty) throw const FormatException('No insight.');
-    return text.length > 1000 ? '${text.substring(0, 999)}…' : text;
+    return text.length > 300 ? '${text.substring(0, 299)}…' : text;
   }
 
   // --- shared -----------------------------------------------------------------

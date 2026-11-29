@@ -791,3 +791,27 @@ describe('semester dates', () => {
     await assertSucceeds(getDoc(doc(as('board'), `${LAB}/timetable/cancel-2026-12-02`)));
   });
 });
+
+describe('students and the camera', () => {
+  test('staff and lecturers see the photo; students do not', async () => {
+    await seed((db) => setDoc(doc(db, `${LAB}/camera/latest`), { width: 640 }));
+    await assertSucceeds(getDoc(doc(as('tech'), `${LAB}/camera/latest`)));
+    await assertSucceeds(getDoc(doc(as('lecturer'), `${LAB}/camera/latest`)));
+    await assertFails(getDoc(doc(as('student'), `${LAB}/camera/latest`)));
+  });
+});
+
+describe('the day in numbers', () => {
+  const path = `${LAB}/dailyStats/2026-11-30`;
+  const stats = { date: '2026-11-30', minutes: 10, tempSum: 260, tempMax: 27, updatedAt: serverTimestamp() };
+
+  test('only the board writes; staff and lecturers read, students do not', async () => {
+    await assertSucceeds(setDoc(doc(as('board'), path), stats));
+    await assertFails(setDoc(doc(as('admin'), path), stats));
+    await assertFails(setDoc(doc(as('board'), path), { ...stats, note: 'x' }));
+    await assertFails(setDoc(doc(as('board'), path), { ...stats, date: '2026-11-29' }));
+    await assertSucceeds(getDoc(doc(as('tech'), path)));
+    await assertSucceeds(getDoc(doc(as('lecturer'), path)));
+    await assertFails(getDoc(doc(as('student'), path)));
+  });
+});

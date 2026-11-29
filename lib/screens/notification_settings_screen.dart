@@ -65,6 +65,49 @@ class _NotificationSettingsScreenState
       ..addAll(list.whatsapp);
   });
 
+  /// WhatsApp needs a number: add it to the person's profile here.
+  Future<void> _addPhone(LabState lab, LabUser user) async {
+    final controller = TextEditingController();
+    final text = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('WhatsApp number for ${user.name}'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          keyboardType: TextInputType.phone,
+          decoration: const InputDecoration(
+            labelText: 'Phone number',
+            hintText: '012-345 6789',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(controller.text),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (text == null || !mounted) return;
+    final phone = NotifyList.cleanPhone(text);
+    if (phone == null) {
+      showMessage(ScaffoldMessenger.of(context), 'That is not a phone number.');
+      return;
+    }
+    final saved = await runAction(
+      context,
+      lab.saveUser(user.copyWith(phone: phone)),
+      done: 'Number saved.',
+    );
+    if (saved && mounted) setState(() => _whatsapp.add(user.id));
+  }
+
   Future<void> _save(LabState lab) async {
     setState(() => _busy = true);
     await runAction(
@@ -122,6 +165,7 @@ class _NotificationSettingsScreenState
                   for (final u in people)
                     _PersonRow(
                       user: u,
+                      onAddPhone: () => _addPhone(lab, u),
                       email: _email.contains(u.id),
                       whatsapp: _whatsapp.contains(u.id),
                       onEmail: (on) => setState(
@@ -173,6 +217,7 @@ class _Header extends StatelessWidget {
 class _PersonRow extends StatelessWidget {
   const _PersonRow({
     required this.user,
+    required this.onAddPhone,
     required this.email,
     required this.whatsapp,
     required this.onEmail,
@@ -180,6 +225,7 @@ class _PersonRow extends StatelessWidget {
   });
 
   final LabUser user;
+  final VoidCallback onAddPhone;
   final bool email, whatsapp;
   final ValueChanged<bool> onEmail, onWhatsapp;
 
@@ -204,10 +250,18 @@ class _PersonRow extends StatelessWidget {
                   style: theme.textTheme.titleSmall,
                   overflow: TextOverflow.ellipsis,
                 ),
-                Text(
-                  [user.role.label, if (!hasPhone) 'no phone'].join(' · '),
-                  style: AppTheme.label(context),
-                ),
+                Text(user.role.label, style: AppTheme.label(context)),
+                if (!hasPhone)
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      minimumSize: const Size(0, 36),
+                      alignment: Alignment.centerLeft,
+                    ),
+                    onPressed: onAddPhone,
+                    icon: const Icon(Icons.add_call, size: 18),
+                    label: const Text('Add phone'),
+                  ),
               ],
             ),
           ),

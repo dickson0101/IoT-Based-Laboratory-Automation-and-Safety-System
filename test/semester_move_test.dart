@@ -1,5 +1,4 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:lab_monitoring_system/logic/class_move.dart';
 import 'package:lab_monitoring_system/logic/lab_time.dart';
 import 'package:lab_monitoring_system/models/lab_models.dart';
 import 'package:lab_monitoring_system/models/lab_records.dart';
@@ -52,21 +51,6 @@ void main() {
         lesson('b', '2:00 PM', '4:00 PM'),
       ],
     };
-
-    test('only starts where the whole class fits, nowhere it already is', () {
-      final starts = freeStartsFor(
-        week[0]!.first,
-        0,
-        week,
-        openFrom: 8 * 60,
-        openTo: 18 * 60,
-      );
-      // Monday: anywhere it fits around b, except where it is (9:00).
-      expect(starts[0], [480, 510, 570, 600, 630, 660, 690, 720, 960]);
-      // Tuesday is empty: 8:00 to 16:00.
-      expect(starts[1]!.first, 480);
-      expect(starts[1]!.last, 960);
-    });
 
     test('staff move it in one change', () async {
       final backend = FakeBackend()..storedWeek = {...week};

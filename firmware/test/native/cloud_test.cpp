@@ -6,6 +6,7 @@
 #include "../../src/cloud.cpp"
 
 #include <algorithm>
+#include <map>
 #include <set>
 
 namespace fake {
@@ -143,6 +144,8 @@ static void fresh() {
   queuedNext = 0;
   recipients = {};
   newProblem = -1;
+  resetStats(dayWaiting, -1);
+  dayCarried.day = -1;
   memset(handled, 0, sizeof(handled));
   memset(&board, 0, sizeof(board));
   board.temperature = 25;
@@ -811,10 +814,73 @@ static void noClassesOutsideTheSemester() {
   CHECK(weekGot.size() == 1);
 }
 
+// The day's numbers go as increments, so nothing is counted twice.
+static void dayNumbersGoAsIncrements() {
+  board.temperature = 26;
+  board.humidity = 60;
+  board.lux = 300;
+  board.smokeMv = 550;
+  board.occupied = true;
+  board.kind[0] = lab::Kind::Light;
+  board.on[0] = true;
+  sampleDay(board);
+  board.temperature = 30;
+  board.occupied = false;
+  board.on[0] = false;
+  sampleDay(board);
+  answer(200, "{}");
+  flushDays();
+  JsonDocument doc = lastWrite();
+  JsonObjectConst w = doc["writes"][0];
+  CHECK(std::string(w["update"]["name"] | "").find("/dailyStats/2026-11-23") != std::string::npos);
+  CHECK(w["updateMask"]["fieldPaths"].size() == 1);
+  std::map<std::string, std::string> got;
+  for (JsonObjectConst x : w["updateTransforms"].as<JsonArrayConst>()) {
+    std::string kind = "time", value;
+    if (!x["increment"].isNull()) {
+      kind = "+";
+      value = x["increment"]["integerValue"].isNull()
+                  ? std::to_string(x["increment"]["doubleValue"].as<int>())
+                  : std::string(x["increment"]["integerValue"] | "");
+    } else if (!x["maximum"].isNull()) {
+      kind = "max";
+      value = std::to_string(x["maximum"]["doubleValue"].as<int>());
+    } else if (!x["minimum"].isNull()) {
+      kind = "min";
+      value = std::to_string(x["minimum"]["doubleValue"].as<int>());
+    }
+    got[std::string(x["fieldPath"] | "")] = kind + value;
+  }
+  CHECK(got["minutes"] == "+2");
+  CHECK(got["occupiedMinutes"] == "+1");
+  CHECK(got["lightMinutes"] == "+1");
+  CHECK(got["tempSum"] == "+56");
+  CHECK(got["tempMax"] == "max30");
+  CHECK(got["tempMin"] == "min26");
+  CHECK(got["smokeMax"] == "max550");
+  CHECK(got.count("coolingMinutes") == 0);  // nothing to add
+  // Sent: the next send starts from zero.
+  const size_t before = fake::sent.size();
+  flushDays();
+  CHECK(fake::sent.size() == before);
+}
+
+static void aFailedSendKeepsTheNumbers() {
+  sampleDay(board);
+  answer(500, "{}");
+  flushDays();
+  CHECK(dayWaiting.minutes == 1);
+  answer(200, "{}");
+  flushDays();
+  CHECK(dayWaiting.minutes == 0);
+}
+
 int main() {
   RUN(liveMatchesTheContract);
   RUN(closingCheckRecordsWhatAiSaw);
   RUN(cancelledClassesAreRead);
+  RUN(dayNumbersGoAsIncrements);
+  RUN(aFailedSendKeepsTheNumbers);
   RUN(noClassesOutsideTheSemester);
   RUN(courseCodeNamesTheClass);
   RUN(instanceIsTakenFromAPastedAddress);

@@ -5,6 +5,7 @@ import '../models/lab_models.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/action_feedback.dart';
+import '../widgets/my_lab_card.dart';
 import '../widgets/ui_kit.dart';
 import 'automation_settings_screen.dart';
 import 'booking_requests_screen.dart';
@@ -16,6 +17,8 @@ import 'lab_settings_screen.dart';
 import 'login_screen.dart';
 import 'notification_settings_screen.dart';
 import 'people_screen.dart';
+import 'report_problem_screen.dart';
+import 'report_screen.dart';
 
 Future<void> confirmSignOut(BuildContext context) async {
   final yes = await confirmAction(
@@ -78,8 +81,25 @@ class MoreScreen extends StatelessWidget {
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
                 children: [
                   if (lab.me case final me?) _AccountCard(user: me),
+                  if (!lab.isStaff) ...[
+                    const MyLabCard(),
+                    group('Help', [
+                      tile(
+                        Icons.report_problem_outlined,
+                        'Report a problem',
+                        'Something broken or unsafe in the lab',
+                        const ReportProblemScreen(),
+                      ),
+                    ]),
+                  ],
                   if (lab.isStaff)
                     group('Records', [
+                      tile(
+                        Icons.insights_outlined,
+                        'Report',
+                        'Hour, day, week, month or year, as a slide',
+                        const ReportScreen(),
+                      ),
                       tile(
                         Icons.history,
                         'History & reports',
@@ -139,7 +159,7 @@ class MoreScreen extends StatelessWidget {
                       tile(
                         Icons.notifications_outlined,
                         'Notifications',
-                        'Not set up yet',
+                        'Who gets email and WhatsApp',
                         const NotificationSettingsScreen(),
                       ),
                       tile(

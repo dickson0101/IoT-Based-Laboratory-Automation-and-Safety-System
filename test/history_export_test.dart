@@ -37,9 +37,12 @@ void main() {
   });
 
   test('CSV has a header, quotes and a mark Excel understands', () {
-    final bytes = HistoryExport.csv(['A', 'B'], [
-      ['x, y', 1],
-    ]);
+    final bytes = HistoryExport.csv(
+      ['A', 'B'],
+      [
+        ['x, y', 1],
+      ],
+    );
     expect(bytes.take(3), [0xEF, 0xBB, 0xBF]);
     final text = utf8.decode(bytes.sublist(3));
     expect(text.split(String.fromCharCodes([13, 10])).first, 'A,B');
@@ -75,9 +78,9 @@ void main() {
         home: LabScope(
           state: exampleLab(),
           child: const Scaffold(
-            body: DailyInsightCard(
-              preview: 'Two classes today.',
-              previewStats: {
+            body: DailyNoteView(
+              text: 'Two classes today.',
+              stats: {
                 'classesToday': 2,
                 'bookingsToday': 1,
                 'alarmsYesterday': 1,

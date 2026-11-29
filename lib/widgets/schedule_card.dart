@@ -20,11 +20,7 @@ class ScheduleCard extends StatelessWidget {
     this.cancelReason,
     this.onCancelDay,
     this.onRestore,
-    this.onMove,
   });
-
-  /// Moves the class to another free time, every week (staff).
-  final VoidCallback? onMove;
 
   final ScheduleEntry entry;
 
@@ -178,13 +174,6 @@ class ScheduleCard extends StatelessWidget {
                     onPressed: onEdit,
                     icon: const Icon(Icons.edit_outlined, size: 20),
                     tooltip: 'Edit',
-                    color: muted,
-                  ),
-                if (onMove != null)
-                  IconButton(
-                    onPressed: onMove,
-                    icon: const Icon(Icons.open_with, size: 20),
-                    tooltip: 'Move',
                     color: muted,
                   ),
                 if (onDelete != null)

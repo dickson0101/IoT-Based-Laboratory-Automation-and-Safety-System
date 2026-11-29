@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../models/lab_models.dart';
 import '../state/lab_state.dart';
 import '../widgets/ui_kit.dart';
 import 'alerts_screen.dart';
@@ -10,7 +11,8 @@ import 'home_screen.dart';
 import 'more_screen.dart';
 import 'timetable_screen.dart';
 
-/// Hosts the five pages: Home, Camera, Alerts, Schedule and Settings.
+/// Hosts the pages: Home, Camera, Alerts, Schedule and Settings; students
+/// see only Home, Schedule and Settings.
 ///
 /// Every new alarm brings Home to the front, so nobody has to be on the
 /// right page to learn the lab is in danger. Until the account's profile has
@@ -76,69 +78,96 @@ class _MainShellState extends State<MainShell> {
       return _AccountGate(state: state);
     }
 
+    // Students book the room and see if it is safe; the camera and the
+    // alarm list are for the people who look after the lab.
+    final student = state.me?.role == UserRole.student;
+    final tabs = [
+      _Tab.home,
+      if (!student) _Tab.camera,
+      if (!student) _Tab.alerts,
+      _Tab.schedule,
+      _Tab.settings,
+    ];
+    final index = _index.clamp(0, tabs.length - 1);
+    final current = tabs[index];
+
     return Scaffold(
       body: IndexedStack(
-        index: _index,
+        index: index,
         children: [
-          const HomeScreen(),
-          // Built only while it is open: the live view keeps asking the
-          // board for pictures, and the camera warms up while it does.
-          if (_index == 1) const CameraScreen() else const SizedBox.shrink(),
-          AlertsScreen(onOpenHome: () => setState(() => _index = 0)),
-          const TimetableScreen(),
-          const MoreScreen(),
+          for (final tab in tabs)
+            switch (tab) {
+              _Tab.home => const HomeScreen(),
+              // Built only while it is open: the live view keeps asking the
+              // board for pictures, and the camera warms up while it does.
+              _Tab.camera =>
+                current == _Tab.camera
+                    ? const CameraScreen()
+                    : const SizedBox.shrink(),
+              _Tab.alerts => AlertsScreen(
+                onOpenHome: () => setState(() => _index = 0),
+              ),
+              _Tab.schedule => const TimetableScreen(),
+              _Tab.settings => const MoreScreen(),
+            },
         ],
       ),
-      // Five short labels side by side: very large text is capped a little
-      // here so none breaks in two. The pages themselves are not capped.
+      // Short labels side by side: very large text is capped a little here
+      // so none breaks in two. The pages themselves are not capped.
       bottomNavigationBar: MediaQuery.withClampedTextScaling(
         maxScaleFactor: 1.2,
         child: NavigationBar(
-          selectedIndex: _index,
-          onDestinationSelected: (index) => setState(() => _index = index),
+          selectedIndex: index,
+          onDestinationSelected: (i) => setState(() => _index = i),
           destinations: [
-            NavigationDestination(
-              icon: Badge(
-                isLabelVisible: state.look == HomeLook.danger && _index != 0,
-                child: const Icon(Icons.home_outlined),
-              ),
-              selectedIcon: const Icon(Icons.home_rounded),
-              label: 'Home',
-            ),
-            const NavigationDestination(
-              icon: Icon(Icons.videocam_outlined),
-              selectedIcon: Icon(Icons.videocam),
-              label: 'Camera',
-            ),
-            NavigationDestination(
-              icon: Badge.count(
-                count: alertsNowCount(state),
-                isLabelVisible: alertsNowCount(state) > 0,
-                child: const Icon(Icons.notifications_outlined),
-              ),
-              selectedIcon: Badge.count(
-                count: alertsNowCount(state),
-                isLabelVisible: alertsNowCount(state) > 0,
-                child: const Icon(Icons.notifications),
-              ),
-              label: 'Alerts',
-            ),
-            const NavigationDestination(
-              icon: Icon(Icons.calendar_month_outlined),
-              selectedIcon: Icon(Icons.calendar_month),
-              label: 'Schedule',
-            ),
-            const NavigationDestination(
-              icon: Icon(Icons.settings_outlined),
-              selectedIcon: Icon(Icons.settings),
-              label: 'Settings',
-            ),
+            for (final tab in tabs)
+              switch (tab) {
+                _Tab.home => NavigationDestination(
+                  icon: Badge(
+                    isLabelVisible:
+                        state.look == HomeLook.danger && current != _Tab.home,
+                    child: const Icon(Icons.home_outlined),
+                  ),
+                  selectedIcon: const Icon(Icons.home_rounded),
+                  label: 'Home',
+                ),
+                _Tab.camera => const NavigationDestination(
+                  icon: Icon(Icons.videocam_outlined),
+                  selectedIcon: Icon(Icons.videocam),
+                  label: 'Camera',
+                ),
+                _Tab.alerts => NavigationDestination(
+                  icon: Badge.count(
+                    count: alertsNowCount(state),
+                    isLabelVisible: alertsNowCount(state) > 0,
+                    child: const Icon(Icons.notifications_outlined),
+                  ),
+                  selectedIcon: Badge.count(
+                    count: alertsNowCount(state),
+                    isLabelVisible: alertsNowCount(state) > 0,
+                    child: const Icon(Icons.notifications),
+                  ),
+                  label: 'Alerts',
+                ),
+                _Tab.schedule => const NavigationDestination(
+                  icon: Icon(Icons.calendar_month_outlined),
+                  selectedIcon: Icon(Icons.calendar_month),
+                  label: 'Schedule',
+                ),
+                _Tab.settings => const NavigationDestination(
+                  icon: Icon(Icons.settings_outlined),
+                  selectedIcon: Icon(Icons.settings),
+                  label: 'Settings',
+                ),
+              },
           ],
         ),
       ),
     );
   }
 }
+
+enum _Tab { home, camera, alerts, schedule, settings }
 
 /// Stands in for the app until the account may use it.
 class _AccountGate extends StatelessWidget {

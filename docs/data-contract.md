@@ -265,3 +265,15 @@ Radar zones, lamp self-check, AI, EmailJS and WhatsApp.
 - `insights/{date}` may have `stats` (classes and bookings that day, alarms
   and no-shows the day before, problems open, minutes the board was online
   the day before). History can download every note as CSV or Excel.
+
+## Added 2026-11-30
+
+- `dailyStats/{yyyy-mm-dd}` (board): `date`, `minutes` (minutes the board
+  was on), `occupiedMinutes`, `lightMinutes`, `coolingMinutes`, `alarms`
+  (real alarms that began that day, not demos), `tempSum`/`tempCount`,
+  `humiditySum`/`humidityCount`, `lightSum`/`lightCount`, `tempMax`,
+  `tempMin`, `smokeMax`, `updatedAt`. Sampled once a minute; sent every 10
+  minutes as increments (and maximum / minimum), so a restart loses nothing
+  sent and nothing is counted twice. Staff and lecturers read it; the Report
+  page reads one document a day (a year is 365 reads).
+- Students cannot read `camera/*` any more.

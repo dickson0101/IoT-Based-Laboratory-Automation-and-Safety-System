@@ -61,6 +61,8 @@ const uint32_t WATCHDOG_SECONDS = 10;
 const uint32_t LIVE_EVERY_MS = 15000;
 const uint32_t LIVE_SOONEST_MS = 2000;
 const uint32_t HISTORY_EVERY_MS = 60000;
+// The day's totals (dailyStats) are sampled once a minute and sent this often.
+const uint32_t DAY_STATS_EVERY_MS = 10 * 60000;
 const uint32_t PHOTO_EVERY_MS = 60000;
 const uint32_t COMMANDS_EVERY_MS = 10000;
 const uint32_t SCHEDULE_EVERY_MS = 300000;
