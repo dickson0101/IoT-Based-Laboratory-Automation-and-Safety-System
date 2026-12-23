@@ -33,6 +33,8 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _signIn() async {
+    // The keyboard's Done key can call this while a sign-in is running.
+    if (_submitting) return;
     FocusScope.of(context).unfocus();
     if (!(_formKey.currentState?.validate() ?? false)) return;
 
@@ -267,23 +269,60 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
-  Future<void> _showResetHelp(BuildContext context) {
-    return showDialog<void>(
+  /// Emails a link to set a new password; the person opens it, chooses a
+  /// password, and signs in with it.
+  Future<void> _showResetHelp(BuildContext context) async {
+    final auth = AuthScope.of(context);
+    final email = TextEditingController(text: _emailController.text.trim());
+    final send = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Reset password'),
-        content: const Text(
-          'Password resets are handled by the faculty IT helpdesk. Contact '
-          'them to have your account reset.',
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'We email you a link. Open it, choose a new password, then '
+              'sign in with it.',
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: email,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(labelText: 'Your email'),
+            ),
+          ],
         ),
         actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
           FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Got it'),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Send link'),
           ),
         ],
       ),
     );
+    final address = email.text.trim();
+    email.dispose();
+    if (send != true || !context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await auth.sendPasswordReset(address);
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            'If $address has an account, a link is on its way. Check the '
+            'inbox and spam.',
+          ),
+        ),
+      );
+    } on SignInFailure catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    }
   }
 }
 
@@ -358,7 +397,7 @@ class _BrandHeader extends StatelessWidget {
                   ),
                   const SizedBox(height: 18),
                   Text(
-                    'Lab Monitoring System',
+                    'Laboratory System',
                     textAlign: TextAlign.center,
                     style: theme.textTheme.headlineSmall?.copyWith(
                       color: Colors.white,

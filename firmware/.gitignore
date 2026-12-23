@@ -1,0 +1,6 @@
+# Wi-Fi, Firebase and board passwords. Copy include/secrets.example.h instead.
+include/secrets.h
+
+# PlatformIO build output and downloaded libraries.
+.pio/
+.vscode/

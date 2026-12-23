@@ -4,16 +4,20 @@ import '../models/lab_models.dart';
 ///
 /// One row per class, with a header row:
 ///
-///     day,start,end,subject,lecturer,group,enrolled
-///     Monday,09:00,11:00,Embedded Systems,Dr. Irene,ES-3A,30
+///     day,start,end,subject,lecturer,group,enrolled,code,weeks
+///     Monday,09:00,11:00,Embedded Systems,Dr. Irene,ES-3A,30,EEE3013,all
 ///
 /// Day can be a name (Monday, Mon) or a number (1 = Monday ... 7 = Sunday).
 /// Times can be 24-hour (14:30) or 12-hour (2:30 PM). Group and enrolled may
-/// be left empty. A spreadsheet saved as "CSV (Comma delimited)" works as is.
+/// be left empty, and so can code (the course code) and weeks (all, odd or
+/// even: the weeks of the semester the class is held in), the last two
+/// columns, which older files do not have. A spreadsheet saved as "CSV
+/// (Comma delimited)" works as is.
 class TimetableCsv {
   const TimetableCsv._();
 
-  static const header = 'day,start,end,subject,lecturer,group,enrolled';
+  static const header =
+      'day,start,end,subject,lecturer,group,enrolled,code,weeks';
 
   static const _dayNames = [
     'monday',
@@ -28,33 +32,51 @@ class TimetableCsv {
   /// A two-row example to start a new file from.
   static String template() =>
       '$header\n'
-      'Monday,09:00,11:00,Embedded Systems,Dr. Irene,ES-3A,30\n'
-      'Wednesday,14:00,17:00,Computer Networks Lab,Mr. Faizal,CN-2C,24\n';
+      'Monday,09:00,11:00,Embedded Systems,Dr. Irene,ES-3A,30,EEE3013,all\n'
+      'Wednesday,14:00,17:00,Computer Networks Lab,Mr. Faizal,CN-2C,24,'
+      'EEE2024,odd\n'
+      'Wednesday,14:00,17:00,Signals Lab,Ms. Tan,SG-2A,24,EEE2031,even\n';
+
+  /// The whole week as rows of cells (no header), Monday first, each day in
+  /// start-time order: for CSV and Excel alike.
+  static List<List<String>> rows(Map<int, List<ScheduleEntry>> schedule) => [
+    for (var day = 0; day < 7; day++)
+      for (final e
+          in [...?schedule[day]]..sort(
+            (a, b) =>
+                minutesOf(a.startTime)!.compareTo(minutesOf(b.startTime)!),
+          ))
+        [
+          _capitalise(_dayNames[day]),
+          _clock24(e.startTime),
+          _clock24(e.endTime),
+          e.subject,
+          e.lecturer,
+          e.group ?? '',
+          e.enrolled?.toString() ?? '',
+          e.code ?? '',
+          e.weeks.code,
+        ],
+  ];
+
+  /// The template's rows (no header), for an Excel template.
+  static List<List<String>> templateRows() => [
+    for (final line in template().trim().split('\n').skip(1)) line.split(','),
+  ];
 
   /// The whole week as CSV, Monday first, each day in start-time order.
-  static String export(Map<int, List<ScheduleEntry>> schedule) {
-    final buffer = StringBuffer('$header\n');
-    for (var day = 0; day < 7; day++) {
-      final entries = [...?schedule[day]]
-        ..sort(
-          (a, b) => minutesOf(a.startTime)!.compareTo(minutesOf(b.startTime)!),
-        );
-      for (final e in entries) {
-        buffer.writeln(
-          [
-            _capitalise(_dayNames[day]),
-            _clock24(e.startTime),
-            _clock24(e.endTime),
-            e.subject,
-            e.lecturer,
-            e.group ?? '',
-            e.enrolled?.toString() ?? '',
-          ].map(_quote).join(','),
-        );
-      }
-    }
-    return buffer.toString();
-  }
+  static String export(Map<int, List<ScheduleEntry>> schedule) => [
+    header,
+    for (final r in rows(schedule)) r.map(_quote).join(','),
+    '',
+  ].join('\n');
+
+  /// Cells read from an Excel sheet (or any table) as CSV text, so it is
+  /// checked exactly like a CSV file.
+  static String fromTable(List<List<String>> table) => [
+    for (final r in table)
+      if (r.any((c) => c.trim().isNotEmpty)) r.map(_quote).join(','),
+  ].join('\n');
 
   /// Reads a CSV file. Rows that cannot be read are skipped and listed in
   /// [TimetableImport.problems] with their line number, so one typo does not
@@ -120,9 +142,12 @@ class TimetableCsv {
           endTime: clock12(end),
           lecturer: cells[4],
           room: room,
-          status: ScheduleStatus.upcoming,
           group: cells.length > 5 && cells[5].isNotEmpty ? cells[5] : null,
           enrolled: enrolled,
+          code: cells.length > 7 && cells[7].isNotEmpty
+              ? cells[7].toUpperCase()
+              : null,
+          weeks: WeekPattern.parse(cells.length > 8 ? cells[8] : null),
         ),
       );
     }
@@ -149,7 +174,7 @@ class TimetableCsv {
   /// Minutes after midnight from "9:00", "09:00", "14:30" or "2:30 PM".
   static int? minutesOf(String text) {
     final match = RegExp(
-      r'^(\d{1,2})[:.](\d{2})\s*([ap]\.?m\.?)?$',
+      r'^(\d{1,2})[:.](\d{2})(?::\d{2})?\s*([ap]\.?m\.?)?$',
       caseSensitive: false,
     ).firstMatch(text.trim());
     if (match == null) return null;
@@ -184,6 +209,21 @@ class TimetableCsv {
   static String _capitalise(String s) => s[0].toUpperCase() + s.substring(1);
 
   /// Quotes a cell that contains a comma or a quote, as spreadsheets do.
+  /// The header and [rows] as CSV text, for checking rows built in the app
+  /// (from a photo) exactly as a file would be checked.
+  /// [rows] are day, start, end, subject, lecturer, group and, optionally,
+  /// code and weeks (no enrolled number: a photo does not show it).
+  static String fromRows(List<List<String>> rows) => [
+    header,
+    for (final row in rows)
+      [
+        ...row.take(6),
+        '',
+        if (row.length > 6) row[6] else '',
+        if (row.length > 7) row[7] else '',
+      ].map(_quote).join(','),
+  ].join('\n');
+
   static String _quote(String cell) => cell.contains(',') || cell.contains('"')
       ? '"${cell.replaceAll('"', '""')}"'
       : cell;

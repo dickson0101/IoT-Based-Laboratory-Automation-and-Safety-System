@@ -1,7 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lab_monitoring_system/logic/timetable_csv.dart';
 import 'package:lab_monitoring_system/models/lab_models.dart';
-import 'package:lab_monitoring_system/state/lab_state.dart';
 
 void main() {
   group('Timetable CSV import', () {
@@ -18,11 +17,12 @@ void main() {
       expect(result.count, 3);
       final monday = result.schedule[0]!.single;
       expect(monday.subject, 'Embedded Systems');
-      expect(monday.timeRange, '9:00 AM - 11:00 AM');
+      expect((monday.startTime, monday.endTime), ('9:00 AM', '11:00 AM'));
       expect(monday.group, 'ES-3A');
       expect(monday.enrolled, 30);
       expect(monday.room, 'Lab B-03');
-      expect(result.schedule[2]!.single.timeRange, '2:30 PM - 5:00 PM');
+      expect(result.schedule[2]!.single.endTime, '5:00 PM');
+      expect(result.schedule[2]!.single.startTime, '2:30 PM');
       expect(result.schedule[2]!.single.group, isNull);
       expect(result.schedule[4]!.single.subject, 'Databases');
     });
@@ -63,7 +63,6 @@ void main() {
         endTime: '4:30 PM',
         lecturer: 'Dr. Lim',
         room: 'Lab',
-        status: ScheduleStatus.upcoming,
         group: 'R-1',
         enrolled: 20,
       );
@@ -75,44 +74,8 @@ void main() {
 
       final back = TimetableCsv.parse(csv, room: 'Lab').schedule[3]!.single;
       expect(back.subject, entry.subject);
-      expect(back.timeRange, entry.timeRange);
+      expect((back.startTime, back.endTime), (entry.startTime, entry.endTime));
       expect(back.enrolled, 20);
-    });
-  });
-
-  group('Timetable drives class timing', () {
-    // 10 Nov 2026 is a Tuesday (day 1).
-    LabState labWith(String csv) =>
-        LabState(demoData: false)
-          ..setSchedule(TimetableCsv.parse(csv, room: 'Lab').schedule);
-
-    test('a class on now is in progress', () {
-      final lab = labWith('Tuesday,09:00,11:00,Robotics,Dr. Lim');
-
-      lab.updateClassTiming(DateTime(2026, 11, 10, 10, 15));
-
-      expect(lab.classInProgress, isTrue);
-    });
-
-    test('minutes until the next class later today', () {
-      final lab = labWith(
-        'Tuesday,09:00,10:00,A,B\n'
-        'Tuesday,14:00,16:00,C,D',
-      );
-
-      lab.updateClassTiming(DateTime(2026, 11, 10, 13, 20));
-
-      expect(lab.classInProgress, isFalse);
-      expect(lab.minutesUntilNextClass, 40);
-    });
-
-    test('a class on another day does not count today', () {
-      final lab = labWith('Monday,09:00,17:00,A,B');
-
-      lab.updateClassTiming(DateTime(2026, 11, 10, 10, 0));
-
-      expect(lab.classInProgress, isFalse);
-      expect(lab.minutesUntilNextClass, 24 * 60);
     });
   });
 }

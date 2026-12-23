@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
 import '../models/lab_models.dart';
+import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
+import '../logic/lab_time.dart';
 
 /// Label introducing a group, with an optional action on the
 /// right. Sits directly on the page ground rather than inside the card.
@@ -49,7 +51,8 @@ class SectionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      // So that a card with one short line is still as wide as the rest.
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (title != null) SectionHeader(title: title!, action: action),
         Card(
@@ -110,8 +113,9 @@ class DataRow2 extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 12),
-          // Flexible so a long value wraps instead of overflowing.
-          Flexible(
+          // Expanded, so a short value still sits on the right edge and a
+          // long one wraps.
+          Expanded(
             child: Text(
               value,
               textAlign: TextAlign.end,
@@ -149,8 +153,9 @@ class EmptyState extends StatelessWidget {
     final theme = Theme.of(context);
     final muted = AppTheme.muted(context);
 
+    // Scrolls rather than overflowing when the space left is short.
     return Center(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.all(32),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -250,229 +255,54 @@ class PageHeading extends StatelessWidget {
   }
 }
 
-/// Rounded filter chips in a row, as used to switch what a section shows.
-class FilterChips extends StatelessWidget {
-  const FilterChips({
-    super.key,
-    required this.labels,
-    required this.selectedIndex,
-    required this.onSelected,
-  });
-
-  final List<String> labels;
-  final int selectedIndex;
-  final ValueChanged<int> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 2),
-      child: Row(
-        children: [
-          for (var i = 0; i < labels.length; i++) ...[
-            if (i != 0) const SizedBox(width: 8),
-            ChoiceChip(
-              label: Text(labels[i]),
-              selected: i == selectedIndex,
-              onSelected: (_) => onSelected(i),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-/// A short bar chart drawn from a list of 0..1 values.
-///
-/// Used both as a tile-sized sparkline and as the taller trend chart, so the
-/// two always read as the same object at different sizes.
-class BarSpark extends StatelessWidget {
-  const BarSpark({
-    super.key,
-    required this.values,
-    this.height = 18,
-    this.barColor,
-    this.highlightColor,
-    this.highlightIndexes = const {},
-    this.currentIndex,
-    this.currentColor,
-    this.gap = 3,
-    this.radius = 2,
-  });
-
-  /// Normalised 0..1 heights.
-  final List<double> values;
-  final double height;
-  final Color? barColor;
-  final Color? highlightColor;
-
-  /// Bars drawn in [highlightColor] — the peak, typically.
-  final Set<int> highlightIndexes;
-
-  /// The most recent bar, drawn in the accent.
-  final int? currentIndex;
-
-  /// Colour of the current bar; the accent when null.
-  final Color? currentColor;
-
-  final double gap;
-  final double radius;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final base = barColor ?? AppTheme.raised(context);
-    final high = highlightColor ?? StatusLevel.warning.color(context);
-
-    return SizedBox(
-      height: height,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          for (var i = 0; i < values.length; i++) ...[
-            if (i != 0) SizedBox(width: gap),
-            Expanded(
-              child: FractionallySizedBox(
-                // A floor keeps a zero reading visible as a stub.
-                heightFactor: values[i].clamp(0.06, 1.0),
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: i == currentIndex
-                        ? (currentColor ?? scheme.primary)
-                        : highlightIndexes.contains(i)
-                        ? high
-                        : base,
-                    borderRadius: BorderRadius.circular(radius),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-/// A single legend entry: a colour swatch and a label.
-class LegendDot extends StatelessWidget {
-  const LegendDot({super.key, required this.color, required this.label});
-
-  final Color color;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 8,
-          height: 8,
-          decoration: BoxDecoration(
-            color: color,
-            borderRadius: BorderRadius.circular(2),
-          ),
-        ),
-        const SizedBox(width: 6),
-        Text(
-          label,
-          style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: AppTheme.muted(context)),
-        ),
-      ],
-    );
-  }
-}
-
-void showAppSnackBar(BuildContext context, String message) {
-  ScaffoldMessenger.of(context)
+void showMessage(ScaffoldMessengerState messenger, String message) {
+  messenger
     ..hideCurrentSnackBar()
     ..showSnackBar(
-      SnackBar(content: Text(message), duration: const Duration(seconds: 2)),
+      SnackBar(content: Text(message), duration: const Duration(seconds: 4)),
     );
 }
 
-/// Shown in place of a control somebody's role does not reach.
-///
-/// It names the role they have and who to ask, because "permission denied"
-/// without either is a dead end.
-class PermissionNotice extends StatelessWidget {
-  const PermissionNotice({
-    super.key,
-    required this.message,
-    required this.role,
-    this.action,
-  });
+/// A button that shows the day picked: "First day: 3 Aug 2026".
+class DayButton extends StatelessWidget {
+  const DayButton(this.label, this.day, {super.key, required this.onPressed});
 
-  final String message;
-  final UserRole role;
-  final Widget? action;
+  final String label;
+
+  /// "2026-08-03", or null when none is picked yet.
+  final String? day;
+  final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final muted = AppTheme.muted(context);
-
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 52,
-              height: 52,
-              decoration: BoxDecoration(
-                color: AppTheme.raised(context),
-                borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
-              ),
-              child: Icon(Icons.lock_outline, size: 23, color: muted),
-            ),
-            const SizedBox(height: 14),
-            Text(
-              'Administrators only',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.titleSmall,
-            ),
-            const SizedBox(height: 6),
-            Text(
-              message,
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: muted,
-                height: 1.5,
-              ),
-            ),
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-              decoration: BoxDecoration(
-                color: AppTheme.raised(context),
-                borderRadius: BorderRadius.circular(99),
-              ),
-              child: Text(
-                'Signed in as ${role.label}',
-                style: theme.textTheme.bodySmall?.copyWith(color: muted),
-              ),
-            ),
-            if (action != null) ...[const SizedBox(height: 18), action!],
-          ],
-        ),
-      ),
+    final picked = switch (day) {
+      null => '',
+      final key =>
+        ': ${LabTime.date(LabTime.dayOf(key))} ${key.substring(0, 4)}',
+    };
+    return OutlinedButton.icon(
+      onPressed: onPressed,
+      icon: const Icon(Icons.event_outlined),
+      label: Text('$label$picked'),
     );
   }
 }
 
 /// A person's avatar.
 ///
-/// Initials rather than a photo: the app has no image store, so a face would
-/// have to come from somewhere it cannot reach. The colour is derived from the
-/// name, so each person is recognisable at a glance.
+/// The person's profile photo when they added one (avatars/{uid}), otherwise
+/// initials on a colour derived from the name, so each person is
+/// recognisable at a glance.
 class UserAvatar extends StatelessWidget {
-  const UserAvatar({super.key, required this.user, this.radius = 22});
+  const UserAvatar({
+    super.key,
+    required this.user,
+    this.highlighted = false,
+    this.radius = 22,
+  });
+
+  /// Filled, for the person using the app.
+  final bool highlighted;
 
   final LabUser user;
   final double radius;
@@ -494,8 +324,13 @@ class UserAvatar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final signedIn = user.isSignedIn;
+    final signedIn = highlighted;
     final colour = _color;
+    final scope = context.dependOnInheritedWidgetOfExactType<LabScope>();
+    final photo = scope?.notifier?.avatars[user.id];
+    if (photo != null) {
+      return CircleAvatar(radius: radius, backgroundImage: MemoryImage(photo));
+    }
 
     return CircleAvatar(
       radius: radius,
@@ -511,30 +346,60 @@ class UserAvatar extends StatelessWidget {
   }
 }
 
-/// A round button holding one icon, for header actions.
-class RoundIconButton extends StatelessWidget {
-  const RoundIconButton({
+/// One of a row of choices, the chosen one filled. Expanded, so a whole row
+/// fits across.
+class PillTab extends StatelessWidget {
+  const PillTab({
     super.key,
-    required this.icon,
-    required this.onPressed,
-    required this.tooltip,
+    required this.label,
+    required this.chosen,
+    required this.onTap,
+    this.color,
+    this.ink,
   });
 
-  final IconData icon;
-  final VoidCallback onPressed;
-  final String tooltip;
+  final String label;
+  final bool chosen;
+  final VoidCallback onTap;
+
+  /// The fill of the chosen one and its text; the primary colour if null.
+  final Color? color, ink;
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
+    final scheme = Theme.of(context).colorScheme;
+    final fill = color ?? scheme.primary;
+    return Semantics(
+      button: true,
+      selected: chosen,
       child: Material(
-        color: Theme.of(context).colorScheme.surface,
-        shape: const CircleBorder(),
-        clipBehavior: Clip.antiAlias,
+        color: chosen ? fill : scheme.surface,
+        shape: StadiumBorder(
+          side: BorderSide(color: chosen ? fill : AppTheme.line(context)),
+        ),
         child: InkWell(
-          onTap: onPressed,
-          child: SizedBox(width: 50, height: 50, child: Icon(icon, size: 22)),
+          customBorder: const StadiumBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            height: 44,
+            child: Center(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      color: chosen
+                          ? ink ?? scheme.onPrimary
+                          : scheme.onSurface,
+                      fontWeight: chosen ? FontWeight.w800 : FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );

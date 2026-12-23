@@ -1,178 +1,242 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../data/app_auth.dart';
+import '../data/groq_client.dart';
+import '../data/notify_store.dart';
+import '../data/sheet_file.dart';
+import '../data/timetable_photo_reader.dart';
+import '../logic/people_import.dart';
 import '../models/lab_models.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/action_feedback.dart';
+import '../widgets/file_actions.dart';
 import '../widgets/ui_kit.dart';
+import 'people_import_screen.dart';
 
-/// Who has access to this laboratory.
-///
-/// Acknowledging an alert is only worth anything if it can name which colleague
-/// took it, so the app needs more than one account. Roles decide who may
-/// operate the room, who may only watch, and who may manage this list.
+/// Who has access to this laboratory, by role. Only administrators change
+/// it; nobody can give themselves a profile. People can be added one by one,
+/// or many at once from a CSV or Excel file or a photo of a printed list.
 class PeopleScreen extends StatelessWidget {
   const PeopleScreen({super.key});
 
-  Future<void> _edit(BuildContext context, {LabUser? user}) async {
-    final state = LabScope.of(context);
-    await showModalBottomSheet<void>(
+  static const _tabs = [
+    UserRole.administrator,
+    UserRole.viewer,
+    UserRole.technician,
+    UserRole.student,
+  ];
+
+  void _edit(BuildContext context, {LabUser? user, UserRole? role}) {
+    showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (sheetContext) => Padding(
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
-        ),
-        child: _UserForm(user: user, state: state),
-      ),
+      builder: (_) => _UserForm(user: user, initialRole: role),
     );
   }
 
-  /// Switching account asks for that person's password.
-  ///
-  /// Anybody being able to become a colleague would make an acknowledgement
-  /// meaningless, since it records a name. The field is interface only in this
-  /// build; a shipped one would verify it.
-  Future<void> _signIn(BuildContext context, LabUser user) async {
-    final state = LabScope.of(context);
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text('Sign in as ${user.name}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Alerts you acknowledge will be recorded against this account.',
-              style: Theme.of(dialogContext).textTheme.bodySmall
-                  ?.copyWith(color: AppTheme.muted(dialogContext), height: 1.5),
-            ),
-            const SizedBox(height: 16),
-            TextField(
-              obscureText: true,
-              autofocus: true,
-              decoration: InputDecoration(
-                labelText: '${user.name.split(' ').first}’s password',
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Sign in'),
-          ),
-        ],
-      ),
+  Future<void> _remove(BuildContext context, LabUser user) async {
+    final lab = LabScope.of(context);
+    final yes = await confirmAction(
+      context,
+      title: 'Remove ${user.name}?',
+      message:
+          'They lose all access to this laboratory. Their name stays on what '
+          'they already handled.',
+      action: 'Remove',
     );
+    if (!yes || !context.mounted) return;
+    await runAction(
+      context,
+      lab.removeUser(user),
+      done: '${user.name} removed.',
+    );
+  }
 
-    if (confirmed != true || !context.mounted) return;
-
-    if (state.signInAs(user)) {
-      showAppSnackBar(context, 'Signed in as ${user.name}.');
-    } else {
-      showAppSnackBar(
-        context,
-        'Only an administrator can switch account here.',
-      );
+  Future<void> _check(BuildContext context, List<PersonRow> rows) async {
+    final messenger = ScaffoldMessenger.of(context);
+    if (rows.isEmpty) {
+      showMessage(messenger, 'Nobody was found.');
+      return;
     }
-  }
-
-  Future<void> _confirmRemove(BuildContext context, LabUser user) async {
-    final state = LabScope.of(context);
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Remove person'),
-        content: Text(
-          '${user.name} will lose access to this laboratory. Alerts they '
-          'already acknowledged keep their name.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('Remove'),
-          ),
-        ],
-      ),
+    await Navigator.of(context).push(
+      MaterialPageRoute<int>(builder: (_) => PeopleImportScreen(rows: rows)),
     );
-
-    if (confirmed != true || !context.mounted) return;
-
-    if (state.removeUser(user)) {
-      showAppSnackBar(context, '${user.name} removed.');
-    } else {
-      showAppSnackBar(
-        context,
-        'You cannot remove the account you are signed in as.',
-      );
-    }
   }
+
+  Future<void> _fromFile(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final List<PersonRow> rows;
+    try {
+      final file = await pickSheetFile('Choose a CSV or Excel file');
+      if (file == null) return;
+      rows = PeopleImport.fromTable(readSheet(file.bytes, excel: file.excel));
+    } catch (error) {
+      debugPrint('People file not read: $error');
+      showMessage(messenger, 'Could not read the file.');
+      return;
+    }
+    if (context.mounted) await _check(context, rows);
+  }
+
+  Future<void> _fromPhoto(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    if (kIsWeb) {
+      showMessage(messenger, 'Adding from a photo works in the phone app.');
+      return;
+    }
+    if (!GroqClient.configured) {
+      showMessage(messenger, 'AI is not set up in this app.');
+      return;
+    }
+    final source = await choosePhotoSource(
+      context,
+      camera: 'Take a photo of the list',
+      gallery: 'Choose a picture or screenshot',
+    );
+    if (source == null || !context.mounted) return;
+    final picture = await ImagePicker().pickImage(
+      source: source,
+      maxWidth: 2400,
+      imageQuality: 90,
+    );
+    if (picture == null || !context.mounted) return;
+    List<PersonRow>? rows;
+    String? failure;
+    try {
+      rows = await showWaiting(context, 'Reading the list…', () async {
+        final layout = await readPhotoLayout(picture.path);
+        return PeopleImport.fromAnswer(
+          await GroqClient().askForJson(PeopleImport.prompt(layout)),
+        );
+      });
+    } on GroqException catch (e) {
+      failure = e.message;
+    } on FormatException {
+      failure = 'The AI answer could not be read. Try again.';
+    }
+    if (!context.mounted) return;
+    if (rows == null) {
+      showMessage(messenger, failure ?? 'The photo could not be read.');
+      return;
+    }
+    await _check(context, rows);
+  }
+
+  Future<void> _template(BuildContext context) => saveFileAs(
+    ScaffoldMessenger.of(context),
+    title: 'Save template',
+    name: 'people-template.csv',
+    bytes: utf8.encode(PeopleImport.template()),
+    type: csvType,
+  );
 
   @override
   Widget build(BuildContext context) {
-    final state = LabScope.of(context);
-    final theme = Theme.of(context);
-    final muted = AppTheme.muted(context);
-    final canManage = state.canManagePeople;
+    final lab = LabScope.of(context);
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('People')),
-      floatingActionButton: canManage
-          ? FloatingActionButton.extended(
-              onPressed: () => _edit(context),
-              elevation: 0,
-              icon: const Icon(Icons.person_add_alt, size: 20),
-              label: const Text('Add person'),
-            )
-          : null,
-      body: SafeArea(
-        top: false,
-        child: ListView(
-          padding: EdgeInsets.fromLTRB(16, 16, 16, canManage ? 90 : 24),
-          children: [
-            for (final user in state.users) ...[
-              _PersonCard(
-                user: user,
-                canManage: canManage,
-                onEdit: () => _edit(context, user: user),
-                onRemove: () => _confirmRemove(context, user),
-                // Real accounts change hands by signing out and in with
-                // the person's own password, never from here.
-                onSignIn: state.liveAccounts
-                    ? null
-                    : () => _signIn(context, user),
-              ),
-              const SizedBox(height: 10),
-            ],
-            if (!canManage) ...[
-              const SizedBox(height: 8),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.lock_outline, size: 15, color: muted),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: Text(
-                      'Only an administrator can change access.',
-                      style: theme.textTheme.bodySmall?.copyWith(color: muted),
-                    ),
+    return DefaultTabController(
+      length: _tabs.length,
+      child: Builder(
+        builder: (context) => Scaffold(
+          appBar: AppBar(
+            title: const Text('People'),
+            actions: [
+              if (lab.isAdmin)
+                IconButton(
+                  onPressed: () => _edit(
+                    context,
+                    role: _tabs[DefaultTabController.of(context).index],
                   ),
-                ],
-              ),
+                  icon: const Icon(Icons.person_add_alt),
+                  tooltip: 'Add person',
+                ),
             ],
-          ],
+            bottom: TabBar(
+              isScrollable: true,
+              tabAlignment: TabAlignment.start,
+              tabs: [
+                for (final role in _tabs)
+                  Tab(
+                    text:
+                        '${roleTab(role)} '
+                        '${lab.users.where((u) => u.role == role).length}',
+                  ),
+              ],
+            ),
+          ),
+          body: SafeArea(
+            top: false,
+            child: TabBarView(
+              children: [
+                for (final role in _tabs)
+                  ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                    children: [
+                      if (lab.isAdmin) ...[
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            FilledButton.tonalIcon(
+                              onPressed: () => _edit(context, role: role),
+                              icon: const Icon(Icons.person_add_alt),
+                              label: Text('Add ${roleTab(role).toLowerCase()}'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () => _fromFile(context),
+                              icon: const Icon(Icons.upload_file_outlined),
+                              label: const Text('CSV / Excel'),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () => _fromPhoto(context),
+                              icon: const Icon(Icons.document_scanner_outlined),
+                              label: const Text('From a photo'),
+                            ),
+                            TextButton.icon(
+                              onPressed: () => _template(context),
+                              icon: const Icon(Icons.description_outlined),
+                              label: const Text('Template'),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                      ],
+                      for (final user in lab.users)
+                        if (user.role == role)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: _PersonCard(
+                              user: user,
+                              isMe: user.id == lab.me?.id,
+                              onEdit: lab.isAdmin
+                                  ? () => _edit(context, user: user)
+                                  : null,
+                              onRemove: lab.isAdmin && user.id != lab.me?.id
+                                  ? () => _remove(context, user)
+                                  : null,
+                            ),
+                          ),
+                      if (lab.users.isEmpty)
+                        const Text('Loading people.')
+                      else if (!lab.users.any((u) => u.role == role))
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 24),
+                          child: Text(
+                            'No ${roleTab(role).toLowerCase()} yet.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: AppTheme.muted(context)),
+                          ),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -182,22 +246,19 @@ class PeopleScreen extends StatelessWidget {
 class _PersonCard extends StatelessWidget {
   const _PersonCard({
     required this.user,
-    required this.canManage,
+    required this.isMe,
     required this.onEdit,
     required this.onRemove,
-    required this.onSignIn,
   });
 
   final LabUser user;
-  final bool canManage;
-  final VoidCallback onEdit;
-  final VoidCallback onRemove;
-  final VoidCallback? onSignIn;
+  final bool isMe;
+  final VoidCallback? onEdit;
+  final VoidCallback? onRemove;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final muted = AppTheme.muted(context);
 
     return Card(
       child: Padding(
@@ -207,155 +268,52 @@ class _PersonCard extends StatelessWidget {
           children: [
             Row(
               children: [
-                UserAvatar(user: user, radius: 21),
+                UserAvatar(user: user, highlighted: isMe, radius: 21),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              user.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.titleSmall,
-                            ),
-                          ),
-                          if (user.isSignedIn) ...[
-                            const SizedBox(width: 8),
-                            const _YouTag(),
-                          ],
-                        ],
+                      Text(
+                        isMe ? '${user.name} (you)' : user.name,
+                        style: theme.textTheme.titleSmall,
                       ),
-                      const SizedBox(height: 2),
                       Text(
                         user.email,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall?.copyWith(
-                          color: muted,
+                          color: AppTheme.muted(context),
                         ),
                       ),
-                      if (user.canReceiveWhatsApp) ...[
-                        const SizedBox(height: 1),
-                        Text(
-                          user.phone,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: muted,
-                          ),
+                      Text(
+                        user.role.label,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          fontWeight: FontWeight.w700,
                         ),
-                      ],
+                      ),
+                      if (user.phone.trim().isNotEmpty) Hint(user.phone),
                     ],
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 11),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
-              decoration: BoxDecoration(
-                color: AppTheme.raised(context),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Row(
+            if (onEdit != null || onRemove != null)
+              Wrap(
                 children: [
-                  Icon(user.role.icon, size: 15, color: muted),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          user.role.label,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: 1),
-                        Text(
-                          user.role.description,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: muted,
-                            fontSize: 14,
-                          ),
-                        ),
-                      ],
+                  if (onEdit != null)
+                    TextButton(onPressed: onEdit, child: const Text('Edit')),
+                  if (onRemove != null)
+                    TextButton(
+                      onPressed: onRemove,
+                      style: TextButton.styleFrom(
+                        foregroundColor: theme.colorScheme.error,
+                      ),
+                      child: const Text('Remove'),
                     ),
-                  ),
                 ],
               ),
-            ),
-            if (user.notifyByEmail || user.notifyByWhatsApp) ...[
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Icon(
-                    Icons.notifications_active_outlined,
-                    size: 14,
-                    color: Theme.of(context).colorScheme.primary,
-                  ),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Notified by '
-                    '${[if (user.notifyByEmail) 'email', if (user.notifyByWhatsApp) 'WhatsApp'].join(' and ')}',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: Theme.of(context).colorScheme.primary,
-                    ),
-                  ),
-                ],
-              ),
-            ],
-            const SizedBox(height: 4),
-            Row(
-              children: [
-                if (!user.isSignedIn && canManage && onSignIn != null)
-                  TextButton(
-                    onPressed: onSignIn,
-                    child: const Text('Sign in as'),
-                  ),
-                const Spacer(),
-                if (canManage)
-                  TextButton(onPressed: onEdit, child: const Text('Edit')),
-                if (canManage && !user.isSignedIn)
-                  TextButton(
-                    onPressed: onRemove,
-                    style: TextButton.styleFrom(
-                      foregroundColor: Theme.of(context).colorScheme.error,
-                    ),
-                    child: const Text('Remove'),
-                  ),
-              ],
-            ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _YouTag extends StatelessWidget {
-  const _YouTag();
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-      decoration: BoxDecoration(
-        color: scheme.primary.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(99),
-      ),
-      child: Text(
-        'You',
-        style: TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0.4,
-          color: scheme.primary,
         ),
       ),
     );
@@ -364,10 +322,12 @@ class _YouTag extends StatelessWidget {
 
 /// Add or edit one person.
 class _UserForm extends StatefulWidget {
-  const _UserForm({required this.user, required this.state});
+  const _UserForm({this.user, this.initialRole});
 
   final LabUser? user;
-  final LabState state;
+
+  /// For someone new: the role of the tab it was opened from.
+  final UserRole? initialRole;
 
   @override
   State<_UserForm> createState() => _UserFormState();
@@ -375,25 +335,21 @@ class _UserForm extends StatefulWidget {
 
 class _UserFormState extends State<_UserForm> {
   final _formKey = GlobalKey<FormState>();
-  late final TextEditingController _name = TextEditingController(
-    text: widget.user?.name ?? '',
-  );
-  late final TextEditingController _email = TextEditingController(
-    text: widget.user?.email ?? '',
-  );
-  late final TextEditingController _phone = TextEditingController(
-    text: widget.user?.phone ?? '',
-  );
+  late final _name = TextEditingController(text: widget.user?.name);
+  late final _email = TextEditingController(text: widget.user?.email);
+  late final _phone = TextEditingController(text: widget.user?.phone);
   final _password = TextEditingController();
-  late UserRole _role = widget.user?.role ?? UserRole.technician;
+
+  // The least access, unless someone chooses more.
+  late UserRole _role =
+      widget.user?.role ?? widget.initialRole ?? UserRole.student;
+
+  /// The sign-in made on an earlier try, so a retry does not make it again.
+  ({String id, String email})? _created;
   bool _saving = false;
   String? _error;
 
   bool get _isNew => widget.user == null;
-
-  /// With real accounts, a new person gets a sign-in account of their own;
-  /// otherwise the password field is only part of the demo.
-  bool get _createsAccount => _isNew && widget.state.liveAccounts;
 
   @override
   void dispose() {
@@ -406,254 +362,147 @@ class _UserFormState extends State<_UserForm> {
 
   Future<void> _save() async {
     if (!(_formKey.currentState?.validate() ?? false)) return;
-
+    final lab = LabScope.of(context);
+    final auth = AuthScope.of(context);
+    final navigator = Navigator.of(context);
+    final messenger = ScaffoldMessenger.of(context);
     final name = _name.text.trim();
-    if (_isNew) {
-      String? accountId;
-      if (_createsAccount) {
-        setState(() {
-          _saving = true;
-          _error = null;
-        });
-        try {
-          accountId = await AuthScope.of(context)
-              .createAccount(_email.text.trim(), _password.text);
-        } on SignInFailure catch (e) {
-          if (!mounted) return;
-          setState(() {
-            _saving = false;
-            _error = e.message;
-          });
-          return;
-        }
-        if (!mounted) return;
-      }
-      widget.state.addUser(
-        id: accountId,
-        name: name,
-        email: _email.text.trim(),
-        role: _role,
-        phone: _phone.text.trim(),
-      );
-    } else {
-      widget.state.updateUser(
-        widget.user!,
-        name: name,
-        email: _email.text.trim(),
-        role: _role,
-        phone: _phone.text.trim(),
-      );
-    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
 
-    Navigator.of(context).pop();
-    showAppSnackBar(context, _isNew ? '$name added.' : '$name updated.');
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final muted = AppTheme.muted(context);
-
-    return SafeArea(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
-        child: Form(
-          key: _formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                _isNew ? 'Add person' : 'Edit person',
-                style: theme.textTheme.titleLarge,
-              ),
-              const SizedBox(height: 18),
-
-              // --- profile photo ---
-              Center(
-                child: Column(
-                  children: [
-                    Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        CircleAvatar(
-                          radius: 34,
-                          backgroundColor: AppTheme.raised(context),
-                          child: Icon(
-                            Icons.person_outline,
-                            size: 32,
-                            color: muted,
-                          ),
-                        ),
-                        Positioned(
-                          right: -2,
-                          bottom: -2,
-                          child: Material(
-                            color: theme.colorScheme.primary,
-                            shape: const CircleBorder(),
-                            clipBehavior: Clip.antiAlias,
-                            child: InkWell(
-                              onTap: () => showAppSnackBar(
-                                context,
-                                'Photo upload is not connected in this build.',
-                              ),
-                              child: const Padding(
-                                padding: EdgeInsets.all(7),
-                                child: Icon(
-                                  Icons.photo_camera_outlined,
-                                  size: 15,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      'Profile photo',
-                      style: theme.textTheme.bodySmall?.copyWith(color: muted),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 22),
-
-              const _Label('Full name'),
-              TextFormField(
-                controller: _name,
-                textCapitalization: TextCapitalization.words,
-                decoration: const InputDecoration(hintText: 'e.g. Nurul Aina'),
-                validator: (value) =>
-                    (value?.trim().isEmpty ?? true) ? 'Enter the name.' : null,
-              ),
-              const SizedBox(height: 16),
-
-              const _Label('Work email'),
-              TextFormField(
-                controller: _email,
-                keyboardType: TextInputType.emailAddress,
-                decoration: const InputDecoration(
-                  hintText: 'name@university.edu',
-                ),
-                validator: (value) {
-                  final text = value?.trim() ?? '';
-                  if (text.isEmpty) return 'Enter a work email address.';
-                  if (!text.contains('@') || !text.contains('.')) {
-                    return 'That does not look like an email address.';
-                  }
-                  return null;
-                },
-              ),
-              const SizedBox(height: 16),
-
-              const _Label('WhatsApp number'),
-              TextFormField(
-                controller: _phone,
-                keyboardType: TextInputType.phone,
-                decoration: const InputDecoration(
-                  hintText: 'e.g. +60 12-345 6789',
-                  helperText: 'Optional. Needed for WhatsApp alerts.',
-                ),
-              ),
-              const SizedBox(height: 20),
-
-              _Label(_isNew ? 'Password' : 'New password'),
-              TextFormField(
-                controller: _password,
-                obscureText: true,
-                decoration: InputDecoration(
-                  hintText: _isNew
-                      ? 'Set a sign-in password'
-                      : 'Leave blank to keep the current one',
-                  helperText: _createsAccount
-                      ? 'At least 6 characters. Give it to the person; they '
-                            'sign in with this email and password.'
-                      : null,
-                  helperMaxLines: 3,
-                ),
-                validator: (value) =>
-                    _createsAccount && (value ?? '').length < 6
-                    ? 'Use at least 6 characters.'
-                    : null,
-              ),
-              const SizedBox(height: 20),
-
-              const _Label('Role'),
-              RadioGroup<UserRole>(
-                groupValue: _role,
-                onChanged: (value) => setState(() => _role = value ?? _role),
-                child: Column(
-                  children: [
-                    for (final role in UserRole.values)
-                      RadioListTile<UserRole>(
-                        value: role,
-                        contentPadding: EdgeInsets.zero,
-                        visualDensity: VisualDensity.compact,
-                        title: Text(
-                          role.label,
-                          style: theme.textTheme.bodyMedium,
-                        ),
-                        subtitle: Text(
-                          role.description,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: muted,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 18),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton(
-                      onPressed: () => Navigator.of(context).pop(),
-                      child: const Text('Cancel'),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: _saving ? null : _save,
-                      child: Text(
-                        _saving
-                            ? 'Creating…'
-                            : _isNew
-                            ? 'Add'
-                            : 'Save',
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              if (_error != null) ...[
-                const SizedBox(height: 12),
-                Text(
-                  _error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
+    String? error;
+    LabUser? person = widget.user?.copyWith(
+      name: name,
+      role: _role,
+      phone: _phone.text.trim(),
     );
+    if (person == null) {
+      final email = _email.text.trim();
+      try {
+        var created = _created;
+        if (created == null || created.email != email) {
+          created = (
+            id: await auth.createAccount(email, _password.text),
+            email: email,
+          );
+          _created = created;
+        }
+        person = LabUser(
+          id: created.id,
+          name: name,
+          email: email,
+          role: _role,
+          phone: _phone.text.trim(),
+        );
+      } on SignInFailure catch (e) {
+        error = e.message;
+      }
+    }
+    if (person != null) error = await lab.saveUser(person);
+
+    if (!mounted) return;
+    if (error != null) {
+      setState(() {
+        _saving = false;
+        _error = error;
+      });
+      return;
+    }
+    navigator.pop();
+    showMessage(messenger, _isNew ? '$name added.' : '$name updated.');
   }
-}
-
-class _Label extends StatelessWidget {
-  const _Label(this.text);
-
-  final String text;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Text(text, style: AppTheme.label(context)),
+    final isMe =
+        widget.user != null && widget.user!.id == LabScope.of(context).me?.id;
+
+    return Form(
+      key: _formKey,
+      child: SheetBody(
+        title: _isNew ? 'Add person' : 'Edit person',
+        children: [
+          TextFormField(
+            controller: _name,
+            decoration: const InputDecoration(labelText: 'Full name'),
+            validator: (v) =>
+                (v ?? '').trim().isEmpty ? 'Enter the name.' : null,
+          ),
+          const SizedBox(height: 14),
+          if (_isNew) ...[
+            TextFormField(
+              controller: _email,
+              keyboardType: TextInputType.emailAddress,
+              decoration: const InputDecoration(labelText: 'Work email'),
+              validator: (value) {
+                final text = (value ?? '').trim();
+                if (text.isEmpty) return 'Enter a work email address.';
+                if (!text.contains('@') || !text.contains('.')) {
+                  return 'That does not look like an email address.';
+                }
+                return null;
+              },
+            ),
+            const SizedBox(height: 14),
+            TextFormField(
+              controller: _password,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'Password',
+                helperText:
+                    'At least 6 characters. They sign in with this email '
+                    'and password.',
+                helperMaxLines: 3,
+              ),
+              validator: (v) =>
+                  (v ?? '').length < 6 ? 'Use at least 6 characters.' : null,
+            ),
+            const SizedBox(height: 14),
+          ],
+          TextFormField(
+            controller: _phone,
+            keyboardType: TextInputType.phone,
+            decoration: const InputDecoration(
+              labelText: 'Malaysian mobile (optional)',
+              hintText: '012-345 6789',
+              prefixIcon: Icon(Icons.phone_android),
+            ),
+            validator: (v) => NotifyList.phoneProblem(v ?? ''),
+            autovalidateMode: AutovalidateMode.onUserInteraction,
+          ),
+          const SizedBox(height: 14),
+          if (isMe)
+            Hint(
+              'Your role is ${_role.label}. Another administrator changes it.',
+            )
+          else
+            DropdownButtonFormField<UserRole>(
+              initialValue: _role,
+              isExpanded: true,
+              decoration: InputDecoration(
+                labelText: 'Role',
+                helperText: _role.description,
+                helperMaxLines: 3,
+              ),
+              items: [
+                for (final role in UserRole.values)
+                  DropdownMenuItem(value: role, child: Text(role.label)),
+              ],
+              onChanged: (role) => setState(() => _role = role ?? _role),
+            ),
+          if (_error case final error?) ...[
+            const SizedBox(height: 12),
+            Hint(error, color: Theme.of(context).colorScheme.error),
+          ],
+          const SizedBox(height: 18),
+          FilledButton(
+            onPressed: _saving ? null : _save,
+            child: Text(_saving ? 'Saving' : (_isNew ? 'Add' : 'Save')),
+          ),
+        ],
+      ),
     );
   }
 }

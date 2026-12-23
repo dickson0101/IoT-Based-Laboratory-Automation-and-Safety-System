@@ -1,673 +1,740 @@
-// Behaviour tests for the Smart Lab Administrator app.
+// Behaviour tests for the Laboratory System app, without Firebase.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:lab_monitoring_system/main.dart';
-
-import 'package:lab_monitoring_system/widgets/floating_nav_bar.dart';
-
-import 'fake_auth.dart';
-
-import 'package:lab_monitoring_system/widgets/camera_view.dart';
-import 'package:lab_monitoring_system/widgets/ui_kit.dart';
-import 'package:lab_monitoring_system/screens/dashboard_screen.dart';
+import 'package:lab_monitoring_system/screens/automation_settings_screen.dart';
+import 'package:lab_monitoring_system/logic/alarm_advice.dart';
+import 'package:lab_monitoring_system/models/lab_models.dart';
+import 'package:lab_monitoring_system/models/lab_records.dart';
+import 'package:lab_monitoring_system/models/lab_status.dart';
 import 'package:lab_monitoring_system/screens/login_screen.dart';
 import 'package:lab_monitoring_system/screens/main_shell.dart';
+import 'package:lab_monitoring_system/state/lab_state.dart';
 
-/// Advances past the splash screen without relying on pumpAndSettle,
-/// which never settles while the dashboard's periodic clock is running.
-Future<void> passSplash(WidgetTester tester) async {
-  await tester.pumpWidget(SmartLabApp(auth: FakeAuth()));
-  await tester.pump(const Duration(milliseconds: 2200));
-  await tester.pump(const Duration(milliseconds: 400));
-  await fillSignInForm(tester);
-}
+import 'fake_auth.dart';
+import 'support/example_lab.dart';
 
-/// Walks splash -> login -> main shell.
-Future<void> enterApp(WidgetTester tester) async {
-  await passSplash(tester);
-  // The header can push the button below the fold on a short viewport.
-  await tester.ensureVisible(find.widgetWithText(FilledButton, 'Sign in'));
-  await tester.pump();
-  await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
-  await tester.pump(const Duration(milliseconds: 500));
-  await tester.pump(const Duration(milliseconds: 400));
-  await dismissAlertInterrupt(tester);
-}
-
-/// The timetable is the Schedule tab.
-Future<void> openTimetable(WidgetTester tester) async {
-  await tester.tap(find.byTooltip('Schedule'));
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 400));
-}
-
-/// Clears the critical-alert dialog the shell raises on launch.
-///
-/// The seeded data contains an unacknowledged smoke alert, and the app is
-/// meant to interrupt for exactly that, so tests dismiss it before driving
-/// the UI underneath.
-Future<void> dismissAlertInterrupt(WidgetTester tester) async {
-  final dismiss = find.widgetWithText(TextButton, 'Not now');
-  if (dismiss.evaluate().isEmpty) return;
-  await tester.tap(dismiss);
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 400));
-}
-
-/// Switches account through the People page.
-///
-/// Signing in now asks for that person's password first, so the dialog has to
-/// be completed rather than the row simply tapped.
-Future<void> signInAsPerson(WidgetTester tester, String name) async {
-  await tester.tap(find.byTooltip('Settings'));
-  await tester.pump(const Duration(milliseconds: 400));
-
-  await tester.drag(find.byType(ListView).last, const Offset(0, -260));
-  await tester.pump(const Duration(milliseconds: 300));
-  await tester.tap(find.text('People'));
+Future<void> settle(WidgetTester tester) async {
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 500));
-  await tester.pump(const Duration(milliseconds: 400));
-
-  await tester.scrollUntilVisible(
-    find.text(name),
-    140,
-    scrollable: find.byType(Scrollable).first,
-  );
-  await tester.pump();
-
-  // The Sign in as button on that person's card.
-  final card = find.ancestor(of: find.text(name), matching: find.byType(Card));
-  await tester.tap(
-    find.descendant(of: card, matching: find.text('Sign in as')),
-  );
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 400));
-
-  // Complete the password prompt.
-  await tester.enterText(find.byType(TextField).last, 'demo');
-  await tester.pump();
-  await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
-  await tester.pump();
-  await tester.pump(const Duration(milliseconds: 600));
+  await tester.pump(const Duration(milliseconds: 500));
 }
+
+Future<void> open(WidgetTester tester, LabState lab) async {
+  tester.view.physicalSize = const Size(412, 1100);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    LaboratoryApp(auth: FakeAuth(savedSession: true), state: lab),
+  );
+  await tester.pump(const Duration(milliseconds: 2000));
+  await settle(tester);
+}
+
+Future<void> tapText(WidgetTester tester, String text) async {
+  await tester.ensureVisible(find.text(text).last);
+  await tester.pump();
+  await tester.tap(find.text(text).last);
+  await settle(tester);
+}
+
+/// An alarm, High unless [gas] says otherwise, seen by a technician unless
+/// [role] says otherwise.
+LabState alarm({
+  UserRole role = UserRole.technician,
+  SafetyLevel level = SafetyLevel.confirmed,
+  GasLevel? gas,
+  bool canCheck = true,
+  bool canRaise = false,
+  bool acknowledged = false,
+  FakeBackend? backend,
+}) => exampleLab(
+  role: role,
+  backend: backend,
+  status: exampleStatus(
+    level: level,
+    gas: gas,
+    canCheck: canCheck,
+    canRaise: canRaise,
+    eventId: 'evt-2',
+  ),
+)..applyAlerts([exampleAlert(acknowledged: acknowledged)]);
 
 void main() {
-  testWidgets('Diagnostics records every failure branch', (tester) async {
-    await enterApp(tester);
-    await tester.tap(find.byTooltip('Settings'));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    await tester.scrollUntilVisible(
-      find.text('Diagnostics'),
-      140,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pump();
-    await tester.tap(find.text('Diagnostics'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    // A fault record is only worth keeping if it says what the system tried
-    // and what it did instead.
-    expect(find.text('No reading returned'), findsOneWidget);
-    expect(find.textContaining('3 attempts'), findsWidgets);
-    expect(find.textContaining('Held the last valid reading'), findsOneWidget);
-  });
-
-  testWidgets('Diagnostics can be narrowed to one kind of fault', (
-    tester,
-  ) async {
-    await enterApp(tester);
-    await tester.tap(find.byTooltip('Settings'));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    await tester.scrollUntilVisible(
-      find.text('Diagnostics'),
-      140,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pump();
-    await tester.tap(find.text('Diagnostics'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    await tester.tap(find.widgetWithText(ChoiceChip, 'Command'));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    expect(find.text('Command refused'), findsOneWidget);
-    expect(find.text('No reading returned'), findsNothing);
-  });
-
-  testWidgets('Home shows status, readings and camera, nothing repeated', (
-    tester,
-  ) async {
-    await enterApp(tester);
-
-    // Each feature has one place; Home no longer repeats the other tabs.
-    expect(find.text('Room comfort score'), findsNothing);
-    expect(find.widgetWithText(FilterChips, 'Devices'), findsNothing);
-    expect(find.byTooltip('History and logs'), findsNothing);
-
-    await tester.scrollUntilVisible(
-      find.text('Live readings'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    // Without the board the readings say they are demo values.
-    expect(find.textContaining('Demo values'), findsOneWidget);
-
-    await tester.scrollUntilVisible(
-      find.byType(CameraSurface).first,
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(find.byType(CameraSurface), findsOneWidget);
-  });
-
-  testWidgets('Occupancy reports presence, never an invented head count', (
-    tester,
-  ) async {
-    await enterApp(tester);
-
-    // A PIR cannot count people, so the reading is presence, not a number.
-    await tester.scrollUntilVisible(
-      find.text('Occupancy'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pump();
-    expect(find.text('In use'), findsOneWidget);
-    expect(find.textContaining('people'), findsNothing);
-  });
-
-  testWidgets('A critical alert interrupts whatever you were doing', (
-    tester,
-  ) async {
-    // Deliberately does NOT dismiss the dialog: its appearance is the point.
-    await passSplash(tester);
-    await tester.ensureVisible(find.widgetWithText(FilledButton, 'Sign in'));
-    await tester.pump();
-    await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
-    await tester.pump(const Duration(milliseconds: 500));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    // The seeded smoke alert opens on top without being looked for.
-    expect(find.text('Smoke detected'), findsWidgets);
-    expect(find.widgetWithText(FilledButton, 'Check camera'), findsOneWidget);
-
-    await tester.tap(find.widgetWithText(TextButton, 'Not now'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-
-    // Dismissed once, it does not immediately reappear.
-    expect(find.widgetWithText(FilledButton, 'Check camera'), findsNothing);
-  });
-
-  testWidgets('A technician cannot manage people', (tester) async {
-    await enterApp(tester);
-    await signInAsPerson(tester, 'Nurul Aina');
-
-    // Adding people is withheld rather than shown and refused later.
-    expect(find.text('Add person'), findsNothing);
-    // And so is switching account again, which is an administrator's call.
-    expect(find.text('Sign in as'), findsNothing);
-  });
-
-  testWidgets('Notifications are addressed to real accounts', (tester) async {
-    await enterApp(tester);
-    await tester.tap(find.byTooltip('Settings'));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    await tester.scrollUntilVisible(
-      find.text('Notification Settings'),
-      140,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pump();
-    await tester.tap(find.text('Notification Settings'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    // The offline grace period exists, so one dropped packet is not an alert.
-    await tester.scrollUntilVisible(
-      find.text('Offline grace period'),
-      160,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pump();
-    expect(find.text('Offline grace period'), findsOneWidget);
-
-    // Recipients are staff accounts, not a single hardcoded contact.
-    await tester.scrollUntilVisible(
-      find.text('Dickson Lee'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pump();
-    expect(find.text('Dickson Lee'), findsWidgets);
-  });
-
-  testWidgets('Profile can add a person and sign in as them', (tester) async {
-    await enterApp(tester);
-    await tester.tap(find.byTooltip('Settings'));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    await tester.scrollUntilVisible(
-      find.text('People'),
-      140,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pump();
-    await tester.tap(find.text('People'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    // The seeded staff are all listed.
-    expect(find.text('Nurul Aina'), findsWidgets);
-
-    await tester.tap(find.text('Add person'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'e.g. Nurul Aina'),
-      'Chan Wei',
-    );
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'name@university.edu'),
-      'wei@university.edu',
-    );
-    await tester.tap(find.widgetWithText(FilledButton, 'Add'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 600));
-
-    // The new person is appended, so scroll to the bottom of the list.
-    await tester.scrollUntilVisible(
-      find.text('Chan Wei'),
-      160,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pump();
-    expect(find.text('Chan Wei'), findsWidgets);
-  });
-
-  testWidgets('Editing the laboratory renames it across the app', (
-    tester,
-  ) async {
-    await enterApp(tester);
-    await tester.tap(find.byTooltip('Settings'));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    await tester.scrollUntilVisible(
-      find.text('Laboratory Settings'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pump();
-    await tester.tap(find.text('Laboratory Settings'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'e.g. Engineering Lab B-03'),
-      'Physics Lab A-01',
-    );
-    await tester.pump();
-
-    // The save button sits below the five fields on a short viewport.
-    await tester.drag(find.byType(ListView).last, const Offset(0, -400));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.widgetWithText(FilledButton, 'Save changes'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 600));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    // The dashboard heading reads the edited name, not a constant.
-    await tester.tap(find.byTooltip('Home'));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.textContaining('Physics Lab A-01'), findsWidgets);
-  });
-
-  testWidgets('A viewer cannot acknowledge or operate anything', (
-    tester,
-  ) async {
-    await enterApp(tester);
-    await signInAsPerson(tester, 'Dr. Lim');
-
-    await tester.pageBack();
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 600));
-
-    await tester.tap(find.byTooltip('Home'));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    // The acknowledge action is withheld rather than shown and broken.
-    expect(find.text('Acknowledge'), findsNothing);
-  });
-
-  testWidgets('The dashboard says first whether the lab is safe', (
-    tester,
-  ) async {
-    await enterApp(tester);
-
-    // The seeded smoke alert is still unhandled after "Not now", so the
-    // verdict at the top must say so in words, not only in colour.
-    expect(find.text('Danger'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.text('View all alerts'),
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    expect(find.text('View all alerts'), findsOneWidget);
-
-    // Hardware evidence moved off the main view into Diagnostics.
-    expect(find.textContaining('Last packet'), findsNothing);
-  });
-
-  testWidgets('Home shows the installed camera and its state', (tester) async {
-    await enterApp(tester);
-    // The camera is reached from its card on Home.
-    await tester.scrollUntilVisible(
-      find.byType(CameraSurface).first,
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pump();
-
-    // Its state is still shown, because "cannot see" and "nothing is
-    // happening" must not look the same.
-    expect(find.text('LIVE'), findsWidgets);
-
-    // One board is installed, so there is one view. Which zone it can see is
-    // on its own page, one tap away, so an unwatched corner is still a gap.
-    await tester.tap(find.byType(CameraSurface).first);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('Front of lab'), findsWidgets);
-    expect(find.text('Overall classroom'), findsWidgets);
-  });
-
-  testWidgets('The demo never claims to be showing real video', (tester) async {
-    await enterApp(tester);
-    // The camera is reached from its card on Home.
-    await tester.scrollUntilVisible(
-      find.byType(CameraSurface).first,
-      200,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pump();
-
-    // Until the board sends a photo, the view says there is no picture.
-    expect(find.textContaining('Live view unavailable'), findsWidgets);
-
-    await tester.tap(find.byType(CameraSurface).first);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.textContaining('unavailable in demo'), findsWidgets);
-  });
-
-  testWidgets('An alert can be verified against the camera', (tester) async {
-    await enterApp(tester);
-    await tester.tap(find.byTooltip('Alerts'));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    await tester.tap(find.text('Smoke detected').first);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-
-    await tester.ensureVisible(find.text('View camera'));
-    await tester.pump();
-    await tester.tap(find.text('View camera'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    // The page states which alert it is checking, so the view has a purpose.
-    expect(find.textContaining('Checking: Smoke detected'), findsOneWidget);
-  });
-
-  testWidgets('Splash hands off to the sign-in screen', (tester) async {
-    await tester.pumpWidget(SmartLabApp(auth: FakeAuth()));
-    expect(find.text('Lab Monitoring System'), findsOneWidget);
-
-    await passSplash(tester);
-    expect(find.byType(LoginScreen), findsOneWidget);
-  });
-
-  testWidgets('A kept sign-in skips the sign-in page', (tester) async {
-    await tester.pumpWidget(SmartLabApp(auth: FakeAuth(savedSession: true)));
-    await tester.pump(const Duration(milliseconds: 2200));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    expect(find.byType(LoginScreen), findsNothing);
-    expect(find.byType(MainShell), findsOneWidget);
-  });
-
-  testWidgets('Sign-in rejects an empty password', (tester) async {
-    await passSplash(tester);
-
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Enter your password'),
-      '',
-    );
-    // The header can push the button below the fold on a short viewport.
-    await tester.ensureVisible(find.widgetWithText(FilledButton, 'Sign in'));
-    await tester.pump();
-    await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
-    await tester.pump();
-
-    expect(find.text('Enter your password.'), findsOneWidget);
-    expect(find.byType(MainShell), findsNothing);
-  });
-
-  testWidgets('Valid credentials open the main shell', (tester) async {
-    await enterApp(tester);
-
-    expect(find.byType(MainShell), findsOneWidget);
-    expect(find.byType(FloatingNavBar), findsOneWidget);
-    expect(find.textContaining('Engineering Lab B-03'), findsWidgets);
-  });
-
-  testWidgets('Bottom navigation reaches every destination', (tester) async {
-    await enterApp(tester);
-
-    // Tab label -> the heading of the page it opens.
-    const headings = {
-      'Control': 'Control',
-      'Alerts': 'Alerts',
-      'Schedule': 'Timetable',
-      'Settings': 'Settings',
-    };
-    for (final MapEntry(key: tab, value: heading) in headings.entries) {
-      await tester.tap(find.byTooltip(tab));
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(
-        find.widgetWithText(PageHeading, heading),
-        findsOneWidget,
-        reason: 'Expected the $tab page to be visible',
+  group('Sign-in', () {
+    testWidgets('no saved sign-in lands on the sign-in page', (tester) async {
+      await tester.pumpWidget(
+        LaboratoryApp(auth: FakeAuth(), state: LabState()),
       );
+      await tester.pump(const Duration(milliseconds: 2000));
+      await settle(tester);
+      expect(find.byType(LoginScreen), findsOneWidget);
+    });
+
+    testWidgets('signing in opens the app', (tester) async {
+      await tester.pumpWidget(
+        LaboratoryApp(auth: FakeAuth(), state: exampleLab()),
+      );
+      await tester.pump(const Duration(milliseconds: 2000));
+      await settle(tester);
+      await fillSignInForm(tester);
+      await tester.ensureVisible(find.widgetWithText(FilledButton, 'Sign in'));
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+      await settle(tester);
+      expect(find.byType(MainShell), findsOneWidget);
+    });
+
+    testWidgets('signing out returns to sign-in', (tester) async {
+      await open(tester, exampleLab(role: UserRole.student));
+      tester.view.physicalSize = const Size(412, 2600);
+      await tapText(tester, 'Settings');
+      await tapText(tester, 'Sign out');
+      await tapText(tester, 'Sign out');
+      expect(find.byType(LoginScreen), findsOneWidget);
+    });
+
+    testWidgets('no data is shown before the profile loads', (tester) async {
+      await open(tester, LabState(clock: () => exampleNow));
+      expect(find.text('Loading your account'), findsOneWidget);
+      expect(find.byType(NavigationBar), findsNothing);
+      expect(find.textContaining('°'), findsNothing);
+    });
+
+    testWidgets('an account without a profile gets nothing', (tester) async {
+      await open(tester, LabState()..applyAccount(AccountState.noProfile));
+      expect(find.text('This account has no access'), findsOneWidget);
+      expect(find.byType(NavigationBar), findsNothing);
+    });
+
+    testWidgets('an unknown role is named as a problem', (tester) async {
+      await open(tester, LabState()..applyAccount(AccountState.unknownRole));
+      expect(find.text("This account's role is not valid"), findsOneWidget);
+      expect(find.text('Lecturer'), findsNothing);
+    });
+  });
+
+  group('Home', () {
+    testWidgets('normal says safe; the plan is on Schedule, not Home', (
+      tester,
+    ) async {
+      await open(tester, exampleLab());
+      expect(find.byType(NavigationDestination), findsNWidgets(5));
+      expect(find.textContaining(RegExp(r'\bSafe\b')), findsOneWidget);
+      expect(find.text('28.4°C'), findsOneWidget);
+      expect(find.text('Embedded Systems'), findsNothing);
+      expect(find.text('FYP testing'), findsNothing);
+      // Every device is a tile with its state; the radar shows who is in.
+      // No light sensor or PIR since 2026-12-04.
+      expect(find.text('ON'), findsNWidgets(4));
+      expect(find.text('Someone'), findsOneWidget);
+      expect(find.text('Light'), findsNothing);
+      expect(find.text('PIR · movement'), findsNothing);
+    });
+
+    testWidgets('offline shows the date and claims nothing', (tester) async {
+      await open(
+        tester,
+        exampleLab(
+          status: exampleStatus(
+            at: exampleNow.subtract(const Duration(days: 3)),
+          ),
+        ),
+      );
+      expect(find.textContaining('Board offline since 20 Nov'), findsOneWidget);
+      expect(find.textContaining(RegExp(r'\bSafe\b')), findsNothing);
+      expect(find.text('Unknown'), findsNWidgets(4));
+      expect(find.textContaining('in use'), findsNothing);
+      expect(find.text('In use'), findsNothing);
+      expect(find.text('Someone'), findsNothing);
+    });
+
+    testWidgets('an empty cloud invents no readings', (tester) async {
+      final lab = LabState(clock: () => exampleNow)
+        ..applyAccount(AccountState.ready, person(UserRole.student))
+        ..applyNoStatus();
+      await open(tester, lab);
+      expect(find.text('--'), findsWidgets);
+      expect(find.textContaining('°C'), findsNothing);
+      expect(find.text('No data from the board'), findsOneWidget);
+      expect(find.textContaining(RegExp(r'\bSafe\b')), findsNothing);
+    });
+
+    testWidgets('Alerts says all clear, or lists each thing', (tester) async {
+      await open(tester, exampleLab());
+      await tapText(tester, 'Alerts');
+      expect(find.text('Nothing needs attention'), findsOneWidget);
+    });
+
+    testWidgets('Alerts lists a silent sensor and an alarm', (tester) async {
+      final lab = exampleLab(
+        status: exampleStatus(temperature: null, level: SafetyLevel.suspected),
+      );
+      await open(tester, lab);
+      await tapText(tester, 'Alerts');
+      expect(find.text('Temperature sensor not answering'), findsOneWidget);
+      expect(find.text('Gas: Low'), findsOneWidget);
+      expect(find.text('Nothing needs attention'), findsNothing);
+    });
+
+    testWidgets('Alerts shows five past alarms, then Show all', (tester) async {
+      final lab = exampleLab()
+        ..applyAlerts([
+          for (var i = 0; i < 8; i++)
+            exampleAlert(
+              id: 'evt-$i',
+              stage: AlertStage.legacy,
+              at: exampleNow.subtract(Duration(days: i + 1)),
+            ),
+        ]);
+      await open(tester, lab);
+      await tapText(tester, 'Alerts');
+      expect(find.text('Gas detected'), findsNWidgets(5));
+      await tapText(tester, 'Show all 8');
+      expect(find.text('All alerts · 8'), findsOneWidget);
+      expect(find.text('Gas detected', skipOffstage: false), findsWidgets);
+    });
+
+    testWidgets('a possible smoke event is one yellow card', (tester) async {
+      await open(
+        tester,
+        exampleLab(status: exampleStatus(level: SafetyLevel.suspected)),
+      );
+      expect(find.text('Gas: Low'), findsOneWidget);
+      expect(find.text('Gas: High'), findsNothing);
+    });
+
+    testWidgets('demo mode stays off Home, as the presenter asked', (
+      tester,
+    ) async {
+      await open(
+        tester,
+        exampleLab(
+          status: exampleStatus(
+            demo: const DemoStatus(active: true, minute: 465),
+          ),
+        ),
+      );
+      expect(find.textContaining('DEMO MODE'), findsNothing);
+    });
+
+    testWidgets('light and dark switch', (tester) async {
+      final lab = exampleLab();
+      await open(tester, lab);
+      await tester.tap(find.byTooltip('Switch to dark mode'));
+      await settle(tester);
+      expect(lab.isDarkMode, isTrue);
+    });
+  });
+
+  group('Danger', () {
+    testWidgets('it replaces Home and says it once', (tester) async {
+      await open(tester, alarm());
+      expect(find.text('Gas: High'), findsOneWidget);
+      // Simpler flow (2026-12-21): no separate "I'll handle it" step.
+      expect(find.text("I'll handle it"), findsNothing);
+      expect(find.text('Lights and cooling'), findsNothing);
+      expect(find.text('28.4°'), findsNothing);
+      expect(find.textContaining('OFFLINE'), findsNothing);
+    });
+
+    testWidgets('a new alarm interrupts whatever page is open', (tester) async {
+      final lab = exampleLab();
+      await open(tester, lab);
+      await tapText(tester, 'Lights and cooling');
+      lab.applyStatus(
+        exampleStatus(level: SafetyLevel.confirmed, eventId: 'evt-3'),
+      );
+      await settle(tester);
+      expect(find.text('Gas: High'), findsOneWidget);
+    });
+
+    testWidgets('a second event interrupts again', (tester) async {
+      final lab = alarm();
+      await open(tester, lab);
+      await tapText(tester, 'Schedule');
+      expect(find.text('Gas: High'), findsNothing);
+      lab.applyStatus(exampleStatus());
+      lab.applyStatus(
+        exampleStatus(level: SafetyLevel.confirmed, eventId: 'evt-4'),
+      );
+      await settle(tester);
+      expect(find.text('Gas: High'), findsOneWidget);
+    });
+
+    // Supervisor's review, 2026-12-19: no waiting for the gas to fall.
+    testWidgets('a technician may close while the gas is still high', (
+      tester,
+    ) async {
+      await open(tester, alarm(acknowledged: true));
+      final button = tester.widget<FilledButton>(
+        find.widgetWithText(FilledButton, 'Close alarm'),
+      );
+      expect(button.onPressed, isNotNull);
+    });
+
+    testWidgets('closing asks one question, then sends it', (tester) async {
+      final backend = FakeBackend();
+      await open(tester, alarm(acknowledged: true, backend: backend));
+      await tapText(tester, 'Close alarm');
+      for (final outcome in CheckOutcome.values) {
+        expect(find.text(outcome.label), findsOneWidget);
+      }
+      expect(find.text('How did you check?'), findsNothing);
+      // Nothing is sent until an answer is picked.
+      final waiting = find.widgetWithText(FilledButton, 'Choose an answer');
+      expect(tester.widget<FilledButton>(waiting).onPressed, isNull);
+      expect(backend.writes, isEmpty);
+      await tapText(tester, 'No problem found');
+      await tester.tap(find.widgetWithText(FilledButton, 'Close alarm').last);
+      await settle(tester);
+      final (what, value) = backend.writes.single;
+      expect(what, 'command:roomCheck');
+      final fields = value! as Map<String, Object?>;
+      expect(fields['outcome'], 'false');
+      expect(fields.containsKey('how'), isFalse);
+    });
+
+    testWidgets('Medium is amber and says who has been told', (tester) async {
+      await open(tester, alarm(gas: GasLevel.medium, canRaise: true));
+      expect(find.text('Gas: Medium'), findsOneWidget);
+      expect(find.textContaining('Technicians have been told'), findsOneWidget);
+    });
+
+    testWidgets('a technician raises a Medium alarm to High', (tester) async {
+      final backend = FakeBackend();
+      await open(
+        tester,
+        alarm(
+          gas: GasLevel.medium,
+          canRaise: true,
+          acknowledged: true,
+          backend: backend,
+        ),
+      );
+      await tapText(tester, 'Raise to High');
+      // One confirmation, nothing else to answer.
+      expect(find.text('Raise to High?'), findsOneWidget);
+      expect(backend.writes, isEmpty);
+      await tester.tap(find.widgetWithText(FilledButton, 'Raise to High').last);
+      await settle(tester);
+      final (what, value) = backend.writes.single;
+      expect(what, 'command:raiseHigh');
+      expect((value! as Map<String, Object?>).containsKey('how'), isFalse);
+    });
+
+    testWidgets('High: nothing left to raise', (tester) async {
+      await open(tester, alarm());
+      expect(find.text('Raise to High'), findsNothing);
+      expect(find.textContaining('Everybody has been told'), findsOneWidget);
+    });
+
+    for (final level in [SafetyLevel.confirmed, SafetyLevel.clear]) {
+      testWidgets('staff can switch lights while ${level.name}', (
+        tester,
+      ) async {
+        final backend = FakeBackend();
+        await open(
+          tester,
+          alarm(role: UserRole.administrator, level: level, backend: backend),
+        );
+        await tapText(tester, 'Switch lights');
+        expect(find.textContaining('cooling stays off'), findsOneWidget);
+        await tester.tap(find.byType(Switch).first);
+        await settle(tester);
+        final (what, value) = backend.writes.single;
+        expect(what, 'command:slot1');
+        expect((value! as Map<String, Object?>)['on'], false);
+      });
     }
+
+    testWidgets('cooling cannot be switched during a High alarm', (
+      tester,
+    ) async {
+      await open(tester, alarm(role: UserRole.administrator));
+      await tapText(tester, 'Switch lights');
+      expect(tester.widget<Switch>(find.byType(Switch).last).onChanged, isNull);
+    });
+
+    for (final role in [UserRole.administrator, UserRole.viewer]) {
+      testWidgets('${role.label}: a technician answers, not them', (
+        tester,
+      ) async {
+        await open(
+          tester,
+          alarm(role: role, gas: GasLevel.medium, canRaise: true),
+        );
+        expect(find.textContaining('A technician will check'), findsOneWidget);
+        expect(find.text("I'll handle it"), findsNothing);
+        expect(find.text('Close alarm'), findsNothing);
+        expect(find.text('Raise to High'), findsNothing);
+      });
+    }
+
+    testWidgets('a student is told to stay out', (tester) async {
+      await open(tester, alarm(role: UserRole.student));
+      expect(find.textContaining('Stay out of the lab'), findsOneWidget);
+      expect(find.text("I'll handle it"), findsNothing);
+      expect(find.text('Close alarm'), findsNothing);
+      expect(find.text('Switch lights'), findsNothing);
+    });
   });
 
-  testWidgets('Alert filters narrow the visible list', (tester) async {
-    await enterApp(tester);
-    await tester.tap(find.byTooltip('Alerts'));
-    await tester.pump(const Duration(milliseconds: 400));
+  group('Devices', () {
+    testWidgets('a switch only asks, and waits', (tester) async {
+      final backend = FakeBackend();
+      await open(tester, exampleLab(backend: backend));
+      await tapText(tester, 'Lights and cooling');
+      await tester.tap(find.byType(Switch).first);
+      await settle(tester);
+      expect(backend.writes.single.$1, 'command:slot1');
+      expect(find.text('Waiting for the board'), findsOneWidget);
+      expect(tester.widget<Switch>(find.byType(Switch).first).value, isTrue);
+    });
 
-    expect(find.text('Smoke detected'), findsOneWidget);
+    testWidgets('manual offers the way back', (tester) async {
+      final backend = FakeBackend();
+      await open(
+        tester,
+        exampleLab(backend: backend, status: exampleStatus(manual: true)),
+      );
+      await tapText(tester, 'Lights and cooling');
+      expect(find.textContaining('empty for 15 minutes'), findsOneWidget);
+      await tapText(tester, 'All back to automatic');
+      expect(backend.writes.single.$1, 'command:allAuto');
+    });
 
-    // Filters follow what a person has to do: an open alert is under
-    // "Needs action" and not under "Handled".
-    await tester.tap(find.widgetWithText(FilterChip, 'Needs action'));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('Smoke detected'), findsOneWidget);
+    testWidgets('automatic says lights wait for someone', (tester) async {
+      await open(tester, exampleLab());
+      await tapText(tester, 'Lights and cooling');
+      expect(find.textContaining('when someone is in'), findsOneWidget);
+    });
 
-    await tester.tap(find.widgetWithText(FilterChip, 'Handled'));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('Smoke detected'), findsNothing);
+    testWidgets('a student sees states without switches', (tester) async {
+      await open(tester, exampleLab(role: UserRole.student));
+      await tapText(tester, 'Lights and cooling');
+      expect(find.byType(Switch), findsNothing);
+      expect(find.text('Front'), findsOneWidget);
+    });
   });
 
-  testWidgets('Acknowledging an alert updates its status', (tester) async {
-    await enterApp(tester);
-    await tester.tap(find.byTooltip('Alerts'));
-    await tester.pump(const Duration(milliseconds: 400));
+  group('Schedule', () {
+    testWidgets('three days show at once; the rest are a swipe away', (
+      tester,
+    ) async {
+      await open(tester, exampleLab());
+      await tapText(tester, 'Schedule');
+      for (final day in ['Mon', 'Tue', 'Wed']) {
+        expect(find.text(day).hitTestable(), findsOneWidget);
+      }
+      expect(find.text('Sun'), findsOneWidget);
+      expect(find.text('Sun').hitTestable(), findsNothing);
+    });
 
-    final before = find.widgetWithText(FilledButton, 'Acknowledge');
-    final openCount = before.evaluate().length;
-    expect(openCount, greaterThan(0));
-    await tester.tap(before.first);
-    await tester.pump(const Duration(milliseconds: 400));
+    testWidgets('nothing promises lights before anyone is in', (tester) async {
+      await open(tester, exampleLab());
+      tester.view.physicalSize = const Size(412, 2600);
+      await tapText(tester, 'Schedule');
+      expect(find.textContaining('Lights come on 15'), findsNothing);
+      expect(find.textContaining('Cooling starts 15 min before'), findsWidgets);
+    });
 
-    // The card now names who is handling it, and has no button left.
-    expect(find.textContaining('Handled by'), findsWidgets);
-    expect(
-      find.widgetWithText(FilledButton, 'Acknowledge'),
-      findsNWidgets(openCount - 1),
+    testWidgets('an empty timetable gives one hint and one add button', (
+      tester,
+    ) async {
+      final lab = exampleLab()
+        ..applySchedule(const {})
+        ..applyBookings(const [])
+        ..applySettings(const LabSettings(openFromMinute: 0, openToMinute: 30));
+      await open(tester, lab);
+      await tapText(tester, 'Schedule');
+      expect(find.textContaining('Nothing on Monday'), findsOneWidget);
+      expect(find.byTooltip('Add class'), findsOneWidget);
+    });
+
+    testWidgets('a student books a free time', (tester) async {
+      final backend = FakeBackend();
+      final lab = exampleLab(role: UserRole.student, backend: backend);
+      await open(tester, lab);
+      tester.view.physicalSize = const Size(412, 2600);
+      await tapText(tester, 'Schedule');
+      expect(find.byTooltip('Add class'), findsNothing);
+      expect(find.byTooltip('Edit'), findsNothing);
+      // Only on their own booking.
+      expect(find.byTooltip('Cancel booking'), findsOneWidget);
+      // One booking at a time: theirs is over or cancelled first.
+      lab.applyBookings(const []);
+      await tester.pump();
+      // Under the week grid.
+      await tester.scrollUntilVisible(
+        find.widgetWithText(FilledButton, 'Book').last,
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      // Mid-screen, clear of the tab bar.
+      await Scrollable.ensureVisible(
+        tester.element(find.widgetWithText(FilledButton, 'Book').last),
+        alignment: 0.5,
+      );
+      await tester.pump();
+      await tester.tap(find.widgetWithText(FilledButton, 'Book').last);
+      await settle(tester);
+      await tester.enterText(find.byType(TextField).last, 'Study');
+      await tester.tap(find.widgetWithText(FilledButton, 'Book').last);
+      await settle(tester);
+      expect(backend.writes.single.$1, 'book');
+    });
+
+    testWidgets('an administrator adds a class', (tester) async {
+      final backend = FakeBackend();
+      await open(
+        tester,
+        exampleLab(role: UserRole.administrator, backend: backend),
+      );
+      await tapText(tester, 'Schedule');
+      await tester.tap(find.byTooltip('Add class'));
+      await settle(tester);
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Subject'),
+        'Robotics',
+      );
+      await tapText(tester, 'Add class');
+      expect(backend.storedWeek[0]!.single.subject, 'Robotics');
+    });
+  });
+
+  group('Settings', () {
+    testWidgets('the laboratory is one line: name and where it is', (
+      tester,
+    ) async {
+      final backend = FakeBackend();
+      await open(tester, exampleLab(backend: backend));
+      await tapText(tester, 'Settings');
+      await tapText(tester, 'Laboratory');
+      expect(find.text('Building and level'), findsNothing);
+      expect(find.text('Room number'), findsNothing);
+      // The old three parts join once; B-03 is already in the name.
+      expect(
+        find.text('Engineering Lab B-03, Block B, Level 3'),
+        findsOneWidget,
+      );
+      await tester.enterText(
+        find.text('Engineering Lab B-03, Block B, Level 3'),
+        'Lab 1, Level 3, LEB 332',
+      );
+      // A tall screen, so the whole page (Save at the bottom) is built.
+      tester.view.physicalSize = const Size(412, 2600);
+      await tester.pumpAndSettle();
+      await tapText(tester, 'Save changes');
+      final saved = backend.writes.last.$2! as LabSettings;
+      expect(
+        (saved.name, saved.building, saved.roomNumber),
+        ('Lab 1, Level 3, LEB 332', '', ''),
+      );
+    });
+
+    testWidgets('an administrator moves the alarm levels', (tester) async {
+      final backend = FakeBackend();
+      await open(tester, exampleLab(backend: backend));
+      await tapText(tester, 'Settings');
+      await tapText(tester, 'Thresholds');
+      // One gas number to move; the other two follow it (2026-12-22).
+      expect(find.text('Gas above'), findsOneWidget);
+      for (final mv in ['700 mV', '900 mV', '1200 mV']) {
+        expect(find.text(mv), findsOneWidget);
+      }
+      expect(find.text('45 °C'), findsOneWidget);
+      // No button to press: the AI looks by itself. Without a day of
+      // readings it says so instead of guessing.
+      expect(find.text('Suggest with AI'), findsNothing);
+      expect(
+        find.textContaining('A suggestion needs 30 minutes of readings'),
+        findsOneWidget,
+      );
+      await tester.tap(find.byTooltip('What these mean'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Medium tells the technicians'),
+        findsOneWidget,
+      );
+      Navigator.of(tester.element(find.text('What these mean').last)).pop();
+      await tester.pumpAndSettle();
+      // The sliders stop at the limits the board keeps to.
+      final smoke = tester.widget<Slider>(find.byType(Slider).at(2));
+      expect((smoke.min, smoke.max), (900, 4000));
+      final heat = tester.widget<Slider>(find.byType(Slider).at(3));
+      expect((heat.min, heat.max), (35, 50));
+      await tapText(tester, 'Save changes');
+      final saved = backend.writes.last.$2! as LabSettings;
+      expect((saved.smokeAlarmMv, saved.heatAlarmC), (1200, 45));
+      expect(saved.gasRiseMv, 250); // kept as it was
+    });
+
+    testWidgets('the AI suggestion is said once, one tap to use', (
+      tester,
+    ) async {
+      AutomationSettingsScreen.showAdvice(
+        const AlarmAdvice(
+          riseMv: 300,
+          levelMv: 1300,
+          heatC: 42,
+          why: [],
+          byAi: true,
+        ),
+      );
+      addTearDown(() => AutomationSettingsScreen.showAdvice(null));
+      final backend = FakeBackend();
+      await open(tester, exampleLab(backend: backend));
+      await tapText(tester, 'Settings');
+      await tapText(tester, 'Thresholds');
+      // One number per level: no "normal · alarm at" line to disagree with
+      // the reading or the suggestion (supervisor's review, 2026-12-19).
+      expect(find.textContaining('· alarm at'), findsNothing);
+      // Only what would change, not all three numbers again.
+      expect(find.text('AI suggests'), findsOneWidget);
+      expect(find.text('Low above 800 mV'), findsOneWidget);
+      expect(find.text('Too hot at 42 °C'), findsOneWidget);
+      await tapText(tester, 'Use');
+      expect(find.text('AI suggests'), findsNothing);
+      expect(find.text('Same as the AI suggestion'), findsOneWidget);
+      for (final mv in ['800 mV', '1000 mV', '1300 mV']) {
+        expect(find.text(mv), findsOneWidget);
+      }
+      await tapText(tester, 'Save changes');
+      final saved = backend.writes.last.$2! as LabSettings;
+      expect((saved.smokeAlarmMv, saved.heatAlarmC), (1300, 42));
+    });
+
+    testWidgets('alarm levels fit a narrow phone with large text', (
+      tester,
+    ) async {
+      AutomationSettingsScreen.showAdvice(
+        const AlarmAdvice(
+          riseMv: 300,
+          levelMv: 1300,
+          heatC: 42,
+          why: [],
+          byAi: true,
+        ),
+      );
+      addTearDown(() => AutomationSettingsScreen.showAdvice(null));
+      await open(tester, exampleLab());
+      await tapText(tester, 'Settings');
+      await tapText(tester, 'Thresholds');
+      // An overflow fails the test by itself.
+      tester.view.physicalSize = const Size(320, 2600);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await tester.pumpAndSettle();
+      expect(find.text('Low above 800 mV'), findsOneWidget);
+    });
+
+    final pages = {
+      UserRole.administrator: [
+        'Report and readings', 'Equipment health', 'Laboratory', 'People', //
+        'Devices', 'Thresholds', 'Notifications', 'Demo mode', //
+        'Booking requests',
+      ],
+      // Their own phone's notifications only.
+      UserRole.viewer: ['Notifications'],
+      UserRole.student: ['Notifications'],
+    };
+    for (final MapEntry(key: role, value: allowed) in pages.entries) {
+      testWidgets('${role.label} sees only what it can use', (tester) async {
+        await open(tester, exampleLab(role: role));
+        await tapText(tester, 'Settings');
+        for (final page in pages[UserRole.administrator]!) {
+          expect(
+            find.text(page, skipOffstage: true),
+            // "Laboratory" is also a group's title.
+            !allowed.contains(page)
+                ? findsNothing
+                : page == 'Laboratory'
+                ? findsNWidgets(2)
+                : findsOneWidget,
+            reason: page,
+          );
+        }
+        expect(find.text('Diagnostics'), findsNothing);
+        expect(find.text('Electricity report'), findsNothing);
+      });
+    }
+
+    testWidgets('notifications list people to tick, and never say Delivered', (
+      tester,
+    ) async {
+      await open(tester, exampleLab());
+      await tapText(tester, 'Settings');
+      await tapText(tester, 'Notifications');
+      expect(find.text('Email'), findsOneWidget);
+      expect(find.text('WhatsApp'), findsOneWidget);
+      expect(find.textContaining('Delivered'), findsNothing);
+    });
+  });
+
+  testWidgets('anyone can report a problem', (tester) async {
+    final backend = FakeBackend();
+    await open(tester, exampleLab(role: UserRole.viewer, backend: backend));
+    await tapText(tester, 'Report a problem');
+    await tester.enterText(find.byType(TextFormField).at(0), 'Rear bench');
+    await tester.enterText(find.byType(TextFormField).at(1), 'Loose socket');
+    await tapText(tester, 'Send report');
+    expect(backend.writes.single, ('problem', 'Loose socket'));
+  });
+
+  // The user's request, 2026-12-21: a technician fixes problems, so Home
+  // and Settings lead to Equipment health, not to Report a problem.
+  testWidgets('a technician goes straight to Equipment health', (tester) async {
+    await open(tester, exampleLab(role: UserRole.technician));
+    expect(find.text('Report a problem'), findsNothing);
+    await tapText(tester, 'Equipment health');
+    expect(find.byTooltip('Add a problem'), findsOneWidget);
+  });
+
+  testWidgets("a technician's Settings has Equipment health", (tester) async {
+    await open(tester, exampleLab(role: UserRole.technician));
+    await tapText(tester, 'Settings');
+    expect(find.text('Equipment health'), findsOneWidget);
+    expect(find.text('Report a problem'), findsNothing);
+  });
+
+  // 2026-12-21: wrong records can be removed, by an administrator only.
+  group('Deleting an equipment health record', () {
+    final record = HealthItem(
+      id: 'sys-mq2-high',
+      fromBoard: true,
+      location: 'MQ-2',
+      note: 'The gas sensor has read high for 30 minutes with no alarm.',
+      open: true,
+      createdAt: exampleNow,
     );
-  });
 
-  testWidgets('Manual control unlocks only when automatic is off', (
-    tester,
-  ) async {
-    await enterApp(tester);
-    await tester.tap(find.byTooltip('Control'));
-    await tester.pump(const Duration(milliseconds: 400));
+    testWidgets('the administrator confirms, then it is deleted', (
+      tester,
+    ) async {
+      final backend = FakeBackend();
+      final lab = exampleLab(backend: backend)..applyHealth([record]);
+      await open(tester, lab);
+      await tapText(tester, 'Settings');
+      await tapText(tester, 'Equipment health');
+      await tapText(tester, 'Delete');
+      expect(find.text('Delete this record?'), findsOneWidget);
+      expect(backend.writes, isEmpty);
+      await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+      await settle(tester);
+      expect(backend.writes.single, ('deleteProblem', 'sys-mq2-high'));
+    });
 
-    // Device switches are disabled while automatic control owns the room.
-    final deviceSwitch = tester.widget<Switch>(find.byType(Switch).at(1));
-    expect(deviceSwitch.onChanged, isNull);
-
-    await tester.tap(find.byType(Switch).first);
-    await tester.pump(const Duration(milliseconds: 400));
-
-    final unlocked = tester.widget<Switch>(find.byType(Switch).at(1));
-    expect(unlocked.onChanged, isNotNull);
-  });
-
-  testWidgets('Timetable day selection swaps the listed classes', (
-    tester,
-  ) async {
-    await enterApp(tester);
-    await openTimetable(tester);
-
-    expect(find.text('Software Engineering'), findsOneWidget);
-
-    await tester.tap(find.widgetWithText(ChoiceChip, 'Tue'));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    expect(find.text('Software Engineering'), findsNothing);
-    expect(find.text('Embedded Systems'), findsOneWidget);
-  });
-
-  testWidgets('Sign out returns to the sign-in screen', (tester) async {
-    await enterApp(tester);
-    await tester.tap(find.byTooltip('Settings'));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    // The sign-out tile sits below the fold on a phone.
-    await tester.scrollUntilVisible(
-      find.text('Sign out'),
-      140,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.text('Sign out'));
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.widgetWithText(FilledButton, 'Sign out'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 600));
-    await tester.pump(const Duration(milliseconds: 600));
-
-    expect(find.byType(LoginScreen), findsOneWidget);
-  });
-
-  testWidgets('Timetable includes Saturday and Sunday', (tester) async {
-    await enterApp(tester);
-    await openTimetable(tester);
-
-    expect(find.widgetWithText(ChoiceChip, 'Sat'), findsOneWidget);
-    expect(find.widgetWithText(ChoiceChip, 'Sun'), findsOneWidget);
-
-    await tester.tap(find.widgetWithText(ChoiceChip, 'Sat'));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('Robotics Club (Open Lab)'), findsOneWidget);
-  });
-
-  testWidgets('Acknowledging records who is handling the alert', (
-    tester,
-  ) async {
-    await enterApp(tester);
-    await tester.tap(find.byTooltip('Alerts'));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    expect(find.textContaining('Handled by Dickson Lee'), findsNothing);
-
-    await tester.tap(find.widgetWithText(FilledButton, 'Acknowledge').first);
-    await tester.pump(const Duration(milliseconds: 400));
-
-    expect(find.textContaining('Handled by Dickson Lee'), findsWidgets);
-  });
-
-  testWidgets('The dashboard switches between light and dark', (tester) async {
-    await enterApp(tester);
-    Brightness brightness() =>
-        Theme.of(tester.element(find.byType(DashboardScreen))).brightness;
-
-    expect(brightness(), Brightness.light);
-
-    await tester.tap(find.byTooltip('Switch to dark mode'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(brightness(), Brightness.dark);
-
-    await tester.tap(find.byTooltip('Switch to light mode'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(brightness(), Brightness.light);
-  });
-
-  testWidgets('History is reachable from Settings', (tester) async {
-    await enterApp(tester);
-    await tester.tap(find.byTooltip('Settings'));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    await tester.scrollUntilVisible(
-      find.text('History and Logs'),
-      140,
-      scrollable: find.byType(Scrollable).first,
-    );
-    await tester.pump();
-    await tester.tap(find.text('History and Logs'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 600));
-
-    expect(find.widgetWithText(AppBar, 'History and Logs'), findsOneWidget);
-  });
-
-  testWidgets('About has been removed from More', (tester) async {
-    await enterApp(tester);
-    await tester.tap(find.byTooltip('Settings'));
-    await tester.pump(const Duration(milliseconds: 400));
-
-    expect(find.text('About'), findsNothing);
-  });
-
-  testWidgets('Ventilation fan is not part of the system', (tester) async {
-    await enterApp(tester);
-    expect(find.textContaining('Ventilation'), findsNothing);
-
-    await tester.tap(find.byTooltip('Control'));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.textContaining('Ventilation'), findsNothing);
-    expect(find.textContaining('Lighting'), findsWidgets);
+    testWidgets('a technician marks it fixed but cannot delete', (
+      tester,
+    ) async {
+      final lab = exampleLab(role: UserRole.technician)..applyHealth([record]);
+      await open(tester, lab);
+      await tapText(tester, 'Equipment health · 1 open');
+      expect(find.text('Mark fixed'), findsOneWidget);
+      expect(find.text('Delete'), findsNothing);
+    });
   });
 }

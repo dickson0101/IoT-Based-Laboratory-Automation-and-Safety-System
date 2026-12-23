@@ -1,18 +1,21 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 
+import '../data/phone_alerts.dart';
+import '../data/notify_store.dart';
 import '../models/lab_models.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/action_feedback.dart';
 import '../widgets/ui_kit.dart';
-import 'people_screen.dart';
 
-/// Who gets told about an alert, on which channel, and when.
-///
-/// Recipients are the staff already on the account list rather than one
-/// hardcoded contact — a single shared number cannot say who was actually
-/// told, which is the thing an alert log needs to record.
+/// Who the board messages by email and WhatsApp when something goes wrong.
+/// An administrator ticks people; students are never on it.
 class NotificationSettingsScreen extends StatefulWidget {
-  const NotificationSettingsScreen({super.key});
+  const NotificationSettingsScreen({super.key, this.preview});
+
+  /// A fixed list, for tests and the layout preview.
+  final NotifyList? preview;
 
   @override
   State<NotificationSettingsScreen> createState() =>
@@ -21,243 +24,190 @@ class NotificationSettingsScreen extends StatefulWidget {
 
 class _NotificationSettingsScreenState
     extends State<NotificationSettingsScreen> {
-  bool _inApp = true;
-  bool _smokeAlerts = true;
-  bool _temperatureAlerts = true;
-  bool _offlineAlerts = true;
+  bool _loading = true;
+  bool _failed = false;
+  bool _busy = false;
+  final Set<String> _email = {};
+  final Set<String> _whatsapp = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final preview = widget.preview;
+    if (preview != null || Firebase.apps.isEmpty) {
+      _take(preview ?? const NotifyList());
+      return;
+    }
+    try {
+      final list = await loadNotifyList();
+      if (mounted) _take(list ?? const NotifyList());
+    } catch (error) {
+      debugPrint('Recipients not loaded: $error');
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _failed = true;
+        });
+      }
+    }
+  }
+
+  void _take(NotifyList list) => setState(() {
+    _loading = false;
+    _email
+      ..clear()
+      ..addAll(list.email);
+    _whatsapp
+      ..clear()
+      ..addAll(list.whatsapp);
+  });
+
+  /// WhatsApp needs a number: add it to the person's profile here.
+  Future<void> _addPhone(LabState lab, LabUser user) async {
+    final controller = TextEditingController();
+    final text = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('WhatsApp number for ${user.name}'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          keyboardType: TextInputType.phone,
+          decoration: const InputDecoration(
+            labelText: 'Malaysian mobile number',
+            hintText: '012-345 6789',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(controller.text),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (text == null || !mounted) return;
+    final phone = NotifyList.cleanPhone(text);
+    if (phone == null) {
+      showMessage(ScaffoldMessenger.of(context), NotifyList.phoneHint);
+      return;
+    }
+    final saved = await runAction(
+      context,
+      lab.saveUser(user.copyWith(phone: phone)),
+      done: 'Number saved.',
+    );
+    if (saved && mounted) setState(() => _whatsapp.add(user.id));
+  }
+
+  Future<void> _save(LabState lab) async {
+    setState(() => _busy = true);
+    await runAction(
+      context,
+      saveNotifyList(
+        NotifyList(email: {..._email}, whatsapp: {..._whatsapp}),
+        lab.users,
+        byName: lab.me?.name ?? '',
+      ),
+      done: 'Saved.',
+    );
+    if (mounted) setState(() => _busy = false);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final muted = AppTheme.muted(context);
-    final state = LabScope.of(context);
-    final recipients = state.alertRecipients;
+    final lab = LabScope.of(context);
+    final people =
+        [
+          for (final u in lab.users)
+            if (NotifyList.canReceive(u)) u,
+        ]..sort((a, b) {
+          final byRole = a.role.index.compareTo(b.role.index);
+          return byRole != 0 ? byRole : a.name.compareTo(b.name);
+        });
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Notification Settings')),
+      appBar: AppBar(title: const Text('Notifications')),
       body: SafeArea(
         top: false,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-          children: [
-            SectionCard(
-              title: 'What raises an alert',
-              children: ruledList(context, [
-                _SwitchRow(
-                  label: 'Smoke detected',
-                  detail: 'Always sent.',
-                  value: _smokeAlerts,
-                  onChanged: (value) => setState(() => _smokeAlerts = value),
-                ),
-                _SwitchRow(
-                  label: 'Temperature threshold',
-                  detail: 'When it gets too warm.',
-                  value: _temperatureAlerts,
-                  onChanged: (value) =>
-                      setState(() => _temperatureAlerts = value),
-                ),
-                _SwitchRow(
-                  label: 'Controller offline',
-                  detail:
-                      'After ${state.offlineGraceMinutes.round()} minutes '
-                      'without a signal.',
-                  value: _offlineAlerts,
-                  onChanged: (value) => setState(() => _offlineAlerts = value),
-                ),
-              ]),
-            ),
-            const SizedBox(height: 22),
-
-            // --- offline grace period ---
-            SectionCard(
-              title: 'Offline grace period',
-              padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Call the controller offline after',
-                        style: theme.textTheme.bodyMedium,
-                      ),
-                    ),
-                    Text(
-                      '${state.offlineGraceMinutes.round()} min',
-                      style: theme.textTheme.titleSmall,
-                    ),
-                  ],
-                ),
-                Slider(
-                  value: state.offlineGraceMinutes,
-                  min: 1,
-                  max: 30,
-                  divisions: 29,
-                  label: '${state.offlineGraceMinutes.round()} min',
-                  onChanged: state.canEditLaboratory
-                      ? (value) => state.setOfflineGraceMinutes(value)
-                      : null,
-                ),
-              ],
-            ),
-            const SizedBox(height: 22),
-
-            // --- in-app delivery ---
-            SectionCard(
-              title: 'On this device',
-              children: ruledList(context, [
-                _SwitchRow(
-                  label: 'In-app alerts',
-                  detail: 'Critical alerts pop up on screen.',
-                  value: _inApp,
-                  onChanged: (value) => setState(() => _inApp = value),
-                ),
-              ]),
-            ),
-            const SizedBox(height: 22),
-
-            // --- recipients ---
-            SectionHeader(
-              title: 'Who gets told',
-              action: state.canManagePeople
-                  ? TextButton(
-                      onPressed: () => Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const PeopleScreen(),
-                        ),
-                      ),
-                      child: const Text('People'),
-                    )
-                  : null,
-            ),
-            Card(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: Column(
-                  children: ruledList(context, [
-                    for (final user in state.users)
-                      _RecipientRow(
-                        user: user,
-                        editable: state.canManagePeople,
-                        onEmail: (value) =>
-                            state.setUserChannels(user, email: value),
-                        onWhatsApp: (value) =>
-                            state.setUserChannels(user, whatsApp: value),
-                      ),
-                  ]),
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(Icons.groups_outlined, size: 15, color: muted),
-                const SizedBox(width: 9),
-                Expanded(
-                  child: Text(
-                    recipients.isEmpty
-                        ? 'Nobody would be told if an alert fired right now.'
-                        : '${recipients.length} of ${state.users.length} '
-                              'people will be told.',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: recipients.isEmpty
-                          ? StatusLevel.warning.color(context)
-                          : muted,
-                      height: 1.45,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            if (!state.canManagePeople) ...[
-              const SizedBox(height: 14),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
+        child: !lab.isAdmin
+            ? ListView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+                children: const [PhoneAlertsCard()],
+              )
+            : _loading
+            ? const Center(child: CircularProgressIndicator())
+            : _failed
+            ? const EmptyState(
+                icon: Icons.cloud_off_outlined,
+                title: 'Not loaded',
+                message: 'Check the connection and open this page again.',
+              )
+            : ListView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
                 children: [
-                  Icon(Icons.lock_outline, size: 15, color: muted),
-                  const SizedBox(width: 9),
-                  Expanded(
-                    child: Text(
-                      'Only an administrator can change who is notified.',
-                      style: theme.textTheme.bodySmall?.copyWith(color: muted),
+                  const PhoneAlertsCard(),
+                  const SizedBox(height: 18),
+                  const _Header(),
+                  if (people.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 24),
+                      child: Text('No staff yet.'),
                     ),
+                  for (final u in people)
+                    _PersonRow(
+                      user: u,
+                      onAddPhone: () => _addPhone(lab, u),
+                      email: _email.contains(u.id),
+                      whatsapp: _whatsapp.contains(u.id),
+                      onEmail: (on) => setState(
+                        () => on ? _email.add(u.id) : _email.remove(u.id),
+                      ),
+                      onWhatsapp: (on) => setState(
+                        () => on ? _whatsapp.add(u.id) : _whatsapp.remove(u.id),
+                      ),
+                    ),
+                  const SizedBox(height: 20),
+                  FilledButton(
+                    onPressed: _busy ? null : () => _save(lab),
+                    child: Text(_busy ? 'Saving' : 'Save'),
                   ),
                 ],
               ),
-            ],
-          ],
-        ),
       ),
     );
   }
 }
 
-/// One person and the channels they are reachable on.
-class _RecipientRow extends StatelessWidget {
-  const _RecipientRow({
-    required this.user,
-    required this.editable,
-    required this.onEmail,
-    required this.onWhatsApp,
-  });
+const double _switchColumn = 76;
 
-  final LabUser user;
-  final bool editable;
-  final ValueChanged<bool> onEmail;
-  final ValueChanged<bool> onWhatsApp;
+class _Header extends StatelessWidget {
+  const _Header();
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final muted = AppTheme.muted(context);
-
+    final style = AppTheme.label(context).copyWith(fontWeight: FontWeight.w700);
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Row(
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(user.name, style: theme.textTheme.titleSmall),
-                    const SizedBox(height: 2),
-                    Text(
-                      user.role.label,
-                      style: theme.textTheme.bodySmall?.copyWith(color: muted),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+          const Expanded(child: SizedBox()),
+          SizedBox(
+            width: _switchColumn,
+            child: Text('Email', textAlign: TextAlign.center, style: style),
           ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _ChannelChip(
-                icon: Icons.mail_outline,
-                label: 'Email',
-                detail: user.email,
-                selected: user.notifyByEmail,
-                enabled: editable,
-                onChanged: onEmail,
-              ),
-              _ChannelChip(
-                icon: Icons.chat_outlined,
-                label: 'WhatsApp',
-                detail: user.canReceiveWhatsApp
-                    ? user.phone
-                    : 'No number on file',
-                selected: user.notifyByWhatsApp,
-                // Cannot message a number that does not exist.
-                enabled: editable && user.canReceiveWhatsApp,
-                onChanged: onWhatsApp,
-              ),
-            ],
+          SizedBox(
+            width: _switchColumn,
+            child: Text('WhatsApp', textAlign: TextAlign.center, style: style),
           ),
         ],
       ),
@@ -265,121 +215,275 @@ class _RecipientRow extends StatelessWidget {
   }
 }
 
-/// A toggleable channel, showing the address it would use.
-class _ChannelChip extends StatelessWidget {
-  const _ChannelChip({
-    required this.icon,
-    required this.label,
-    required this.detail,
-    required this.selected,
-    required this.enabled,
-    required this.onChanged,
+class _PersonRow extends StatelessWidget {
+  const _PersonRow({
+    required this.user,
+    required this.onAddPhone,
+    required this.email,
+    required this.whatsapp,
+    required this.onEmail,
+    required this.onWhatsapp,
   });
 
-  final IconData icon;
-  final String label;
-  final String detail;
-  final bool selected;
-  final bool enabled;
-  final ValueChanged<bool> onChanged;
+  final LabUser user;
+  final VoidCallback onAddPhone;
+  final bool email, whatsapp;
+  final ValueChanged<bool> onEmail, onWhatsapp;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final muted = AppTheme.muted(context);
-    final on = selected && enabled;
-
-    return Material(
-      color: on
-          ? scheme.primary.withValues(alpha: 0.14)
-          : AppTheme.raised(context),
-      borderRadius: BorderRadius.circular(12),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: enabled ? () => onChanged(!selected) : null,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 16, color: on ? scheme.primary : muted),
-              const SizedBox(width: 8),
-              // Flexible so a long label wraps instead of overflowing.
-              Flexible(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      label,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        fontWeight: FontWeight.w600,
-                        color: on ? scheme.primary : muted,
-                      ),
-                    ),
-                    const SizedBox(height: 1),
-                    Text(
-                      detail,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: muted,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              Icon(
-                on ? Icons.check_circle : Icons.circle_outlined,
-                size: 15,
-                color: on ? scheme.primary : muted.withValues(alpha: 0.6),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SwitchRow extends StatelessWidget {
-  const _SwitchRow({
-    required this.label,
-    required this.detail,
-    required this.value,
-    required this.onChanged,
-  });
-
-  final String label;
-  final String detail;
-  final bool value;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final muted = AppTheme.muted(context);
-
-    return Padding(
+    final hasEmail = NotifyList.cleanEmail(user.email) != null;
+    final hasPhone = NotifyList.cleanPhone(user.phone) != null;
+    return Container(
       padding: const EdgeInsets.symmetric(vertical: 10),
+      decoration: BoxDecoration(
+        border: Border(bottom: BorderSide(color: AppTheme.line(context))),
+      ),
       child: Row(
         children: [
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(label, style: theme.textTheme.bodyLarge),
-                const SizedBox(height: 3),
                 Text(
-                  detail,
-                  style: theme.textTheme.bodySmall?.copyWith(color: muted),
+                  user.name,
+                  style: theme.textTheme.titleSmall,
+                  overflow: TextOverflow.ellipsis,
                 ),
+                Text(user.role.label, style: AppTheme.label(context)),
+                if (!hasPhone)
+                  TextButton.icon(
+                    style: TextButton.styleFrom(
+                      padding: EdgeInsets.zero,
+                      minimumSize: const Size(0, 36),
+                      alignment: Alignment.centerLeft,
+                    ),
+                    onPressed: onAddPhone,
+                    icon: const Icon(Icons.add_call, size: 18),
+                    label: const Text('Add phone'),
+                  ),
               ],
             ),
           ),
-          const SizedBox(width: 12),
-          Switch(value: value, onChanged: onChanged),
+          SizedBox(
+            width: _switchColumn,
+            child: Switch(
+              value: email && hasEmail,
+              onChanged: hasEmail ? onEmail : null,
+            ),
+          ),
+          SizedBox(
+            width: _switchColumn,
+            child: Switch(
+              value: whatsapp && hasPhone,
+              onChanged: hasPhone ? onWhatsapp : null,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// This phone: a notification when someone books the lab, app open or not.
+class PhoneAlertsCard extends StatefulWidget {
+  const PhoneAlertsCard({super.key});
+
+  @override
+  State<PhoneAlertsCard> createState() => PhoneAlertsCardState();
+}
+
+class PhoneAlertsCardState extends State<PhoneAlertsCard>
+    with WidgetsBindingObserver {
+  bool? _on;
+  bool _busy = false;
+  bool _running = false;
+  bool _unrestricted = true;
+  String? _report;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _check();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // Back from the phone settings: look again.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _check();
+  }
+
+  Future<void> _check() async {
+    final on = await PhoneAlerts.isOn();
+    final running = await PhoneAlerts.isRunning();
+    final unrestricted = await PhoneAlerts.isUnrestricted();
+    final report = await PhoneAlerts.lastReport();
+    if (!mounted) return;
+    setState(() {
+      _on = on;
+      _running = running;
+      _unrestricted = unrestricted;
+      _report = report;
+    });
+  }
+
+  Future<void> _set(bool on) async {
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _busy = true);
+    String? problem;
+    if (on) {
+      problem = await PhoneAlerts.turnOn();
+    } else {
+      await PhoneAlerts.turnOff();
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      if (problem == null) _on = on;
+    });
+    // The service takes a moment to start.
+    Future<void>.delayed(const Duration(seconds: 2), _check);
+    if (on && problem == null && !_unrestricted) {
+      await PhoneAlerts.askUnrestricted();
+    }
+    showMessage(
+      messenger,
+      problem ??
+          (on
+              ? 'This phone will notify you of new bookings.'
+              : 'Booking notifications are off on this phone.'),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final supported = PhoneAlerts.supported;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.notifications_active_outlined,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    'Background notifications',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                Switch(
+                  key: const ValueKey('phoneAlerts'),
+                  value: _on ?? false,
+                  onChanged: !supported || _on == null || _busy ? null : _set,
+                ),
+              ],
+            ),
+            if (supported && _on == true) ...[
+              const SizedBox(height: 4),
+              _StatusLine(
+                ok: _running,
+                text: _running
+                    ? 'Running'
+                    : 'Not running: turn it off and on again',
+              ),
+              _StatusLine(
+                ok: _unrestricted,
+                text: _unrestricted
+                    ? 'Runs with the screen off'
+                    : 'May stop when the screen is off',
+              ),
+              if (!_unrestricted)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6, right: 8),
+                  child: FilledButton.tonalIcon(
+                    onPressed: PhoneAlerts.askUnrestricted,
+                    icon: const Icon(Icons.battery_charging_full),
+                    label: const Text('Let it run with the screen off'),
+                  ),
+                ),
+              if (_report case final report?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6, right: 8),
+                  child: Text('Last: $report', style: AppTheme.label(context)),
+                ),
+              if (_running)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () {
+                      PhoneAlerts.sendTest();
+                      showMessage(
+                        ScaffoldMessenger.of(context),
+                        'A test notification should appear in a few '
+                        'seconds. If not, the watcher is not running.',
+                      );
+                      Future<void>.delayed(const Duration(seconds: 4), _check);
+                    },
+                    icon: const Icon(Icons.notifications_outlined, size: 18),
+                    label: const Text('Send a test'),
+                  ),
+                ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: PhoneAlerts.openAppSettings,
+                  icon: const Icon(Icons.settings_outlined, size: 18),
+                  label: const Text('Phone settings'),
+                ),
+              ),
+            ],
+            if (!supported)
+              Text('Only in the Android app.', style: AppTheme.label(context)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A tick or a warning, and what it means.
+class _StatusLine extends StatelessWidget {
+  const _StatusLine({required this.ok, required this.text});
+
+  final bool ok;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = ok ? const Color(0xFF1F9D55) : const Color(0xFFB26A00);
+    return Padding(
+      padding: const EdgeInsets.only(top: 4, right: 8),
+      child: Row(
+        children: [
+          Icon(
+            ok ? Icons.check_circle : Icons.warning_amber_rounded,
+            color: color,
+            size: 18,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(color: color, fontWeight: FontWeight.w600),
+            ),
+          ),
         ],
       ),
     );
