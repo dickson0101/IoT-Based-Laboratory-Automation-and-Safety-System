@@ -37,9 +37,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Tap to enlarge'), findsOneWidget);
     expect(find.text('People in the room today'), findsOneWidget);
-    expect(find.text('Last alarm photo'), findsOneWidget);
+    expect(find.text('Alarm photos'), findsOneWidget);
     expect(find.text('No alarm photo yet.'), findsOneWidget);
-    expect(find.text('Closing check'), findsOneWidget);
+    expect(find.text('Closing check'), findsNothing);
     // The repeated readings and notes are gone.
     expect(find.text('About this camera'), findsNothing);
     expect(find.text('What does AI see?'), findsNothing);

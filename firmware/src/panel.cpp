@@ -2,7 +2,6 @@
 
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
-#include <BH1750.h>
 #include <WiFi.h>
 #include <Wire.h>
 
@@ -14,7 +13,6 @@ namespace {
 const uint8_t OLED_ADDRESS = 0x3C;
 const int PAGE_COUNT = 2;
 
-BH1750 lightMeter(0x23);
 // Only draws into memory: the picture is sent the SH1106 way below, and the
 // library must not restart the I2C bus (that hung the board before).
 Adafruit_SSD1306 oled(128, 64, &Wire, -1);
@@ -81,15 +79,21 @@ void drawStatus(const Status &s) {
   const char *verdict;
   bool danger = false;
   if (s.safety == lab::SafetyState::Confirmed) {
-    verdict = (s.causes & lab::kCauseSmoke) ? "SMOKE!" : "TOO HOT";
+    if (!(s.causes & lab::kCauseSmoke)) {
+      verdict = "TOO HOT";
+    } else {
+      verdict = s.level == lab::GasLevel::High ? "GAS HIGH" : "GAS MEDIUM";
+    }
     danger = true;
   } else if (s.safety == lab::SafetyState::Clear) {
-    verdict = "CHECK ROOM";
+    verdict = "CHECK ROOM";  // the air is back, a technician still closes it
     danger = true;
   } else if (s.safety == lab::SafetyState::Suspected) {
-    verdict = "SMOKE?";
+    verdict = "GAS LOW";
+  } else if (s.safety == lab::SafetyState::Paused) {
+    verdict = "WATCHING";  // closed by a technician while still high
   } else if (s.fault) {
-    verdict = "SENSOR?";  // not SAFE: it cannot smell smoke right now
+    verdict = "SENSOR?";  // not SAFE: it cannot smell gas right now
   } else if (s.warmingUp) {
     verdict = "Warming up";
   } else {
@@ -159,20 +163,10 @@ void draw(uint32_t now) {
 }
 
 void panelTask(void *) {
-  bool luxReady = lightMeter.begin(BH1750::CONTINUOUS_HIGH_RES_MODE, 0x23, &Wire);
   oledReady = oled.begin(SSD1306_SWITCHCAPVCC, OLED_ADDRESS, true, false);
-  Serial.printf("BH1750 %s, OLED %s\n", luxReady ? "ready" : "not found",
-                oledReady ? "ready" : "not ready");
-  uint32_t lastLux = millis() - 2000;
+  Serial.println(oledReady ? "OLED ready" : "OLED not ready");
   for (;;) {
     const uint32_t now = millis();
-    if (now - lastLux >= 2000) {
-      lastLux = now;
-      if (!luxReady) luxReady = lightMeter.begin(BH1750::CONTINUOUS_HIGH_RES_MODE, 0x23, &Wire);
-      const float lux = luxReady ? lightMeter.readLightLevel() : -1;
-      if (lux < 0) luxReady = false;  // forgets its set-up after losing power
-      controllerSetLux(lux);
-    }
     draw(now);
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));  // sooner when a button is pressed
   }

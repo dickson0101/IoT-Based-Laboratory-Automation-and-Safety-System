@@ -2,6 +2,7 @@
 
 #include <esp_camera.h>
 #include <esp_http_server.h>
+#include <esp_log.h>
 #include <freertos/semphr.h>
 #include <mbedtls/base64.h>
 
@@ -67,6 +68,17 @@ bool start() {
     // Mounted upside down.
     sensor->set_vflip(sensor, 1);
     sensor->set_hmirror(sensor, 1);
+    // Pictures for a dim lab (the user's review, 2026-12-21): automatic
+    // exposure and gain on, one step brighter. Gain is capped at 8x: at 32x
+    // a closed, dark room turned to coloured noise and the lights could not
+    // be told on or off. Low-light exposure is off, as it smeared movement.
+    sensor->set_exposure_ctrl(sensor, 1);
+    sensor->set_gain_ctrl(sensor, 1);
+    sensor->set_aec2(sensor, 0);
+    sensor->set_ae_level(sensor, 0);
+    sensor->set_brightness(sensor, 1);
+    sensor->set_gainceiling(sensor, GAINCEILING_8X);
+    sensor->set_lenc(sensor, 1);
   }
   return true;
 }
@@ -77,7 +89,7 @@ bool powerOn() {
   if (!start()) return false;
   cameraOn = true;
   frameSize = FRAMESIZE_VGA;
-  discardFrames(4);  // dark while the exposure settles
+  discardFrames(12);  // dark while the exposure settles: about half a second
   return true;
 }
 
@@ -124,6 +136,10 @@ esp_err_t captureHandler(httpd_req_t *request) {
 }  // namespace
 
 void cameraBegin() {
+  // The camera driver prints its errors from a task with only 2 KB of stack:
+  // one lost picture during live view overflowed it and restarted the board
+  // (2026-12-23, in the middle of an alarm). A lost picture is harmless.
+  esp_log_level_set("cam_hal", ESP_LOG_NONE);
   cameraLock = xSemaphoreCreateMutex();
   cameraWorks = start();
   if (!cameraWorks) return;

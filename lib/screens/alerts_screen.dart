@@ -195,7 +195,7 @@ List<_Now> _alertsNow(
             ? Icons.thermostat
             : Icons.local_fire_department,
         tone: _Tone.danger,
-        title: safety.heat && !safety.smoke ? 'Room too hot' : 'Smoke detected',
+        title: safety.heat && !safety.smoke ? 'Room too hot' : 'Gas detected',
         detail: 'Open Home to handle it.',
         onTap: onOpenHome,
       ),
@@ -207,6 +207,7 @@ List<_Now> _alertsNow(
             AttentionKind.noData => Icons.sync_problem,
             AttentionKind.unknown => Icons.help_outline,
             AttentionKind.suspected => Icons.air,
+            AttentionKind.paused => Icons.pause_circle_outline,
             AttentionKind.fault => Icons.sensors_off,
             AttentionKind.warmingUp => Icons.hourglass_top,
             AttentionKind.health => Icons.build_outlined,
@@ -219,7 +220,9 @@ List<_Now> _alertsNow(
           },
           title: item.title,
           detail: item.detail,
-          onTap: item.kind == AttentionKind.suspected
+          onTap:
+              item.kind == AttentionKind.suspected ||
+                  item.kind == AttentionKind.paused
               ? () => open(const CameraScreen())
               : null,
         ),
@@ -410,6 +413,13 @@ class _EarlierRow extends StatelessWidget {
     final parts = [
       alert.stage.label,
       LabTime.stamp(alert.occurredAt, lab.now),
+      // What the technician decided, so the list says more than "closed".
+      ?switch (alert.outcome) {
+        CheckOutcome.real => 'Real',
+        CheckOutcome.falseAlarm => 'No problem found',
+        CheckOutcome.test => 'Test',
+        null => null,
+      },
       if (alert.demo) 'Demo',
     ];
 

@@ -25,7 +25,6 @@ const int kSlots = 5;
 // Output slots of the three named lights, counting from 0.
 const int kMainLight = 0;
 const int kFrontLight = 1;
-const int kRearLight = 2;
 
 enum class Kind : uint8_t { None, Light, Cooling };
 
@@ -62,6 +61,8 @@ struct AutomationSettings {
   // Read from the same document; used by Safety, not by automation.
   int16_t smokeAlarmMv;
   int16_t heatAlarmC;
+  // No longer used (2026-12-22); kept so what the board has stored still fits.
+  int16_t gasRiseMv;
 };
 
 inline AutomationSettings defaultSettings() {
@@ -71,6 +72,7 @@ inline AutomationSettings defaultSettings() {
   s.noShowMinutes = 15;
   s.smokeAlarmMv = 1200;
   s.heatAlarmC = 45;
+  s.gasRiseMv = 250;
   return s;
 }
 
@@ -79,13 +81,15 @@ struct AutomationInput {
   int32_t day;          // days since 1970 in UTC+8
   int16_t minute;       // after midnight in UTC+8; -1 while the clock is unset
   bool occupied;
-  bool suspected;
   bool alarm;
   const Session *sessions;
   int sessionCount;
   // Demo mode only: the 15-minute waits of automation become this many
-  // seconds. Safety has no such shortcut. 0 in normal use.
+  // seconds. 0 in normal use.
   uint32_t waitSeconds;
+  // Demo mode only: how long the room must be empty before the lights go
+  // off, in seconds (shorter, so it shows at once). 0: as waitSeconds.
+  uint32_t vacancySeconds;
 };
 
 // Who came, for the cloud.
@@ -106,6 +110,7 @@ class Automation {
       on_[i] = false;
       manual_[i] = false;
       manualSince_[i] = 0;
+      holdUntil_[i] = 0;
       reasons_[i] = Reason::Unused;
     }
     memset(&watch_, 0, sizeof(watch_));
@@ -118,25 +123,40 @@ class Automation {
     if (!valid(slot) || kinds_[slot] == kind) return;
     kinds_[slot] = kind;
     manual_[slot] = false;
+    holdUntil_[slot] = 0;
     if (kind == Kind::None || (alarm_ && kind != Kind::Light)) on_[slot] = false;
   }
 
   // False when refused: cooling cannot be switched on during an alarm.
-  bool setManual(int slot, bool on, uint32_t nowSeconds) {
+  // [holdSeconds] keeps it as set that long even in an empty room (someone
+  // working still, whom the sensors stop seeing); 0 is the usual 15 minutes.
+  bool setManual(int slot, bool on, uint32_t nowSeconds, uint32_t holdSeconds = 0) {
     if (!valid(slot) || kinds_[slot] == Kind::None) return false;
     if (alarm_ && on && kinds_[slot] != Kind::Light) return false;
     on_[slot] = on;
     manual_[slot] = true;
     manualSince_[slot] = nowSeconds;
+    holdUntil_[slot] = holdSeconds == 0 ? 0 : nowSeconds + holdSeconds;
     reasons_[slot] = Reason::Manual;
     return true;
   }
 
   void setAutomatic(int slot) {
-    if (valid(slot)) manual_[slot] = false;
+    if (!valid(slot)) return;
+    manual_[slot] = false;
+    holdUntil_[slot] = 0;
   }
   void allAutomatic() {
-    for (int i = 0; i < kSlots; i++) manual_[i] = false;
+    for (int i = 0; i < kSlots; i++) {
+      manual_[i] = false;
+      holdUntil_[i] = 0;
+    }
+  }
+
+  // Seconds left of a hold, or 0.
+  uint32_t holdLeft(int slot, uint32_t nowSeconds) const {
+    if (!valid(slot) || !manual_[slot] || holdUntil_[slot] == 0) return 0;
+    return holdUntil_[slot] > nowSeconds ? holdUntil_[slot] - nowSeconds : 0;
   }
 
   // Called the moment an alarm starts or ends, before the next tick.
@@ -147,6 +167,7 @@ class Automation {
       if (kinds_[i] == Kind::Light) continue;  // lights stay as they are
       on_[i] = false;
       manual_[i] = false;
+      holdUntil_[i] = 0;
       if (kinds_[i] != Kind::None) reasons_[i] = Reason::Safety;
     }
   }
@@ -198,7 +219,9 @@ class Automation {
     if (in.alarm != alarm_) setAlarm(in.alarm);
 
     const uint32_t emptyFor = now - emptySince_;
-    const uint32_t vacancy = in.waitSeconds ? in.waitSeconds : settings_.vacancyMinutes * 60u;
+    const uint32_t vacancy = in.vacancySeconds ? in.vacancySeconds
+                             : in.waitSeconds  ? in.waitSeconds
+                                               : settings_.vacancyMinutes * 60u;
     if (in.waitSeconds != lastWait_) {
       lastWait_ = in.waitSeconds;
       memset(&watch_, 0, sizeof(watch_));
@@ -244,12 +267,12 @@ class Automation {
         }
       }
     }
-    // A class keeps the room on to its end. A booking lets go once everyone
-    // has been out for the usual wait, and takes it back when someone returns.
-    const bool leftBooking =
-        current != nullptr && current->booking && watch_.arrived && emptyFor >= vacancy;
-    const bool classOn = (current != nullptr && !noShow && !leftBooking) || preparing;
-    const bool attended = in.occupied || (current != nullptr && watch_.arrived && !leftBooking);
+    // A class or booking lets go once everyone has been out for the usual
+    // wait, and takes the room back when someone returns (classes too since
+    // 2026-12-22; they used to keep it on to their end).
+    const bool left = current != nullptr && watch_.arrived && emptyFor >= vacancy;
+    const bool classOn = (current != nullptr && !noShow && !left) || preparing;
+    const bool attended = in.occupied || (current != nullptr && watch_.arrived && !left);
 
     for (int i = 0; i < kSlots; i++) {
       if (kinds_[i] == Kind::None) {
@@ -262,17 +285,26 @@ class Automation {
         reasons_[i] = Reason::Safety;
         continue;
       }
+      if (manual_[i] && holdUntil_[i] != 0) {
+        if (now < holdUntil_[i]) {
+          reasons_[i] = Reason::Manual;
+          continue;
+        }
+        // The hold is over: from now, the usual wait in an empty room.
+        manualSince_[i] = holdUntil_[i];
+        holdUntil_[i] = 0;
+      }
       if (manual_[i]) {
         const uint32_t pressed = now - manualSince_[i];
         const uint32_t quiet = pressed < emptyFor ? pressed : emptyFor;
         // During an alarm a person's choice of lights stands.
-        if (alarm_ || in.suspected || quiet < vacancy) {
+        if (alarm_ || quiet < vacancy) {
           reasons_[i] = Reason::Manual;
           continue;
         }
         manual_[i] = false;
       }
-      if (alarm_ || in.suspected) {
+      if (alarm_) {
         reasons_[i] = Reason::Safety;  // automatic changes wait
       } else if (classOn && (kinds_[i] != Kind::Light || attended)) {
         on_[i] = true;
@@ -282,7 +314,7 @@ class Automation {
         reasons_[i] = Reason::NoShow;
       } else if (kinds_[i] != Kind::Light) {
         on_[i] = false;
-        // A booking everyone left counts as an empty room.
+        // A class or booking everyone left counts as an empty room.
         reasons_[i] = current != nullptr ? Reason::Vacancy : Reason::NoClass;
       } else if (in.occupied) {
         on_[i] = true;
@@ -320,6 +352,7 @@ class Automation {
   bool on_[kSlots];
   bool manual_[kSlots];
   uint32_t manualSince_[kSlots];
+  uint32_t holdUntil_[kSlots];  // 0: no hold
   Reason reasons_[kSlots];
   uint32_t emptySince_;
   bool started_;

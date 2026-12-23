@@ -1,10 +1,10 @@
 {
-  "name": "smartlab-rules-test",
+  "name": "laboratory-rules-test",
   "private": true,
   "description": "Checks firestore.rules against the Firestore emulator. Run: npm test (from this folder).",
   "type": "module",
   "scripts": {
-    "test": "firebase emulators:exec --only firestore --project demo-smartlab --config ../firebase.json \"node --test --test-concurrency=1 rules.test.mjs\""
+    "test": "firebase emulators:exec --only firestore --project demo-laboratory --config ../firebase.json \"node --test --test-concurrency=1 rules.test.mjs\""
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^6.0.0",

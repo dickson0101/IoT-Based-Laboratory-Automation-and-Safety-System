@@ -185,8 +185,8 @@ class _AccountGate extends StatelessWidget {
       ),
       AccountState.unknownRole => (
         "This account's role is not valid",
-        'Ask an administrator to set it to Administrator, Technician, '
-            'Lecturer or Student.',
+        'Ask an administrator to set it to Administrator, '
+            'Lecturer, Technician or Student.',
       ),
       _ => (
         failed ? 'Your account could not be loaded' : 'Loading your account',

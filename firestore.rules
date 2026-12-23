@@ -1,13 +1,15 @@
 rules_version = '2';
 
-// Who may read and change what in the Smart Lab database (spec v2.1).
+// Who may read and change what in the Laboratory System database (spec v2.1).
 // The fields are described in docs/data-contract.md.
 //
 // Roles, at users/{uid}.role:
-//   administrator - everything, including people and roles
-//   technician    - operates equipment, handles alarms, edits the timetable
-//   viewer        - Lecturer: reads, books, reports problems
-//   student       - the same as a Lecturer
+//   administrator - everything: equipment, alarms, timetable, people, roles
+//   viewer        - Lecturer: reads, sees the camera, books, reports
+//                   problems, handles alarms, cancels their own classes
+//   technician    - Technician (2026-12-05): like a lecturer, but repairs:
+//                   marks reported problems fixed; cancels no classes
+//   student       - reads, books, reports problems; no camera
 //   device        - the ESP32's own sign-in
 //
 // Only an administrator creates profiles. An account without one (for example
@@ -33,8 +35,10 @@ service cloud.firestore {
       return hasRole(['administrator']);
     }
 
+    // Who operates the lab: equipment, alarms, classes. Since lecturers and
+    // staff were merged into one view-only Staff role, only administrators.
     function isStaff() {
-      return hasRole(['administrator', 'technician']);
+      return isAdmin();
     }
 
     function isPerson() {
@@ -60,9 +64,12 @@ service cloud.firestore {
         + (minute - 480) * 60000;
     }
 
-    // Booking opens 14 days before the day (O6).
-    function within14Days(date) {
-      return labMillis(date, 0) <= request.time.toMillis() + 1209600000;
+    // Booking opens so many days before the day: the administrator's
+    // setting (settings/lab.bookAheadDays, 1 to 30), 14 when not set.
+    function withinBookAhead(lab, date) {
+      let path = /databases/$(database)/documents/labs/$(lab)/settings/lab;
+      let days = exists(path) ? get(path).data.get('bookAheadDays', 14) : 14;
+      return labMillis(date, 0) <= request.time.toMillis() + days * 86400000;
     }
 
     // --- People ---------------------------------------------------------
@@ -72,9 +79,33 @@ service cloud.firestore {
       allow list: if isStaff();
       allow create, update: if isAdmin()
         && request.resource.data.role in
-           ['administrator', 'technician', 'viewer', 'student', 'device'];
+           ['administrator', 'viewer', 'technician', 'student', 'device'];
+      // Anyone changes their own phone number, and nothing else: a
+      // Malaysian mobile as digits with the country code, or none.
+      allow update: if signedIn() && request.auth.uid == uid
+        && changesOnly(['phone'])
+        && request.resource.data.phone is string
+        && (request.resource.data.phone == ''
+            || request.resource.data.phone.matches('601[0-9][0-9]{7,8}'));
+      // Which cancellations the person was already told about.
+      allow update: if signedIn() && request.auth.uid == uid
+        && changesOnly(['seenNotices'])
+        && request.resource.data.seenNotices is list
+        && request.resource.data.seenNotices.size() <= 50;
       // Nobody removes their own access by accident.
       allow delete: if isAdmin() && request.auth.uid != uid;
+    }
+
+    // Profile photos: small, seen by people signed in, each set by its owner.
+    match /avatars/{uid} {
+      allow read: if isPerson();
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && isPerson()
+        && request.resource.data.keys().hasOnly(['jpeg', 'updatedAt'])
+        && request.resource.data.jpeg is bytes
+        && request.resource.data.jpeg.size() <= 150000
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if (signedIn() && request.auth.uid == uid) || isAdmin();
     }
 
     match /labs/{lab} {
@@ -93,17 +124,22 @@ service cloud.firestore {
       }
 
       match /camera/{doc} {
-        // Staff and lecturers; students see the room's state, not the room.
+        // Administrators and staff; students see the room's state, not the room.
         allow read: if hasRole(['administrator', 'technician', 'viewer']);
         allow create, update: if isBoard();
       }
 
-      match /attendance/{doc} {
-        // The board reads back its own record when an answer was lost.
-        allow read: if isMember();
-        allow create: if isBoard()
-          && request.resource.data.receivedAt == request.time;
+      // Each alarm's photo, kept for good under its event: written by the
+      // board once, read like the camera.
+      match /alarmPhotos/{eventId} {
+        allow read: if hasRole(['administrator', 'technician', 'viewer']);
+        allow create, update: if isBoard()
+          && request.resource.data.keys().hasOnly(
+               ['jpeg', 'width', 'height', 'capturedAt', 'eventId'])
+          && request.resource.data.eventId == eventId;
+        allow delete: if isAdmin();
       }
+
 
       // --- Requests to the board ------------------------------------------
       // The board checks every request again before acting on it.
@@ -120,15 +156,31 @@ service cloud.firestore {
             || (request.resource.data[key].by == request.auth.uid
                 && request.resource.data[key].at == request.time);
         }
-        allow read: if hasRole(['administrator', 'technician', 'device']);
-        allow create, update: if isStaff()
+        // Only a technician answers an alarm (supervisor's review,
+        // 2026-12-19): closes it, or raises it to High. How it was checked
+        // is no longer asked (2026-12-21); older apps may still send it.
+        function technicianSends(key) {
+          return !(key in changedKeys())
+            || (hasRole(['technician'])
+                && request.resource.data[key].byName == profile().name
+                && (!('how' in request.resource.data[key])
+                    || request.resource.data[key].how in ['camera', 'person']));
+        }
+        allow read: if hasRole(['administrator', 'device']);
+        // The board decides whether there is an alarm to answer.
+        allow create, update: if hasRole(['administrator', 'technician'])
+          && (isAdmin() || changedKeys().hasOnly(['roomCheck', 'raiseHigh']))
           && changedKeys().hasOnly(
-               ['slot1', 'slot2', 'slot3', 'slot4', 'slot5', 'allAuto', 'roomCheck', 'demo'])
+               ['slot1', 'slot2', 'slot3', 'slot4', 'slot5', 'allAuto', 'roomCheck', 'demo',
+                'raiseHigh'])
           && signed('slot1') && signed('slot2') && signed('slot3')
           && signed('slot4') && signed('slot5')
           && signed('allAuto') && signed('roomCheck') && signed('demo')
+          && signed('raiseHigh')
+          && technicianSends('roomCheck')
+          && technicianSends('raiseHigh')
           && (!('roomCheck' in changedKeys())
-              || request.resource.data.roomCheck.byName == profile().name)
+              || request.resource.data.roomCheck.outcome in ['real', 'false', 'test'])
           // Only an administrator starts or stops demo mode.
           && (!('demo' in changedKeys()) || isAdmin());
       }
@@ -140,14 +192,15 @@ service cloud.firestore {
           && request.resource.data.schema == 2
           && request.resource.data.receivedAt == request.time;
         // The board moves an event along; what first happened stays as it was.
-        // Staff say who is handling it, once, and may edit the report.
+        // A technician says he or she is handling it, once; staff may edit
+        // the report.
         allow update: if resource.data.get('schema', 1) == 2
           && (
             (isBoard() && changesOnly(
               ['stage', 'causes', 'confirmedAt', 'clearedAt', 'closedAt',
-               'outcome', 'checkedBy', 'notify']))
+               'outcome', 'checkedBy', 'checkedHow', 'level', 'raisedBy', 'notify']))
             ||
-            (isStaff() && changesOnly(
+            (hasRole(['technician']) && changesOnly(
               ['acknowledged', 'acknowledgedBy', 'acknowledgedById', 'acknowledgedAt'])
               && resource.data.get('acknowledged', false) == false
               && request.resource.data.acknowledged == true
@@ -155,7 +208,7 @@ service cloud.firestore {
               && request.resource.data.acknowledgedBy == profile().name
               && request.resource.data.acknowledgedAt == request.time)
             ||
-            (isStaff() && changesOnly(['report']))
+            (hasRole(['administrator', 'technician', 'viewer']) && changesOnly(['report']))
           );
       }
 
@@ -180,6 +233,38 @@ service cloud.firestore {
         allow delete: if false;
       }
 
+      // A message for one person: for now, that an administrator cancelled
+      // their booking. Written with the cancellation, sent by the board,
+      // which then says how it went. Addresses: administrators and the
+      // board only. The lengths are what the board can hold.
+      match /outbox/{id} {
+        allow read: if isAdmin() || isBoard();
+        allow create: if isAdmin()
+          && id.matches('[A-Za-z0-9-]{1,46}')
+          && request.resource.data.keys().hasOnly(
+               ['kind', 'toEmail', 'toPhone', 'subject', 'text', 'byId', 'status', 'createdAt'])
+          && request.resource.data.kind == 'bookingCancelled'
+          && request.resource.data.toEmail is string
+          && request.resource.data.toEmail.size() <= 63
+          && request.resource.data.toPhone is string
+          && request.resource.data.toPhone.matches('[0-9]{0,15}')
+          && (request.resource.data.toEmail.size() > 0
+              || request.resource.data.toPhone.size() > 0)
+          && request.resource.data.subject is string
+          && request.resource.data.subject.size() > 0
+          && request.resource.data.subject.size() <= 79
+          && request.resource.data.text is string
+          && request.resource.data.text.size() > 0
+          && request.resource.data.text.size() <= 300
+          && request.resource.data.byId == request.auth.uid
+          && request.resource.data.status == 'waiting'
+          && request.resource.data.createdAt == request.time;
+        allow update: if isBoard()
+          && changesOnly(['status', 'email', 'whatsapp', 'sentAt'])
+          && request.resource.data.status in ['sent', 'failed', 'skipped'];
+        allow delete: if false;
+      }
+
       // The day in numbers, kept by the board for the Report page.
       match /dailyStats/{day} {
         allow read: if hasRole(['administrator', 'technician', 'viewer']);
@@ -192,22 +277,6 @@ service cloud.firestore {
                'lightSum', 'smokeMax', 'updatedAt'])
           && request.resource.data.date == day
           && request.resource.data.updatedAt == request.time;
-      }
-
-      // Today's note on Home (A3): written once a day by the first staff
-      // member to open the app, from facts the app gathers; never changed.
-      match /insights/{day} {
-        allow read: if isMember();
-        allow create: if isStaff()
-          && day.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-          && request.resource.data.keys().hasOnly(['text', 'stats', 'createdAt', 'byId', 'model'])
-          && (!('stats' in request.resource.data) || request.resource.data.stats is map)
-          && request.resource.data.text is string
-          && request.resource.data.text.size() > 0
-          && request.resource.data.text.size() <= 1200
-          && request.resource.data.model is string
-          && request.resource.data.byId == request.auth.uid
-          && request.resource.data.createdAt == request.time;
       }
 
       // --- The lab's set-up -----------------------------------------------
@@ -233,11 +302,23 @@ service cloud.firestore {
           && (!('smokeAlarmMv' in request.resource.data)
               || (request.resource.data.smokeAlarmMv is int
                   && request.resource.data.smokeAlarmMv >= 900
-                  && request.resource.data.smokeAlarmMv <= 2000))
+                  && request.resource.data.smokeAlarmMv <= 4000))
           && (!('heatAlarmC' in request.resource.data)
               || (request.resource.data.heatAlarmC is int
                   && request.resource.data.heatAlarmC >= 35
                   && request.resource.data.heatAlarmC <= 50))
+          // Weekdays always closed, 0 is Monday.
+          && (!('closedWeekdays' in request.resource.data)
+              || (request.resource.data.closedWeekdays is list
+                  && request.resource.data.closedWeekdays.size() <= 7))
+          && (!('gasRiseMv' in request.resource.data)
+              || (request.resource.data.gasRiseMv is int
+                  && request.resource.data.gasRiseMv >= 100
+                  && request.resource.data.gasRiseMv <= 1000))
+          && (!('bookAheadDays' in request.resource.data)
+              || (request.resource.data.bookAheadDays is int
+                  && request.resource.data.bookAheadDays >= 1
+                  && request.resource.data.bookAheadDays <= 30))
           // The semester: a date, or nothing.
           && (!('semesterFrom' in request.resource.data)
               || request.resource.data.semesterFrom == null
@@ -250,14 +331,77 @@ service cloud.firestore {
       }
 
       match /timetable/{doc} {
+        // A lecturer's change shows the class as the semester keeps it
+        // (proof.entry); its lecturer must be them, only that class may
+        // change, and the list the board reads must match.
+        function ownClassOnly() {
+          let p = request.resource.data.proof;
+          let e = p.entry;
+          let before = resource == null ? {} : resource.data.get('classes', {});
+          let after = request.resource.data.classes;
+          return request.resource.data.keys().hasOnly(
+                   ['date', 'ids', 'classes', 'proof', 'updatedAt'])
+            && p.semester is string
+            && e in get(/databases/$(database)/documents/labs/$(lab)/semesters/$(p.semester)).data.entries
+            && e.lecturer is string
+            && e.lecturer.trim().lower() == profile().name.trim().lower()
+            && after.diff(before).affectedKeys().hasOnly([e.id])
+            && request.resource.data.ids.toSet() == after.keys().toSet()
+            && (!(e.id in after) || after[e.id].by == profile().name);
+        }
         allow read: if isMember();
         allow write: if isStaff();
+        // A lecturer cancels their own class for one day, or puts it back:
+        // only the cancel-{date} documents.
+        allow create, update: if doc.matches('cancel-[0-9]{4}-[0-9]{2}-[0-9]{2}')
+          && hasRole(['viewer'])
+          && ownClassOnly();
+      }
+
+      // Each semester with its own weekly classes. The day decides which
+      // semester counts; the board reads the one that covers today.
+      match /semesters/{id} {
+        function date(v) {
+          return v is string && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+        }
+        allow read: if isMember();
+        allow create, update: if isAdmin()
+          && id.matches('[A-Za-z0-9-]{1,40}')
+          && request.resource.data.keys().hasOnly(['name', 'from', 'to', 'entries', 'updatedAt'])
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 40
+          && date(request.resource.data.from)
+          && date(request.resource.data.to)
+          && request.resource.data.from <= request.resource.data.to
+          && request.resource.data.entries is list
+          && request.resource.data.entries.size() <= 60
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if isAdmin();
+      }
+
+      // Public holidays and other closed days: no classes, no bookings.
+      match /holidays/{id} {
+        function day(v) {
+          return v is string && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+        }
+        allow read: if isMember();
+        allow create, update: if isAdmin()
+          && id.matches('[A-Za-z0-9-]{1,40}')
+          && request.resource.data.keys().hasOnly(['name', 'from', 'to', 'updatedAt'])
+          && request.resource.data.name is string
+          && request.resource.data.name.size() > 0
+          && request.resource.data.name.size() <= 40
+          && day(request.resource.data.from)
+          && day(request.resource.data.to)
+          && request.resource.data.from <= request.resource.data.to
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if isAdmin();
       }
 
       // --- Bookings -------------------------------------------------------
       // One document per half hour, so bookings cannot overlap. One can be
-      // written over only by an administrator, or when nobody came for 30
-      // minutes and the board has reported no arrival since (O6).
+      // written over only by an administrator.
       //
       // Rules cannot add up a person's day, so bookingUsage lists the half
       // hours each person has for a date. Their own booking must be on that
@@ -296,7 +440,7 @@ service cloud.firestore {
               && request.resource.data.byId == request.auth.uid
               && request.resource.data.byName == profile().name)
             ||
-            // Somebody's: an approved request, or given to a lecturer.
+            // Somebody's: an approved request (or, before, given to a lecturer).
             (request.resource.data.get('approvedBy', '') == profile().name
               && request.resource.data.byId is string
               && request.resource.data.byName is string)
@@ -306,17 +450,9 @@ service cloud.firestore {
           return !('approvedBy' in request.resource.data)
             && request.resource.data.byId == request.auth.uid
             && request.resource.data.byName == profile().name
-            && within14Days(request.resource.data.date)
+            && withinBookAhead(lab, request.resource.data.date)
             && getAfter(/databases/$(database)/documents/labs/$(lab)/bookingUsage/$(request.resource.data.date + '_' + request.auth.uid))
                  .data.slots.hasAny([request.resource.data.slot]);
-        }
-        function released() {
-          let key = resource.data.date + '_' + resource.data.bookingId;
-          return exists(/databases/$(database)/documents/labs/$(lab)/attendance/$(key))
-            && get(/databases/$(database)/documents/labs/$(lab)/attendance/$(key)).data.result == 'notArrived'
-            && !exists(/databases/$(database)/documents/labs/$(lab)/attendance/$(key + '_arrived'))
-            && request.time.toMillis() >= labMillis(resource.data.date,
-                 get(/databases/$(database)/documents/labs/$(lab)/attendance/$(key)).data.start + 30);
         }
         allow read: if isMember();
         allow create: if isPerson()
@@ -326,16 +462,12 @@ service cloud.firestore {
               || (ownInsideLimit()
                   && labMillis(request.resource.data.date, request.resource.data.slot * 30)
                        > request.time.toMillis()));
+        // Only an administrator writes over a half hour. (Taking over a
+        // booking nobody came to was removed on 2026-12-01.)
         allow update: if isPerson()
           && wellFormed()
           && inItsRecord()
-          && (adminWrites()
-              || (ownInsideLimit()
-                  && resource.data.byId != request.auth.uid
-                  // The half hour running may be taken, not one that is over.
-                  && labMillis(request.resource.data.date, request.resource.data.slot * 30 + 30)
-                       > request.time.toMillis()
-                  && released()));
+          && adminWrites();
         // A person cancels their own before it starts.
         allow delete: if isAdmin()
           || (isPerson()
@@ -383,11 +515,8 @@ service cloud.firestore {
                   && request.resource.data.byName == profile().name));
         allow update: if
           (isAdmin()
-            && changesOnly(['changes', 'excusedBy', 'excusedAt'])
-            && addsToChanges()
-            && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['excusedBy', 'excusedAt'])
-                || (request.resource.data.excusedBy == profile().name
-                    && request.resource.data.excusedAt == request.time)))
+            && changesOnly(['changes'])
+            && addsToChanges())
           || (isPerson()
             && resource.data.byId == request.auth.uid
             && changesOnly(['changes'])
@@ -460,7 +589,7 @@ service cloud.firestore {
           && request.resource.data.end > request.resource.data.start
           && request.resource.data.end <= 1440
           && labMillis(request.resource.data.date, request.resource.data.end) > request.time.toMillis()
-          && (isAdmin() || within14Days(request.resource.data.date))
+          && (isAdmin() || withinBookAhead(lab, request.resource.data.date))
           && request.resource.data.purpose is string
           && request.resource.data.purpose.size() > 0
           && request.resource.data.purpose.size() <= 80
@@ -487,6 +616,14 @@ service cloud.firestore {
             && request.resource.data.png.size() <= 700000
             && getAfter(/databases/$(database)/documents/labs/$(lab)/health/$(doc))
                  .data.byId == request.auth.uid;
+          // A photo of the fix, by whoever marks it fixed.
+          // Goes with its record when an administrator deletes it.
+          allow delete: if hasRole(['administrator']);
+          allow create: if hasRole(['administrator', 'technician'])
+            && photo == 'after'
+            && request.resource.data.byId == request.auth.uid
+            && request.resource.data.png is bytes
+            && request.resource.data.png.size() <= 700000;
         }
         allow create: if request.resource.data.status == 'open'
           && request.resource.data.createdAt == request.time
@@ -500,11 +637,20 @@ service cloud.firestore {
             ||
             (isBoard() && request.resource.data.source == 'system')
           );
-        allow update: if changesOnly(['status', 'fixedBy', 'fixedAt'])
+        // A wrong or old record (for example a false report from the board)
+        // can be removed, by an administrator only.
+        allow delete: if hasRole(['administrator']);
+        allow update: if changesOnly(['status', 'fixedBy', 'fixedAt', 'fixNote', 'hasFixPhoto'])
           && request.resource.data.status == 'fixed'
           && request.resource.data.fixedAt == request.time
           && (
-            (isStaff() && request.resource.data.fixedBy == profile().name)
+            (hasRole(['administrator', 'technician'])
+              && request.resource.data.fixedBy == profile().name
+              && (!('fixNote' in request.resource.data)
+                  || (request.resource.data.fixNote is string
+                      && request.resource.data.fixNote.size() <= 300))
+              && (!('hasFixPhoto' in request.resource.data)
+                  || request.resource.data.hasFixPhoto is bool))
             ||
             // The board closes its own record once the sensor works again.
             (isBoard()

@@ -30,6 +30,39 @@ extension StatusLevelDisplay on StatusLevel {
   Color surface(BuildContext context) => color(context).withValues(alpha: 0.12);
 }
 
+/// Which weeks of the semester a class is held in. Week 1 is the week the
+/// semester starts in.
+enum WeekPattern {
+  every('all', 'Every week'),
+  odd('odd', 'Odd weeks (1, 3, 5...)'),
+  even('even', 'Even weeks (2, 4, 6...)');
+
+  const WeekPattern(this.code, this.label);
+
+  /// What is stored, and what the CSV and the board read.
+  final String code;
+  final String label;
+
+  /// From "odd", "even", "all", or the words a timetable might print
+  /// ("Odd week", "ganjil", "genap", "单周", "双周"); every week otherwise.
+  static WeekPattern parse(String? text) {
+    final t = (text ?? '').trim().toLowerCase();
+    if (t.contains('odd') || t.contains('ganjil') || t.contains('单')) {
+      return WeekPattern.odd;
+    }
+    if (t.contains('even') || t.contains('genap') || t.contains('双')) {
+      return WeekPattern.even;
+    }
+    return WeekPattern.every;
+  }
+
+  bool holdsIn(int week) => switch (this) {
+    WeekPattern.every => true,
+    WeekPattern.odd => week.isOdd,
+    WeekPattern.even => week.isEven,
+  };
+}
+
 /// One class in the weekly timetable.
 class ScheduleEntry {
   const ScheduleEntry({
@@ -42,10 +75,14 @@ class ScheduleEntry {
     this.group,
     this.enrolled,
     this.code,
+    this.weeks = WeekPattern.every,
   });
 
   final String id;
   final String subject;
+
+  /// Every week, or only odd or even weeks of the semester.
+  final WeekPattern weeks;
 
   /// The course code, e.g. "EEE3013"; null when none was given.
   final String? code;
@@ -69,8 +106,6 @@ class ScheduleEntry {
   /// expects without pretending to have counted.
   final int? enrolled;
 
-  String get timeRange => '$startTime - $endTime';
-
   ScheduleEntry copyWith({
     String? subject,
     String? startTime,
@@ -80,6 +115,7 @@ class ScheduleEntry {
     String? group,
     int? enrolled,
     String? code,
+    WeekPattern? weeks,
   }) {
     return ScheduleEntry(
       id: id,
@@ -91,6 +127,7 @@ class ScheduleEntry {
       group: group ?? this.group,
       enrolled: enrolled ?? this.enrolled,
       code: code ?? this.code,
+      weeks: weeks ?? this.weeks,
     );
   }
 }
@@ -121,7 +158,7 @@ const Map<int, String> outputSlots = {
   2: 'GPIO 38',
   3: 'GPIO 2',
   4: 'GPIO 40 (relay)',
-  5: 'GPIO 3',
+  5: 'GPIO 14',
 };
 
 /// A device wired to one of the board's outputs.
@@ -158,41 +195,51 @@ class EquipmentItem {
 
 /// What a person is allowed to do (spec v2.1, section 6). firestore.rules
 /// enforces the same.
+///
+/// Staff (lecturers and lab staff alike) are stored as "viewer"; accounts
+/// made before the two were merged may still say "technician" or
+/// "lecturer", and are Staff too.
+/// Stored as the name: "viewer" is a lecturer (the stored name is older
+/// than the label).
 enum UserRole {
   administrator,
-  technician,
   viewer,
+  technician,
   student;
 
   /// Null for a role this app does not know. An unknown role is an error to
-  /// show, never a quiet Lecturer.
+  /// show, never a quiet lecturer.
   static UserRole? parse(Object? value) => values.asNameMap()[value];
 }
 
 extension UserRoleDisplay on UserRole {
   String get label => switch (this) {
     UserRole.administrator => 'Administrator',
-    UserRole.technician => 'Technician',
     UserRole.viewer => 'Lecturer',
+    UserRole.technician => 'Technician',
     UserRole.student => 'Student',
   };
 
   String get description => switch (this) {
-    UserRole.administrator => 'Everything, including people and settings',
-    UserRole.technician => 'Controls devices, handles alarms, edits classes',
-    UserRole.viewer => 'Sees the lab, books it and reports problems',
+    UserRole.administrator =>
+      'Everything: devices, alarms, classes, people and settings',
+    UserRole.viewer =>
+      'Sees the lab and camera, books it, reports problems, cancels '
+          'their own classes',
+    UserRole.technician =>
+      'Fixes reported problems and equipment; sees the lab and camera',
     UserRole.student => 'Sees the lab, books it and reports problems',
   };
 
-  bool get isStaff =>
-      this == UserRole.administrator || this == UserRole.technician;
+  /// May operate the lab: devices, alarms, classes. Only an administrator.
+  bool get isStaff => this == UserRole.administrator;
 
   bool get isAdmin => this == UserRole.administrator;
 
   IconData get icon => switch (this) {
     UserRole.administrator => Icons.shield_outlined,
+    UserRole.viewer => Icons.badge_outlined,
     UserRole.technician => Icons.build_outlined,
-    UserRole.viewer => Icons.visibility_outlined,
     UserRole.student => Icons.school_outlined,
   };
 }
@@ -205,6 +252,7 @@ class LabUser {
     required this.email,
     required this.role,
     this.phone = '',
+    this.seenNotices = const {},
   });
 
   final String id;
@@ -215,12 +263,22 @@ class LabUser {
   /// WhatsApp number, for the notifications that come later.
   final String phone;
 
-  LabUser copyWith({String? name, UserRole? role, String? phone}) => LabUser(
+  /// Cancellations this person was already told about, on any phone
+  /// ("bookingId/start"), so the pop-up never comes back.
+  final Set<String> seenNotices;
+
+  LabUser copyWith({
+    String? name,
+    String? email,
+    UserRole? role,
+    String? phone,
+  }) => LabUser(
     id: id,
     name: name ?? this.name,
-    email: email,
+    email: email ?? this.email,
     role: role ?? this.role,
     phone: phone ?? this.phone,
+    seenNotices: seenNotices,
   );
 
   /// Initials for the avatar, from the first and last word of the name.

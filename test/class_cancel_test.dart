@@ -13,7 +13,7 @@ void main() {
       'staff cancel with a reason; it is that date and that class',
       () async {
         final backend = FakeBackend();
-        final lab = exampleLab(role: UserRole.technician, backend: backend);
+        final lab = exampleLab(role: UserRole.administrator, backend: backend);
         final today = LabTime.day(lab.labNow);
         final entry = lab.schedule[0]![1];
         expect(
@@ -31,17 +31,27 @@ void main() {
       },
     );
 
-    test('students and lecturers cannot', () async {
-      for (final role in [UserRole.student, UserRole.viewer]) {
-        final backend = FakeBackend();
-        final lab = exampleLab(role: role, backend: backend);
-        final entry = lab.schedule[0]!.first;
-        expect(
-          await lab.cancelClass(LabTime.day(lab.labNow), entry, 'x'),
-          isNotNull,
-        );
-        expect(backend.writes, isEmpty);
-      }
+    test('staff can too; students cannot', () async {
+      final staff = FakeBackend();
+      final lecturer = exampleLab(role: UserRole.viewer, backend: staff);
+      expect(
+        await lecturer.cancelClass(
+          LabTime.day(lecturer.labNow),
+          lecturer.schedule[0]!.first,
+          'Away',
+        ),
+        isNull,
+      );
+      expect(staff.writes.single.$1, 'cancelClass');
+
+      final backend = FakeBackend();
+      final lab = exampleLab(role: UserRole.student, backend: backend);
+      final entry = lab.schedule[0]!.first;
+      expect(
+        await lab.cancelClass(LabTime.day(lab.labNow), entry, 'x'),
+        isNotNull,
+      );
+      expect(backend.writes, isEmpty);
     });
 
     test('a cancellation counts only on its own date', () {

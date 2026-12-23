@@ -1,17 +1,12 @@
-import 'dart:convert';
-
-import '../models/booking.dart';
-import '../models/lab_models.dart';
 import '../models/lab_records.dart';
 import 'lab_time.dart';
+import 'json_answer.dart';
 
-/// A2 and A3. Every number and time here is worked out by the program; the
+/// The words of an alarm report. Every number and time here is worked out by the program; the
 /// language model only puts the facts into words, and a person can always
 /// see and change what it wrote.
 class AiReports {
   const AiReports._();
-
-  // --- A2: one alarm ----------------------------------------------------------
 
   /// What is known about [alert], one fact a line, in the lab's time.
   /// [peakSmokeMv] and [peakTempC] are the highest readings recorded while it
@@ -30,10 +25,10 @@ class AiReports {
       'Event: ${alert.title}',
       'Began: ${at(alert.occurredAt)}',
       if (alert.smokeMilliVolts case final mv?)
-        'Smoke sensor at the start: $mv mV',
+        'Gas sensor at the start: $mv mV',
       if (alert.temperatureC case final c?)
         'Temperature at the start: ${c.toStringAsFixed(1)} C',
-      if (peakSmokeMv != null) 'Highest smoke reading: $peakSmokeMv mV',
+      if (peakSmokeMv != null) 'Highest gas reading: $peakSmokeMv mV',
       if (peakTempC != null)
         'Highest temperature: ${peakTempC.toStringAsFixed(1)} C',
       if (alert.confirmedAt case final t?) 'Confirmed as an alarm: ${at(t)}',
@@ -41,22 +36,31 @@ class AiReports {
       if (alert.responseTime case final wait?)
         'Time until someone responded: ${LabTime.duration(wait)}',
       if (alert.clearedAt case final t?) 'Readings back to normal: ${at(t)}',
-      if (alert.closedAt case final t?) 'Room checked and closed: ${at(t)}',
-      if (alert.checkedBy case final name?) 'Room checked by: $name',
+      if (alert.closedAt case final t?)
+        alert.stage == AlertStage.dismissed
+            ? 'Closed by itself, the air was normal again: ${at(t)}'
+            : 'Room checked and closed: ${at(t)}',
+      if (alert.level case final level?) 'Highest level: ${level.label}',
+      if (alert.raisedBy case final name?)
+        'Raised to High by the technician $name',
+      if (alert.checkedBy case final name?) 'Closed by the technician: $name',
+      if (alert.checkedHow case final how?)
+        'How the room was checked: ${how == 'person' ? 'someone went into the room' : 'on the camera'}',
       if (alert.outcome case final o?)
-        'Cause given by staff: ${switch (o) {
-          CheckOutcome.real => 'a real smoke or heat event',
-          CheckOutcome.falseAlarm => 'a false alarm',
+        'Cause given by the technician: ${switch (o) {
+          CheckOutcome.real => 'a real gas or heat event',
+          CheckOutcome.falseAlarm => 'no problem found (a false alarm)',
           CheckOutcome.test => 'a test',
         }}',
-      'What the board did by itself the moment it became an alarm (not '
-          'caused by any person): cooling and other devices off, lights kept '
-          'as they were, a photo taken.',
+      'What the board did by itself (not caused by any person): at Medium '
+          'it told the technicians in the app and took a photo; at High it '
+          'also told everybody by email and WhatsApp, switched the cooling '
+          'and other devices off and kept the lights as they were.',
     ].join('\n');
   }
 
   static String eventPrompt(String facts) => '''
-You help the technician of a university teaching laboratory write the report for one smoke or heat alarm. Use ONLY the facts below; never invent a cause, a name, a reading or a time. Plain English for non-technical readers.
+You help the technician of a university teaching laboratory write the report for one gas or heat alarm. Use ONLY the facts below; never invent a cause, a name, a reading or a time. Plain English for non-technical readers.
 
 Answer with JSON only: {"summary":"...","advice":"..."}
 - summary: 2 to 4 sentences on what happened, in order, with the times and the response time.
@@ -76,142 +80,8 @@ $facts''';
         : '$summary\n\nSuggested next step: $advice';
   }
 
-  // --- A3: the day ------------------------------------------------------------
-
-  /// Yesterday and today in numbers. [today] is the lab's wall-clock day.
-  /// Demo records are left out. [minutesRecordedYesterday] is how many of
-  /// the board's once-a-minute records arrived, when it could be counted.
-  static String dayFacts({
-    required DateTime today,
-    required Map<int, List<ScheduleEntry>> schedule,
-    required List<Booking> bookings,
-    required List<BookingRecord> bookingRecords,
-    required List<AttendanceItem> attendance,
-    required List<AlertItem> alerts,
-    required List<HealthItem> health,
-    int? minutesRecordedYesterday,
-  }) {
-    final yesterday = today.subtract(const Duration(days: 1));
-    final todayKey = LabTime.key(today);
-    final yesterdayKey = LabTime.key(yesterday);
-    String dayName(DateTime d) => LabTime.weekdays[d.weekday - 1];
-    bool onDay(DateTime moment, String key) =>
-        LabTime.key(LabTime.wall(moment)) == key;
-
-    List<ScheduleEntry> classesOn(DateTime d) => [...?schedule[d.weekday - 1]];
-    String classLine(ScheduleEntry e) =>
-        '${e.startTime}-${e.endTime} ${e.subject}'
-        '${e.lecturer.isEmpty ? '' : ' (${e.lecturer})'}';
-
-    final yClasses = classesOn(yesterday);
-    final yBookings = [
-      for (final r in bookingRecords)
-        if (r.booking.date == yesterdayKey) r.booking,
-    ];
-    final yAttendance = [
-      for (final a in attendance)
-        if (a.date == yesterdayKey && !a.demo) a,
-    ];
-    final yAlerts = [
-      for (final a in alerts)
-        if (!a.demo && !a.isLegacy && onDay(a.occurredAt, yesterdayKey)) a,
-    ];
-    final yHealth = [
-      for (final h in health)
-        if (onDay(h.createdAt, yesterdayKey)) h,
-    ];
-    final openHealth = [
-      for (final h in health)
-        if (h.open) h,
-    ];
-    final tClasses = classesOn(today);
-    final tBookings = [
-      for (final b in bookings)
-        if (b.date == todayKey) b,
-    ]..sort((a, b) => a.startMinute.compareTo(b.startMinute));
-
-    return [
-      'Yesterday ($yesterdayKey, ${dayName(yesterday)}):',
-      '- Classes: ${yClasses.isEmpty ? 'none' : yClasses.map(classLine).join('; ')}',
-      '- Bookings: ${yBookings.length}',
-      for (final a in yAttendance)
-        '- ${switch (a.result) {
-          AttendanceResult.noShow => 'Nobody came to',
-          AttendanceResult.notArrived => 'Nobody arrived on time for',
-          AttendanceResult.arrived => 'Late arrival for',
-        }} ${a.title} at ${LabTime.clock(a.start)}',
-      '- Alarms: ${yAlerts.isEmpty ? 'none' : yAlerts.map((a) => '${a.title}${a.outcome == null ? '' : ' (${a.outcome!.label})'}').join('; ')}',
-      '- Equipment problems found: ${yHealth.isEmpty ? 'none' : yHealth.map((h) => h.location).join('; ')}',
-      if (minutesRecordedYesterday != null)
-        '- Minutes the board was online and sending readings: '
-            '$minutesRecordedYesterday of 1440',
-      'Today ($todayKey, ${dayName(today)}):',
-      '- Classes: ${tClasses.isEmpty ? 'none' : tClasses.map(classLine).join('; ')}',
-      '- Bookings: ${tBookings.isEmpty ? 'none' : tBookings.map((b) => '${LabTime.clock(b.startMinute)}-${LabTime.clock(b.endMinute)}').join('; ')}',
-      '- Equipment problems still open: ${openHealth.isEmpty ? 'none' : openHealth.map((h) => h.location).join('; ')}',
-    ].join('\n');
-  }
-
-  /// The same day in numbers, for the tiles on Home and the History file.
-  static Map<String, int> dayStats({
-    required DateTime today,
-    required Map<int, List<ScheduleEntry>> schedule,
-    required List<Booking> bookings,
-    required List<AttendanceItem> attendance,
-    required List<AlertItem> alerts,
-    required List<HealthItem> health,
-    int? minutesRecordedYesterday,
-  }) {
-    final yesterdayKey = LabTime.key(today.subtract(const Duration(days: 1)));
-    final todayKey = LabTime.key(today);
-    bool onDay(DateTime moment, String key) =>
-        LabTime.key(LabTime.wall(moment)) == key;
-    return {
-      'classesToday': (schedule[today.weekday - 1] ?? const []).length,
-      'bookingsToday': bookings.where((b) => b.date == todayKey).length,
-      'alarmsYesterday': alerts
-          .where(
-            (a) => !a.demo && !a.isLegacy && onDay(a.occurredAt, yesterdayKey),
-          )
-          .length,
-      'noShowsYesterday': attendance
-          .where(
-            (a) =>
-                a.date == yesterdayKey &&
-                !a.demo &&
-                a.result == AttendanceResult.noShow,
-          )
-          .length,
-      'openProblems': health.where((h) => h.open).length,
-      'minutesOnlineYesterday': ?minutesRecordedYesterday,
-    };
-  }
-
-  static String dayPrompt(String facts) => '''
-You write the short daily note at the top of a university teaching laboratory's app, read by lab staff. Use ONLY the facts below; never invent numbers, names or events. Do not talk about money or electricity cost.
-
-Answer with JSON only: {"insight":"..."}
-- One or two short sentences, 25 words at most, in plain English: the one thing that most needs attention, or today's plan if nothing does.
-
-Facts:
-$facts''';
-
-  /// The note, or a [FormatException].
-  static String dayInsight(String answer) {
-    final text = _text(_object(answer)['insight']);
-    if (text.isEmpty) throw const FormatException('No insight.');
-    return text.length > 300 ? '${text.substring(0, 299)}…' : text;
-  }
-
-  // --- shared -----------------------------------------------------------------
-
   static Map<Object?, Object?> _object(String answer) {
-    final start = answer.indexOf('{');
-    final end = answer.lastIndexOf('}');
-    if (start < 0 || end <= start) {
-      throw const FormatException('The answer had no JSON in it.');
-    }
-    final json = jsonDecode(answer.substring(start, end + 1));
+    final json = jsonInAnswer(answer);
     if (json is! Map) throw const FormatException('Not a JSON object.');
     return json;
   }

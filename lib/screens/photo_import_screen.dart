@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../logic/timetable_csv.dart';
 import '../logic/timetable_photo.dart';
+import '../models/lab_models.dart';
 import '../theme/app_theme.dart';
 
 /// The classes read from a timetable photo, to check before anything is
@@ -48,6 +49,8 @@ class _PhotoImportReviewState extends State<PhotoImportReview> {
     final muted = AppTheme.muted(context);
     final good = _rows.where((r) => _problem(r) == null).length;
     final note = widget.found.note;
+    final warnings = TimetablePhoto.warnings(_rows);
+    final toCheck = warnings.whereType<String>().length;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Check the classes')),
@@ -81,6 +84,25 @@ class _PhotoImportReviewState extends State<PhotoImportReview> {
                 ),
               ),
             ],
+            if (toCheck > 0) ...[
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  const Icon(Icons.flag_outlined, color: Color(0xFFB26A00)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '$toCheck class${toCheck == 1 ? '' : 'es'} to check '
+                      'against the photo (marked below).',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: const Color(0xFFB26A00),
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: 16),
             if (_rows.isEmpty)
               Text(
@@ -91,6 +113,7 @@ class _PhotoImportReviewState extends State<PhotoImportReview> {
               _RowCard(
                 row: _rows[i],
                 problem: _problem(_rows[i]),
+                warning: warnings[i],
                 onTap: () => _edit(i),
                 onRemove: () => setState(() => _rows.removeAt(i)),
               ),
@@ -122,10 +145,14 @@ class _RowCard extends StatelessWidget {
     required this.problem,
     required this.onTap,
     required this.onRemove,
+    this.warning,
   });
 
   final List<String> row;
   final String? problem;
+
+  /// Something to check against the photo; it does not stop the import.
+  final String? warning;
   final VoidCallback onTap;
   final VoidCallback onRemove;
 
@@ -136,16 +163,20 @@ class _RowCard extends StatelessWidget {
     final error = theme.colorScheme.error;
     final [day, start, end, subject, lecturer, group, ...rest] = row;
     final code = rest.isEmpty ? '' : rest.first;
+    final weeks = WeekPattern.parse(rest.length > 1 ? rest[1] : null);
     final problem = this.problem;
 
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       clipBehavior: Clip.antiAlias,
-      shape: problem == null
+      shape: problem == null && warning == null
           ? null
           : RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(AppTheme.radius),
-              side: BorderSide(color: error, width: 1.5),
+              side: BorderSide(
+                color: problem != null ? error : const Color(0xFFB26A00),
+                width: 1.5,
+              ),
             ),
       child: InkWell(
         onTap: onTap,
@@ -167,7 +198,8 @@ class _RowCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${day.isEmpty ? 'No day' : day} · $start–$end',
+                      '${day.isEmpty ? 'No day' : day} · $start–$end'
+                      '${weeks == WeekPattern.every ? '' : ' · ${weeks.label}'}',
                       style: theme.textTheme.bodyMedium,
                     ),
                     if (lecturer.isNotEmpty || group.isNotEmpty)
@@ -180,6 +212,16 @@ class _RowCard extends StatelessWidget {
                           color: muted,
                         ),
                       ),
+                    if (warning case final w? when problem == null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Check: $w',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: const Color(0xFFB26A00),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                     if (problem != null) ...[
                       const SizedBox(height: 4),
                       Text(
@@ -238,6 +280,9 @@ class _RowDialogState extends State<_RowDialog> {
   late final _code = TextEditingController(
     text: widget.row.length > 6 ? widget.row[6] : '',
   );
+  late WeekPattern _weeks = WeekPattern.parse(
+    widget.row.length > 7 ? widget.row[7] : null,
+  );
 
   @override
   void dispose() {
@@ -279,6 +324,19 @@ class _RowDialogState extends State<_RowDialog> {
           _field(_subject, 'Subject'),
           _field(_lecturer, 'Lecturer'),
           _field(_group, 'Group'),
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: DropdownButtonFormField<WeekPattern>(
+              initialValue: _weeks,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: 'Weeks'),
+              items: [
+                for (final w in WeekPattern.values)
+                  DropdownMenuItem(value: w, child: Text(w.label)),
+              ],
+              onChanged: (w) => setState(() => _weeks = w ?? _weeks),
+            ),
+          ),
         ],
       ),
       actions: [
@@ -295,6 +353,7 @@ class _RowDialogState extends State<_RowDialog> {
             _lecturer.text.trim(),
             _group.text.trim(),
             _code.text.trim().toUpperCase(),
+            _weeks == WeekPattern.every ? '' : _weeks.code,
           ]),
           child: const Text('Done'),
         ),

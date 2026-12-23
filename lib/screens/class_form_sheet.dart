@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../logic/lab_time.dart';
 import '../logic/timetable_csv.dart';
 import '../models/lab_models.dart';
+import '../models/semester.dart';
 import '../state/lab_state.dart';
 import '../widgets/action_feedback.dart';
 
@@ -10,11 +11,19 @@ import '../widgets/action_feedback.dart';
 /// changed here too, so moving a class is just editing it. Pops with the day
 /// (0 is Monday) and the class.
 class ClassFormSheet extends StatefulWidget {
-  const ClassFormSheet({super.key, required this.weekday, this.existing});
+  const ClassFormSheet({
+    super.key,
+    required this.weekday,
+    this.existing,
+    this.semester,
+  });
 
   /// 0 is Monday.
   final int weekday;
   final ScheduleEntry? existing;
+
+  /// The semester the class is in, said at the top.
+  final Semester? semester;
 
   @override
   State<ClassFormSheet> createState() => _ClassFormSheetState();
@@ -30,6 +39,7 @@ class _ClassFormSheetState extends State<ClassFormSheet> {
   late int _end =
       TimetableCsv.minutesOf(widget.existing?.endTime ?? '') ?? 11 * 60;
   String? _error;
+  late WeekPattern _weeks = widget.existing?.weeks ?? WeekPattern.every;
 
   @override
   void dispose() {
@@ -67,6 +77,7 @@ class _ClassFormSheetState extends State<ClassFormSheet> {
         group: existing?.group,
         enrolled: existing?.enrolled,
         code: code.isEmpty ? null : code,
+        weeks: _weeks,
       ),
     ));
   }
@@ -78,7 +89,7 @@ class _ClassFormSheetState extends State<ClassFormSheet> {
       decoration: InputDecoration(labelText: label),
       items: [
         for (final m in _times(value))
-          DropdownMenuItem(value: m, child: Text(LabTime.clock(m))),
+          DropdownMenuItem(value: m, child: Text(LabTime.hm(m))),
       ],
       onChanged: (picked) {
         if (picked != null) setState(() => onChanged(picked));
@@ -94,9 +105,30 @@ class _ClassFormSheetState extends State<ClassFormSheet> {
       for (final user in LabScope.of(context).teachingStaff) user.name,
     };
 
+    final semester = widget.semester;
     return SheetBody(
       title: editing ? 'Edit class' : 'Add class',
       children: [
+        if (semester != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.school_outlined,
+                  color: Theme.of(context).colorScheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Every week in ${semester.name}'
+                    '${semester.dates.isEmpty ? '' : ' (${semester.dates})'}',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+              ],
+            ),
+          ),
         TextField(
           controller: _code,
           maxLength: 16,
@@ -119,7 +151,7 @@ class _ClassFormSheetState extends State<ClassFormSheet> {
         DropdownButtonFormField<int>(
           initialValue: _day,
           isExpanded: true,
-          decoration: const InputDecoration(labelText: 'Day, every week'),
+          decoration: const InputDecoration(labelText: 'Day'),
           items: [
             for (var d = 0; d < 7; d++)
               DropdownMenuItem(value: d, child: Text(LabTime.weekdays[d])),
@@ -130,6 +162,17 @@ class _ClassFormSheetState extends State<ClassFormSheet> {
         _timeField('Start', _start, (m) => _start = m),
         const SizedBox(height: 14),
         _timeField('End', _end, (m) => _end = m),
+        const SizedBox(height: 14),
+        DropdownButtonFormField<WeekPattern>(
+          initialValue: _weeks,
+          isExpanded: true,
+          decoration: const InputDecoration(labelText: 'Weeks'),
+          items: [
+            for (final w in WeekPattern.values)
+              DropdownMenuItem(value: w, child: Text(w.label)),
+          ],
+          onChanged: (w) => setState(() => _weeks = w ?? _weeks),
+        ),
         const SizedBox(height: 14),
         if (names.isEmpty)
           TextField(

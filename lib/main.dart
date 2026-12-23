@@ -1,10 +1,13 @@
 import 'dart:async';
 
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'data/app_auth.dart';
 import 'data/lab_cloud.dart';
+import 'data/phone_alerts.dart';
 import 'firebase_options.dart';
 import 'screens/splash_screen.dart';
 import 'state/lab_state.dart';
@@ -13,18 +16,26 @@ import 'theme/app_theme.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  if (kIsWeb) {
+    // In a browser each tab keeps its own sign-in, so one tab can be the
+    // technician and another the administrator during a demonstration.
+    // Closing the tab signs it out.
+    await FirebaseAuth.instance.setPersistence(Persistence.SESSION);
+  }
+  // Not awaited: the app opens at once.
+  unawaited(PhoneAlerts.setUp());
   final state = LabState();
   final cloud = LabCloud(state);
   state.backend = cloud;
-  runApp(SmartLabApp(auth: FirebaseAppAuth(), state: state, cloud: cloud));
+  runApp(LaboratoryApp(auth: FirebaseAppAuth(), state: state, cloud: cloud));
 }
 
-/// Root of the Smart Lab app.
+/// Root of the Laboratory System app.
 ///
 /// Without a [cloud] it shows only what the caller put in [state], which is
 /// how the tests and the layout preview run without Firebase.
-class SmartLabApp extends StatefulWidget {
-  const SmartLabApp({
+class LaboratoryApp extends StatefulWidget {
+  const LaboratoryApp({
     super.key,
     required this.auth,
     required this.state,
@@ -36,10 +47,10 @@ class SmartLabApp extends StatefulWidget {
   final LabCloud? cloud;
 
   @override
-  State<SmartLabApp> createState() => _SmartLabAppState();
+  State<LaboratoryApp> createState() => _LaboratoryAppState();
 }
 
-class _SmartLabAppState extends State<SmartLabApp> {
+class _LaboratoryAppState extends State<LaboratoryApp> {
   StreamSubscription<bool>? _authSubscription;
 
   @override
@@ -74,7 +85,7 @@ class _SmartLabAppState extends State<SmartLabApp> {
         child: ValueListenableBuilder<ThemeMode>(
           valueListenable: widget.state.themeMode,
           builder: (context, themeMode, _) => MaterialApp(
-            title: 'Smart Lab',
+            title: 'Laboratory System',
             debugShowCheckedModeBanner: false,
             theme: AppTheme.light(),
             darkTheme: AppTheme.dark(),
@@ -85,6 +96,11 @@ class _SmartLabAppState extends State<SmartLabApp> {
               // designed size, and allow up to 1.6x before layouts would break.
               final scale = MediaQuery.textScalerOf(context)
                   .clamp(minScaleFactor: 1.0, maxScaleFactor: 1.6);
+              final size = MediaQuery.sizeOf(context);
+              // A phone held sideways uses its whole width (the week, the
+              // camera); only a big screen keeps the phone's column.
+              final phoneSideways =
+                  size.width > size.height && size.shortestSide < 600;
               return MediaQuery(
                 data: MediaQuery.of(context).copyWith(textScaler: scale),
                 // Keeps a phone's column in Chrome on a laptop, so the
@@ -93,7 +109,9 @@ class _SmartLabAppState extends State<SmartLabApp> {
                   color: AppTheme.ground(context),
                   child: Center(
                     child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 520),
+                      constraints: BoxConstraints(
+                        maxWidth: phoneSideways ? double.infinity : 520,
+                      ),
                       child: child!,
                     ),
                   ),

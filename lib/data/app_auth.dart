@@ -31,6 +31,17 @@ abstract class AppAuth {
   /// Creates a sign-in account for somebody else and returns its id,
   /// without signing the current person out. Throws [SignInFailure].
   Future<String> createAccount(String email, String password);
+
+  /// The signed-in person's new password, after checking the current one.
+  /// Throws [SignInFailure].
+  Future<void> changePassword(String current, String next);
+
+  /// Emails [email] a link to set a new password. Throws [SignInFailure].
+  Future<void> sendPasswordReset(String email);
+
+  /// Sends a link to [newEmail]; once it is opened, that is the sign-in
+  /// email. The current password is checked first. Throws [SignInFailure].
+  Future<void> changeEmail(String password, String newEmail);
 }
 
 class FirebaseAppAuth implements AppAuth {
@@ -88,6 +99,69 @@ class FirebaseAppAuth implements AppAuth {
   ({String id, String email})? get account {
     final user = _auth.currentUser;
     return user == null ? null : (id: user.uid, email: user.email ?? '');
+  }
+
+  /// Firebase asks for the current password again before an account change.
+  Future<User> _confirmPassword(String password) async {
+    final user = _auth.currentUser;
+    final email = user?.email;
+    if (user == null || email == null) {
+      throw const SignInFailure('Sign in again first.');
+    }
+    await user.reauthenticateWithCredential(
+      EmailAuthProvider.credential(email: email, password: password),
+    );
+    return user;
+  }
+
+  @override
+  Future<void> changePassword(String current, String next) async {
+    try {
+      final user = await _confirmPassword(current);
+      await user.updatePassword(next);
+    } on FirebaseAuthException catch (e) {
+      throw SignInFailure(switch (e.code) {
+        'invalid-credential' ||
+        'wrong-password' => 'The current password is not right.',
+        'weak-password' => 'Use a password of at least 6 characters.',
+        'network-request-failed' => 'No internet connection.',
+        'too-many-requests' => 'Too many attempts. Try again later.',
+        _ => 'The password was not changed (${e.code}).',
+      });
+    }
+  }
+
+  @override
+  Future<void> changeEmail(String password, String newEmail) async {
+    try {
+      final user = await _confirmPassword(password);
+      await user.verifyBeforeUpdateEmail(newEmail);
+    } on FirebaseAuthException catch (e) {
+      throw SignInFailure(switch (e.code) {
+        'invalid-credential' ||
+        'wrong-password' => 'The password is not right.',
+        'invalid-email' => 'That does not look like an email address.',
+        'email-already-in-use' => 'Another account already uses that email.',
+        'network-request-failed' => 'No internet connection.',
+        'too-many-requests' => 'Too many attempts. Try again later.',
+        _ => 'The email was not changed (${e.code}).',
+      });
+    }
+  }
+
+  @override
+  Future<void> sendPasswordReset(String email) async {
+    try {
+      await _auth.sendPasswordResetEmail(email: email);
+    } on FirebaseAuthException catch (e) {
+      throw SignInFailure(switch (e.code) {
+        'invalid-email' => 'That does not look like an email address.',
+        'network-request-failed' => 'No internet connection.',
+        'too-many-requests' => 'Too many attempts. Try again later.',
+        // Never says whether an account exists.
+        _ => 'The email could not be sent (${e.code}).',
+      });
+    }
   }
 
   @override

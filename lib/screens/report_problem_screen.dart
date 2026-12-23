@@ -1,12 +1,13 @@
 import 'dart:ui' as ui;
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/action_feedback.dart';
+import '../widgets/file_actions.dart';
 import '../widgets/ui_kit.dart';
 
 /// The database takes at most 1 MB a document; the rules allow 700 KB.
@@ -34,6 +35,35 @@ Future<Uint8List?> shrinkPhoto(Uint8List original) async {
   return null;
 }
 
+/// The camera, or a picture already on the phone, through the phone's own
+/// picker, sized down and saved as JPEG (so a camera photo in the phone's own
+/// format, HEIF on many phones, can be read too), then made small enough to
+/// store. Null when nothing was picked or it could not be used (the person
+/// is told).
+Future<Uint8List?> pickProblemPhoto(BuildContext context) async {
+  final messenger = ScaffoldMessenger.of(context);
+  final source = await choosePhotoSource(context);
+  if (source == null) return null;
+  try {
+    final file = await ImagePicker().pickImage(
+      source: source,
+      maxWidth: 1280,
+      maxHeight: 1280,
+      imageQuality: 85,
+    );
+    if (file == null) return null;
+    final small = await shrinkPhoto(await file.readAsBytes());
+    if (small == null) {
+      showMessage(messenger, 'That picture could not be used.');
+    }
+    return small;
+  } catch (error) {
+    debugPrint('Photo not picked: $error');
+    showMessage(messenger, 'Could not open the photo.');
+    return null;
+  }
+}
+
 /// Anyone signed in can say what is wrong: where, a sentence, and a photo
 /// if they have one.
 class ReportProblemScreen extends StatefulWidget {
@@ -58,24 +88,8 @@ class _ReportProblemScreenState extends State<ReportProblemScreen> {
   }
 
   Future<void> _pickPhoto() async {
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      final file = await FilePicker.pickFile(
-        dialogTitle: 'Choose a photo',
-        type: FileType.image,
-      );
-      if (file == null) return;
-      final small = await shrinkPhoto(await file.readAsBytes());
-      if (!mounted) return;
-      if (small == null) {
-        showMessage(messenger, 'That picture could not be used.');
-        return;
-      }
-      setState(() => _photo = small);
-    } catch (error) {
-      debugPrint('Photo not picked: $error');
-      if (mounted) showMessage(messenger, 'Could not open the photo.');
-    }
+    final photo = await pickProblemPhoto(context);
+    if (photo != null && mounted) setState(() => _photo = photo);
   }
 
   Future<void> _send() async {
@@ -89,7 +103,7 @@ class _ReportProblemScreenState extends State<ReportProblemScreen> {
         note: _note.text,
         photoPng: _photo,
       ),
-      done: 'Reported. Staff will see it.',
+      done: 'Reported. A technician will see it.',
     );
     if (!mounted) return;
     setState(() => _busy = false);

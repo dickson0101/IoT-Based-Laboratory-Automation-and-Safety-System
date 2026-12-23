@@ -8,6 +8,8 @@ import 'package:lab_monitoring_system/models/booking.dart';
 import 'package:lab_monitoring_system/models/lab_models.dart';
 import 'package:lab_monitoring_system/models/lab_records.dart';
 import 'package:lab_monitoring_system/models/lab_status.dart';
+import 'package:lab_monitoring_system/models/semester.dart';
+import 'package:lab_monitoring_system/logic/report.dart';
 import 'package:lab_monitoring_system/logic/timetable_photo.dart';
 import 'package:lab_monitoring_system/data/notify_store.dart';
 import 'package:lab_monitoring_system/screens/alert_report_screen.dart';
@@ -21,7 +23,6 @@ import 'package:lab_monitoring_system/screens/demo_screen.dart';
 import 'package:lab_monitoring_system/screens/device_setup_screen.dart';
 import 'package:lab_monitoring_system/screens/devices_screen.dart';
 import 'package:lab_monitoring_system/screens/health_screen.dart';
-import 'package:lab_monitoring_system/screens/history_screen.dart';
 import 'package:lab_monitoring_system/screens/home_screen.dart';
 import 'package:lab_monitoring_system/screens/lab_settings_screen.dart';
 import 'package:lab_monitoring_system/screens/login_screen.dart';
@@ -31,11 +32,44 @@ import 'package:lab_monitoring_system/screens/notification_settings_screen.dart'
 import 'package:lab_monitoring_system/screens/photo_import_screen.dart';
 import 'package:lab_monitoring_system/screens/people_screen.dart';
 import 'package:lab_monitoring_system/screens/report_problem_screen.dart';
+import 'package:lab_monitoring_system/screens/report_screen.dart';
+import 'package:lab_monitoring_system/screens/semesters_screen.dart';
 import 'package:lab_monitoring_system/screens/timetable_screen.dart';
+import 'package:lab_monitoring_system/screens/holidays_screen.dart';
+import 'package:lab_monitoring_system/screens/profile_screen.dart';
 import 'package:lab_monitoring_system/state/lab_state.dart';
 import 'package:lab_monitoring_system/theme/app_theme.dart';
 
 import 'support/example_lab.dart';
+
+const _sem1 = Semester(
+  id: 's1',
+  name: 'Semester 1, 2026/27 (Software Engineering)',
+  from: '2026-09-01',
+  to: '2026-12-20',
+);
+
+LabState semesterLab() => busyLab()
+  ..applySemesters([
+    _sem1.copyWith(week: busyLab().schedule),
+    const Semester(
+      id: 's2',
+      name: 'Semester 2, 2026/27',
+      from: '2027-01-04',
+      to: '2027-05-01',
+    ),
+  ]);
+
+/// The day shown is in no semester.
+LabState betweenLab() => busyLab()
+  ..applySemesters(const [
+    Semester(
+      id: 's2',
+      name: 'Semester 2',
+      from: '2027-01-04',
+      to: '2027-05-01',
+    ),
+  ]);
 
 LabState busyLab() => exampleLab(status: exampleStatus(manual: true))
   ..applyHealth([
@@ -78,15 +112,6 @@ LabState busyLab() => exampleLab(status: exampleStatus(manual: true))
       ),
     ),
   ])
-  ..applyAttendance(const [
-    AttendanceItem(
-      id: 'a1',
-      title: 'Computer Networks Laboratory',
-      date: '2026-11-20',
-      start: 840,
-      end: 960,
-    ),
-  ])
   ..applyAlerts([
     exampleAlert(acknowledged: true, stage: AlertStage.checked),
     exampleAlert(id: 'old', stage: AlertStage.legacy),
@@ -102,7 +127,7 @@ const _booked = Booking(
   byName: 'Example Student',
 );
 
-/// A booking let go, one changed and three missed, as [role] sees them.
+/// Bookings changed and kept, as [role] sees them.
 LabState exceptionsLab(UserRole role) {
   final now = DateTime.utc(2026, 11, 23, 3, 35);
   final records = <BookingRecord>[
@@ -153,20 +178,7 @@ LabState exceptionsLab(UserRole role) {
       ),
     )
     ..applyBookings(const [_booked])
-    ..applyBookingRecords(records)
-    ..applyAttendance([
-      for (final r in records)
-        if (r.changes.isEmpty)
-          AttendanceItem(
-            id: r.booking.id,
-            sessionId: r.booking.id,
-            title: r.booking.purpose,
-            date: r.booking.date,
-            start: r.booking.startMinute,
-            end: r.booking.endMinute,
-            result: AttendanceResult.notArrived,
-          ),
-    ]);
+    ..applyBookingRecords(records);
 }
 
 LabState offlineLab() => exampleLab(
@@ -174,14 +186,26 @@ LabState offlineLab() => exampleLab(
   status: exampleStatus(at: exampleNow.subtract(const Duration(days: 3))),
 );
 
+/// [canCheck]: the readings are back (clear); otherwise a Medium alarm a
+/// technician may still raise to High. Seen by a technician, who has the
+/// most on the screen.
 LabState dangerLab({bool canCheck = false}) => exampleLab(
   role: UserRole.technician,
   status: exampleStatus(
     level: canCheck ? SafetyLevel.clear : SafetyLevel.confirmed,
-    canCheck: canCheck,
+    gas: canCheck ? null : GasLevel.medium,
+    canCheck: true,
+    canRaise: !canCheck,
     eventId: 'evt-2',
   ),
 )..applyAlerts([exampleAlert(acknowledged: canCheck)]);
+
+LabState pausedLab() => exampleLab(
+  status: exampleStatus(
+    level: SafetyLevel.paused,
+    pausedBy: 'Example Technician',
+  ),
+);
 
 final screens = <String, (Widget, LabState Function())>{
   'sign-in': (const LoginScreen(), busyLab),
@@ -212,6 +236,7 @@ final screens = <String, (Widget, LabState Function())>{
   ),
   'danger': (const HomeScreen(), dangerLab),
   'danger, recovered': (const HomeScreen(), () => dangerLab(canCheck: true)),
+  'gas alarm paused': (const HomeScreen(), pausedLab),
   'schedule': (const TimetableScreen(), busyLab),
   'schedule, student': (const TimetableScreen(), offlineLab),
   'settings': (const MoreScreen(), busyLab),
@@ -219,7 +244,33 @@ final screens = <String, (Widget, LabState Function())>{
   'device set-up': (const DeviceSetupScreen(), busyLab),
   'camera': (const CameraScreen(), busyLab),
   'health': (const HealthScreen(), busyLab),
-  'history': (const HistoryScreen(), busyLab),
+  'report, a day with every reading': (
+    ReportScreen(
+      preview: reportFromReadings(
+        ReportPeriod.day,
+        'Mon 23 Nov 2026',
+        exampleReadings(DateTime.utc(2026, 11, 23)),
+        const [],
+        lightSlots: const {1},
+        coolingSlots: const {3},
+        spanMinutes: 1440,
+      ),
+      previewReadings: exampleReadings(DateTime.utc(2026, 11, 23)),
+    ),
+    busyLab,
+  ),
+  'report, a week': (
+    ReportScreen(
+      preview: reportFromDays(
+        ReportPeriod.week,
+        DateTime.utc(2026, 11, 23),
+        exampleDayStats('2026-11-23', '2026-11-30', DateTime.utc(2026, 11, 26)),
+        exampleDayStats('2026-11-16', '2026-11-23', DateTime.utc(2026, 11, 26)),
+        DateTime.utc(2026, 11, 26),
+      ),
+    ),
+    busyLab,
+  ),
   'event report': (const AlertReportScreen(alertId: 'evt-2'), busyLab),
   'booking requests': (const BookingRequestsScreen(), busyLab),
   'schedule, not kept': (
@@ -230,16 +281,8 @@ final screens = <String, (Widget, LabState Function())>{
     const TimetableScreen(),
     () => exceptionsLab(UserRole.administrator),
   ),
-  'history, not kept': (
-    const HistoryScreen(),
-    () => exceptionsLab(UserRole.administrator),
-  ),
   'cancel booking': (
     const Material(child: CancelBookingSheet(booking: _booked)),
-    () => exceptionsLab(UserRole.administrator),
-  ),
-  'give to a lecturer': (
-    const Material(child: GiveBookingSheet(booking: _booked)),
     () => exceptionsLab(UserRole.administrator),
   ),
   'people': (const PeopleScreen(), busyLab),
@@ -253,8 +296,16 @@ final screens = <String, (Widget, LabState Function())>{
     busyLab,
   ),
   'demo': (const DemoScreen(), busyLab),
+  'my profile': (const ProfileScreen(), busyLab),
+  'closed days': (const HolidaysScreen(), busyLab),
   'report a problem': (const ReportProblemScreen(), busyLab),
   'class form': (const Material(child: ClassFormSheet(weekday: 0)), busyLab),
+  'semesters': (const SemestersScreen(), semesterLab),
+  'semester form': (
+    Material(child: SemesterFormSheet(existing: _sem1)),
+    semesterLab,
+  ),
+  'schedule between semesters': (const TimetableScreen(), betweenLab),
 };
 
 void main() {

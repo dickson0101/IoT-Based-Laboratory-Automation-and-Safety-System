@@ -6,6 +6,7 @@ import '../models/lab_status.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/action_feedback.dart';
+import 'devices_screen.dart';
 
 /// The parts of Home that show the room live: the verdict, every sensor on
 /// its own, and every device as a tile that switches with one tap.
@@ -211,7 +212,7 @@ class SectionTitle extends StatelessWidget {
   }
 }
 
-/// "Live, 10:42 am" with a green dot, or "Offline since …" in grey.
+/// "Live, 10:42" with a green dot, or "Offline since …" in grey.
 class LiveBadge extends StatelessWidget {
   const LiveBadge({super.key});
 
@@ -257,17 +258,17 @@ class SensorGrid extends StatelessWidget {
 
     final temperature = status?.temperatureC;
     final humidity = status?.humidityPercent;
-    final lux = status?.lightLux;
     final smoke = status?.smokeMilliVolts;
     final radar = online ? status?.radarPresent : null;
-    final pir = online ? status?.pirMotion : null;
 
     final air = switch (safety) {
       null => '--',
       final s when s.fault => 'Fault',
       final s when s.warmingUp => 'Warming',
-      final s when s.level == SafetyLevel.suspected => 'Rising',
-      final s when s.isAlarm => 'Smoke',
+      final s when s.level == SafetyLevel.suspected => 'Low',
+      final s when s.level == SafetyLevel.paused => 'Watching',
+      final s when s.isAlarm && s.heat && !s.smoke => 'Hot',
+      final s when s.isAlarm => s.gas.label,
       _ => 'Clean',
     };
 
@@ -288,21 +289,15 @@ class SensorGrid extends StatelessWidget {
         label: 'Humidity',
       ),
       _Sensor(
-        icon: Icons.wb_sunny_outlined,
-        hue: AppHue.yellow,
-        value: lux == null ? '--' : '${lux.round()} lx',
-        label: 'Light',
-      ),
-      _Sensor(
         icon: Icons.air,
         hue: AppHue.rose,
         value: air,
         // The raw reading only while it is current.
-        label: smoke == null || !online ? 'Air (smoke)' : 'Air · $smoke mV',
+        label: smoke == null || !online ? 'Gas' : 'Gas · $smoke mV',
         alert: safety != null && safety.level != SafetyLevel.normal,
       ),
-      // The two presence sensors are for staff; a student sees the room.
-      if (!student) ...[
+      // Whether someone is in is for staff; a student sees the room.
+      if (!student)
         _Sensor(
           icon: Icons.sensors,
           hue: AppHue.purple,
@@ -314,18 +309,6 @@ class SensorGrid extends StatelessWidget {
           label: 'Radar · people',
           active: radar ?? false,
         ),
-        _Sensor(
-          icon: Icons.directions_walk,
-          hue: AppHue.indigo,
-          value: switch (pir) {
-            true => 'Moving',
-            false => 'Quiet',
-            null => '--',
-          },
-          label: 'PIR · movement',
-          active: pir ?? false,
-        ),
-      ],
     ];
 
     return Material(
@@ -335,11 +318,13 @@ class SensorGrid extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final scale = MediaQuery.textScalerOf(context).scale(1);
+          // Four sensors (three for a student): one row when wide, else two
+          // to a row, or three in a row when there are three and room.
           final columns = constraints.maxWidth >= 640
-              ? 6
-              : (constraints.maxWidth / scale) < 330
-              ? 2
-              : 3;
+              ? cells.length
+              : cells.length == 3 && (constraints.maxWidth / scale) >= 330
+              ? 3
+              : 2;
           final line = AppTheme.line(context);
           final rows = <Widget>[];
           for (var i = 0; i < cells.length; i += columns) {
@@ -589,12 +574,7 @@ class _DeviceTile extends StatelessWidget {
       context,
       device.isLight ? AppHue.yellow : AppHue.blue,
     );
-    final heldOff = !device.isLight && (lab.safety?.isAlarm ?? false);
-    final canSwitch =
-        lab.isStaff &&
-        state != null &&
-        !heldOff &&
-        request != CommandState.waiting;
+    final canSwitch = lab.canSwitch(device, state);
 
     final (String status, Color statusColor) = switch (request) {
       CommandState.waiting => ('Sending…', muted),
@@ -603,6 +583,10 @@ class _DeviceTile extends StatelessWidget {
         theme.colorScheme.error,
       ),
       _ when state == null => ('Unknown', muted),
+      _ when state.heldUntil != null && state.heldUntil!.isAfter(lab.now) => (
+        'Kept on until ${LabTime.clockAt(state.heldUntil!)}',
+        muted,
+      ),
       _ => (_why(state), muted),
     };
 
@@ -630,6 +614,10 @@ class _DeviceTile extends StatelessWidget {
         child: InkWell(
           onTap: canSwitch
               ? () => runAction(context, lab.switchSlot(device.slot, on: !on))
+              : null,
+          // Hold to keep a light on for a while.
+          onLongPress: canSwitch && device.isLight
+              ? () => showKeepOn(context, device)
               : null,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(14, 14, 12, 14),

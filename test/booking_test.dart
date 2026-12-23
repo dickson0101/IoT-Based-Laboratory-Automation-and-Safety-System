@@ -99,7 +99,8 @@ void main() {
 
     test('a student booking is saved at once, with no approval', () async {
       final backend = FakeBackend();
-      final lab = exampleLab(role: UserRole.student, backend: backend);
+      final lab = exampleLab(role: UserRole.student, backend: backend)
+        ..applyBookings(const []);
       final error = await lab.book(
         day: monday,
         start: 11 * 60,

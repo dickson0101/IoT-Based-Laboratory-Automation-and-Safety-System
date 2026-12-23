@@ -7,6 +7,7 @@ import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/action_feedback.dart';
 import '../widgets/camera_view.dart';
+import '../widgets/live_camera_view.dart';
 import '../widgets/ui_kit.dart';
 import 'camera_screen.dart';
 import 'devices_screen.dart';
@@ -23,36 +24,12 @@ class DangerView extends StatefulWidget {
 class _DangerViewState extends State<DangerView> {
   bool _busy = false;
 
-  Future<void> _handle(LabState lab, AlertItem alert) async {
-    setState(() => _busy = true);
-    await runAction(context, lab.acknowledge(alert));
-    if (mounted) setState(() => _busy = false);
-  }
-
-  Future<void> _check(LabState lab) async {
+  /// The technician's decision: what it was, then the request to the
+  /// board. No waiting for the gas to fall.
+  Future<void> _close(LabState lab) async {
     final outcome = await showDialog<CheckOutcome>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('What was it?'),
-        scrollable: true,
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final choice in CheckOutcome.values)
-              ListTile(
-                title: Text(choice.label),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.of(dialogContext).pop(choice),
-              ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Cancel'),
-          ),
-        ],
-      ),
+      builder: (_) => const _CloseDialog(),
     );
     if (outcome == null || !mounted) return;
     setState(() => _busy = true);
@@ -60,6 +37,22 @@ class _DangerViewState extends State<DangerView> {
       context,
       lab.checkRoom(outcome),
       done: 'Sent. Waiting for the board to accept it.',
+    );
+    if (mounted) setState(() => _busy = false);
+  }
+
+  /// A real problem or fire: High at once.
+  Future<void> _raise(LabState lab) async {
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (_) => const _RaiseDialog(),
+    );
+    if (sure != true || !mounted) return;
+    setState(() => _busy = true);
+    await runAction(
+      context,
+      lab.raiseHigh(),
+      done: 'Sent. Everybody is told once the board accepts it.',
     );
     if (mounted) setState(() => _busy = false);
   }
@@ -72,20 +65,28 @@ class _DangerViewState extends State<DangerView> {
     final status = lab.status;
     final alert = lab.currentAlert;
     final clear = safety.level == SafetyLevel.clear;
+    final high = safety.gas == GasLevel.high;
 
-    final title = clear
-        ? 'Check the room'
-        : safety.smoke && safety.heat
-        ? 'Smoke and overheating'
+    final title = safety.smoke && safety.heat
+        ? 'Gas and overheating'
         : safety.heat
         ? 'Room too hot'
-        : 'Smoke detected';
-    final instruction = clear
-        ? 'The readings have recovered. Cooling stays off until someone '
-              'checks the room.'
-        : lab.isStaff
-        ? 'Check the room safely. If you see fire, get out and call 999.'
-        : 'Stay out of the lab and tell staff. If you see fire, call 999.';
+        : 'Gas: ${safety.gas.label}';
+    final told = high
+        ? 'Everybody has been told by app, email and WhatsApp.'
+        : 'Technicians have been told. It closes by itself once the air is '
+              'normal for a minute.';
+    final instruction = lab.canHandleAlarms
+        ? clear
+              ? 'The readings are back to normal. Go and check the room, then '
+                    'close the alarm.'
+              : high
+              ? 'Go to the room and check it. If you see fire, get out and '
+                    'call 999.'
+              : 'Check the room on the camera or in person, then decide. If '
+                    'you see fire, get out and call 999.'
+        : 'A technician will check the room. Stay out of the lab. If you see '
+              'fire, call 999.';
 
     final temperature = status?.temperatureC;
     final mv = status?.smokeMilliVolts;
@@ -97,7 +98,7 @@ class _DangerViewState extends State<DangerView> {
           Semantics(
             liveRegion: true,
             child: Container(
-              color: AppTheme.dangerRed,
+              color: high ? AppTheme.dangerRed : AppTheme.mediumAmber,
               padding: const EdgeInsets.fromLTRB(20, 20, 20, 22),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -134,8 +135,17 @@ class _DangerViewState extends State<DangerView> {
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    instruction,
+                    told,
                     style: const TextStyle(color: Colors.white, fontSize: 17),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    instruction,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 17,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ],
               ),
@@ -156,11 +166,39 @@ class _DangerViewState extends State<DangerView> {
                     // Small enough that the next step stays on the screen.
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 360),
-                      child: PhotoView(
-                        photo: lab.photo,
-                        now: lab.now,
-                        aspectRatio: 16 / 10,
-                        eventAt: alert?.occurredAt,
+                      // Live on the lab's Wi-Fi; elsewhere the board's
+                      // photos, a new one every 10 seconds during an alarm.
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (lab.online && lab.status?.cameraUrl != null)
+                            LiveCameraView(
+                              key: ValueKey(lab.status!.cameraUrl),
+                              url: lab.status!.cameraUrl!,
+                              fallback: PhotoView(
+                                photo: lab.photo,
+                                now: lab.now,
+                                aspectRatio: 16 / 10,
+                                eventAt: alert?.occurredAt,
+                              ),
+                            )
+                          else
+                            PhotoView(
+                              photo: lab.photo,
+                              now: lab.now,
+                              aspectRatio: 16 / 10,
+                              eventAt: alert?.occurredAt,
+                            ),
+                          Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(
+                              'Tap to watch the room. Live on the lab '
+                              'Wi-Fi; elsewhere a new photo every 10 s.',
+                              textAlign: TextAlign.center,
+                              style: AppTheme.label(context),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -173,14 +211,14 @@ class _DangerViewState extends State<DangerView> {
                   emphasis: true,
                 ),
                 DataRow2(
-                  label: 'Smoke',
+                  label: 'Gas',
                   value: mv == null ? 'No reading' : '$mv mV',
                   emphasis: true,
                 ),
-                const Hint('Normal is below 1000 mV.'),
+                Hint('Normal is below ${lab.settings.gasLowMv} mV.'),
                 if (safety.fault)
                   Hint(
-                    'The smoke sensor is not working, so it cannot show that '
+                    'The gas sensor is not working, so it cannot show that '
                     'the air is clean.',
                     color: Theme.of(context).colorScheme.error,
                   ),
@@ -190,8 +228,8 @@ class _DangerViewState extends State<DangerView> {
                     value: alert.acknowledgedBy ?? 'Staff',
                   ),
                 const SizedBox(height: 8),
+                if (lab.canHandleAlarms) ..._actions(lab, safety, alert),
                 if (lab.isStaff) ...[
-                  ..._actions(lab, safety, alert),
                   // Home is covered, so this is the way to the lights.
                   TextButton.icon(
                     onPressed: () => Navigator.of(context).push(
@@ -212,45 +250,275 @@ class _DangerViewState extends State<DangerView> {
   }
 
   List<Widget> _actions(LabState lab, SafetyStatus safety, AlertItem? alert) {
-    final request = lab.commandState('roomCheck');
-    final waiting = request == CommandState.waiting;
-    final canHandle = alert != null && !alert.acknowledged;
+    final close = lab.commandState('roomCheck');
+    final raise = lab.commandState('raiseHigh');
+    Widget? problem(CommandState state, String refused) =>
+        state == CommandState.refused || state == CommandState.noAnswer
+        ? Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Hint(
+              state == CommandState.refused
+                  ? refused
+                  : 'The board did not answer. Try again.',
+              color: Theme.of(context).colorScheme.error,
+            ),
+          )
+        : null;
 
     return [
-      if (canHandle && !safety.canCheck)
-        FilledButton(
+      if (safety.canRaise) ...[
+        FilledButton.icon(
           style: FilledButton.styleFrom(
             backgroundColor: AppTheme.dangerRed,
             foregroundColor: Colors.white,
           ),
-          onPressed: _busy ? null : () => _handle(lab, alert),
-          child: const Text("I'll handle it"),
-        )
-      else ...[
-        FilledButton(
-          onPressed: safety.canCheck && !_busy && !waiting
-              ? () => _check(lab)
-              : null,
-          child: Text(waiting ? 'Waiting for the board' : 'Room checked'),
+          onPressed: _busy || raise == CommandState.waiting
+              ? null
+              : () => _raise(lab),
+          icon: const Icon(Icons.local_fire_department),
+          label: Text(
+            raise == CommandState.waiting
+                ? 'Waiting for the board'
+                : 'Raise to High',
+          ),
         ),
-        if (!safety.canCheck) ...[
-          const SizedBox(height: 8),
-          const Hint(
-            'Available once the board sees normal readings for a minute.',
-          ),
-        ],
-        if (request == CommandState.refused ||
-            request == CommandState.noAnswer) ...[
-          const SizedBox(height: 8),
-          Hint(
-            request == CommandState.refused
-                ? 'The board refused it. Wait for normal readings and try '
-                      'again.'
-                : 'The board did not answer. Try again.',
-            color: Theme.of(context).colorScheme.error,
-          ),
-        ],
+        ?problem(raise, 'The board refused it. The alarm may be High already.'),
+        const SizedBox(height: 10),
       ],
+      FilledButton(
+        onPressed: safety.canCheck && !_busy && close != CommandState.waiting
+            ? () => _close(lab)
+            : null,
+        child: Text(
+          close == CommandState.waiting
+              ? 'Waiting for the board'
+              : 'Close alarm',
+        ),
+      ),
+      ?problem(close, 'The board refused it. The alarm may be over already.'),
     ];
   }
+}
+
+/// One answer in a dialog: a bordered row with a radio circle, so every
+/// choice looks tappable before it is picked, not only the chosen one.
+class _Option extends StatelessWidget {
+  const _Option({
+    required this.icon,
+    required this.title,
+    required this.selected,
+    required this.onTap,
+    this.detail,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? detail;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = Theme.of(context).colorScheme.primary;
+    final muted = AppTheme.muted(context);
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(14),
+      side: BorderSide(
+        color: selected ? accent : AppTheme.line(context),
+        width: selected ? 2 : 1,
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Semantics(
+        selected: selected,
+        inMutuallyExclusiveGroup: true,
+        button: true,
+        child: Material(
+          color: selected ? accent.withValues(alpha: 0.08) : Colors.transparent,
+          shape: shape,
+          child: InkWell(
+            customBorder: shape,
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+              child: Row(
+                children: [
+                  Icon(icon, color: selected ? accent : muted),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          title,
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        if (detail != null)
+                          Text(
+                            detail!,
+                            style: TextStyle(fontSize: 13, color: muted),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Icon(
+                    selected
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                    color: selected ? accent : muted,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A small heading over a group of answers.
+class _Question extends StatelessWidget {
+  const _Question(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: Text(
+      text,
+      style: Theme.of(context).textTheme.titleSmall
+          ?.copyWith(fontWeight: FontWeight.w700),
+    ),
+  );
+}
+
+/// The send button, and Cancel under it, both full width. Kept in the
+/// content: the dialog's own button row cannot stack them.
+class _DialogButtons extends StatelessWidget {
+  const _DialogButtons({required this.send, this.danger = false});
+
+  final ({String label, VoidCallback? onPressed}) send;
+  final bool danger;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      const SizedBox(height: 8),
+      FilledButton(
+        style: danger
+            ? FilledButton.styleFrom(
+                backgroundColor: AppTheme.dangerRed,
+                foregroundColor: Colors.white,
+              )
+            : null,
+        onPressed: send.onPressed,
+        child: Text(send.label),
+      ),
+      const SizedBox(height: 4),
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('Cancel'),
+      ),
+    ],
+  );
+}
+
+/// What it was: one question (simpler flow, 2026-12-21).
+class _CloseDialog extends StatefulWidget {
+  const _CloseDialog();
+
+  @override
+  State<_CloseDialog> createState() => _CloseDialogState();
+}
+
+class _CloseDialogState extends State<_CloseDialog> {
+  CheckOutcome? _outcome;
+
+  static (IconData, String) _about(CheckOutcome o) => switch (o) {
+    CheckOutcome.real => (
+      Icons.local_fire_department_outlined,
+      'There was gas or fire, and it is under control',
+    ),
+    CheckOutcome.falseAlarm => (
+      Icons.check_circle_outline,
+      'The room is fine; the sensor was wrong',
+    ),
+    CheckOutcome.test => (
+      Icons.science_outlined,
+      'Someone was testing the sensor',
+    ),
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final outcome = _outcome;
+    return AlertDialog(
+      title: const Text('Close the alarm'),
+      scrollable: true,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const _Question('What was it?'),
+          for (final choice in CheckOutcome.values)
+            _Option(
+              icon: _about(choice).$1,
+              title: choice.label,
+              detail: _about(choice).$2,
+              selected: outcome == choice,
+              onTap: () => setState(() => _outcome = choice),
+            ),
+          const SizedBox(height: 4),
+          const Hint(
+            'If the gas still reads high, this same gas raises no new '
+            'alarm. Gas after the air is normal again is a new alarm.',
+          ),
+          _DialogButtons(
+            send: (
+              label: outcome == null ? 'Choose an answer' : 'Close alarm',
+              onPressed: outcome == null
+                  ? null
+                  : () => Navigator.of(context).pop(outcome),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// High at once: one confirmation, since everybody is told.
+class _RaiseDialog extends StatelessWidget {
+  const _RaiseDialog();
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Raise to High?'),
+    scrollable: true,
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text(
+          'Everybody is told by app, email and WhatsApp, and the cooling '
+          'goes off. If you see fire, get out and call 999 first.',
+        ),
+        _DialogButtons(
+          danger: true,
+          send: (
+            label: 'Raise to High',
+            onPressed: () => Navigator.of(context).pop(true),
+          ),
+        ),
+      ],
+    ),
+  );
 }

@@ -1,6 +1,7 @@
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 
+import '../data/phone_alerts.dart';
 import '../data/notify_store.dart';
 import '../models/lab_models.dart';
 import '../state/lab_state.dart';
@@ -77,7 +78,7 @@ class _NotificationSettingsScreenState
           autofocus: true,
           keyboardType: TextInputType.phone,
           decoration: const InputDecoration(
-            labelText: 'Phone number',
+            labelText: 'Malaysian mobile number',
             hintText: '012-345 6789',
           ),
         ),
@@ -97,7 +98,7 @@ class _NotificationSettingsScreenState
     if (text == null || !mounted) return;
     final phone = NotifyList.cleanPhone(text);
     if (phone == null) {
-      showMessage(ScaffoldMessenger.of(context), 'That is not a phone number.');
+      showMessage(ScaffoldMessenger.of(context), NotifyList.phoneHint);
       return;
     }
     final saved = await runAction(
@@ -139,11 +140,9 @@ class _NotificationSettingsScreenState
       body: SafeArea(
         top: false,
         child: !lab.isAdmin
-            ? const EmptyState(
-                icon: Icons.lock_outline,
-                title: 'Set by an administrator',
-                message:
-                    'Only an administrator chooses who gets alarm messages.',
+            ? ListView(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+                children: const [PhoneAlertsCard()],
               )
             : _loading
             ? const Center(child: CircularProgressIndicator())
@@ -156,11 +155,13 @@ class _NotificationSettingsScreenState
             : ListView(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
                 children: [
+                  const PhoneAlertsCard(),
+                  const SizedBox(height: 18),
                   const _Header(),
                   if (people.isEmpty)
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 24),
-                      child: Text('No staff or lecturers yet.'),
+                      child: Text('No staff yet.'),
                     ),
                   for (final u in people)
                     _PersonRow(
@@ -277,6 +278,210 @@ class _PersonRow extends StatelessWidget {
             child: Switch(
               value: whatsapp && hasPhone,
               onChanged: hasPhone ? onWhatsapp : null,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// This phone: a notification when someone books the lab, app open or not.
+class PhoneAlertsCard extends StatefulWidget {
+  const PhoneAlertsCard({super.key});
+
+  @override
+  State<PhoneAlertsCard> createState() => PhoneAlertsCardState();
+}
+
+class PhoneAlertsCardState extends State<PhoneAlertsCard>
+    with WidgetsBindingObserver {
+  bool? _on;
+  bool _busy = false;
+  bool _running = false;
+  bool _unrestricted = true;
+  String? _report;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _check();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // Back from the phone settings: look again.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _check();
+  }
+
+  Future<void> _check() async {
+    final on = await PhoneAlerts.isOn();
+    final running = await PhoneAlerts.isRunning();
+    final unrestricted = await PhoneAlerts.isUnrestricted();
+    final report = await PhoneAlerts.lastReport();
+    if (!mounted) return;
+    setState(() {
+      _on = on;
+      _running = running;
+      _unrestricted = unrestricted;
+      _report = report;
+    });
+  }
+
+  Future<void> _set(bool on) async {
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _busy = true);
+    String? problem;
+    if (on) {
+      problem = await PhoneAlerts.turnOn();
+    } else {
+      await PhoneAlerts.turnOff();
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      if (problem == null) _on = on;
+    });
+    // The service takes a moment to start.
+    Future<void>.delayed(const Duration(seconds: 2), _check);
+    if (on && problem == null && !_unrestricted) {
+      await PhoneAlerts.askUnrestricted();
+    }
+    showMessage(
+      messenger,
+      problem ??
+          (on
+              ? 'This phone will notify you of new bookings.'
+              : 'Booking notifications are off on this phone.'),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final supported = PhoneAlerts.supported;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 8, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(
+                  Icons.notifications_active_outlined,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    'Background notifications',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                Switch(
+                  key: const ValueKey('phoneAlerts'),
+                  value: _on ?? false,
+                  onChanged: !supported || _on == null || _busy ? null : _set,
+                ),
+              ],
+            ),
+            if (supported && _on == true) ...[
+              const SizedBox(height: 4),
+              _StatusLine(
+                ok: _running,
+                text: _running
+                    ? 'Running'
+                    : 'Not running: turn it off and on again',
+              ),
+              _StatusLine(
+                ok: _unrestricted,
+                text: _unrestricted
+                    ? 'Runs with the screen off'
+                    : 'May stop when the screen is off',
+              ),
+              if (!_unrestricted)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6, right: 8),
+                  child: FilledButton.tonalIcon(
+                    onPressed: PhoneAlerts.askUnrestricted,
+                    icon: const Icon(Icons.battery_charging_full),
+                    label: const Text('Let it run with the screen off'),
+                  ),
+                ),
+              if (_report case final report?)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6, right: 8),
+                  child: Text('Last: $report', style: AppTheme.label(context)),
+                ),
+              if (_running)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () {
+                      PhoneAlerts.sendTest();
+                      showMessage(
+                        ScaffoldMessenger.of(context),
+                        'A test notification should appear in a few '
+                        'seconds. If not, the watcher is not running.',
+                      );
+                      Future<void>.delayed(const Duration(seconds: 4), _check);
+                    },
+                    icon: const Icon(Icons.notifications_outlined, size: 18),
+                    label: const Text('Send a test'),
+                  ),
+                ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: PhoneAlerts.openAppSettings,
+                  icon: const Icon(Icons.settings_outlined, size: 18),
+                  label: const Text('Phone settings'),
+                ),
+              ),
+            ],
+            if (!supported)
+              Text('Only in the Android app.', style: AppTheme.label(context)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A tick or a warning, and what it means.
+class _StatusLine extends StatelessWidget {
+  const _StatusLine({required this.ok, required this.text});
+
+  final bool ok;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = ok ? const Color(0xFF1F9D55) : const Color(0xFFB26A00);
+    return Padding(
+      padding: const EdgeInsets.only(top: 4, right: 8),
+      child: Row(
+        children: [
+          Icon(
+            ok ? Icons.check_circle : Icons.warning_amber_rounded,
+            color: color,
+            size: 18,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(color: color, fontWeight: FontWeight.w600),
             ),
           ),
         ],

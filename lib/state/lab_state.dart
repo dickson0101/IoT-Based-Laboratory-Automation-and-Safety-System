@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../data/lab_backend.dart';
+import '../data/notify_store.dart';
 import '../logic/booking_policy.dart';
 import '../logic/free_times.dart';
 import '../logic/lab_time.dart';
@@ -12,6 +13,7 @@ import '../models/booking.dart';
 import '../models/lab_models.dart';
 import '../models/lab_records.dart';
 import '../models/lab_status.dart';
+import '../models/semester.dart';
 
 /// Whether the signed-in account may use the app.
 enum AccountState { loading, ready, noProfile, unknownRole }
@@ -56,6 +58,9 @@ class LabState extends ChangeNotifier {
   bool get isAdmin => me?.role.isAdmin ?? false;
   bool get isStaff => me?.role.isStaff ?? false;
 
+  /// Fixes problems rather than reporting them.
+  bool get isTechnician => me?.role == UserRole.technician;
+
   void applyAccount(AccountState state, [LabUser? user]) {
     account = state;
     me = state == AccountState.ready ? user : null;
@@ -79,7 +84,7 @@ class LabState extends ChangeNotifier {
     settings = const LabSettings();
     alerts = const [];
     _devices = const [];
-    schedule = const {};
+    semesters = const [];
     cancelled = const {};
     scheduleLoaded = false;
     bookings = const [];
@@ -87,7 +92,6 @@ class LabState extends ChangeNotifier {
     bookingRequests = const [];
     bookingRecords = const [];
     health = const [];
-    attendance = const [];
     _policy = null;
     users = const [];
     failedLoads.clear();
@@ -202,8 +206,20 @@ class LabState extends ChangeNotifier {
         list.add(
           const Attention(
             AttentionKind.suspected,
-            'Possible smoke',
-            'The board is checking. Look at the camera.',
+            'Gas: Low',
+            'A little gas. Nobody is told yet; the board keeps checking.',
+          ),
+        );
+      }
+      if (safety.level == SafetyLevel.paused) {
+        list.add(
+          Attention(
+            AttentionKind.paused,
+            safety.pausedBy == null
+                ? 'Alarm closed, still watching'
+                : 'Alarm closed by ${safety.pausedBy}, still watching',
+            'The gas still reads high. This same gas raises no new alarm; '
+            'gas after the air is normal again does.',
           ),
         );
       }
@@ -211,15 +227,15 @@ class LabState extends ChangeNotifier {
         list.add(
           const Attention(
             AttentionKind.fault,
-            'Smoke sensor not working',
-            'Smoke cannot be detected until it is repaired.',
+            'Gas sensor not working',
+            'Gas cannot be detected until it is repaired.',
           ),
         );
       } else if (safety.warmingUp) {
         list.add(
           const Attention(
             AttentionKind.warmingUp,
-            'Smoke sensor warming up',
+            'Gas sensor warming up',
             'About 3 minutes. Heat is still watched.',
           ),
         );
@@ -374,9 +390,23 @@ class LabState extends ChangeNotifier {
     return error;
   }
 
-  Future<String?> switchSlot(int slot, {required bool on}) {
+  /// [holdMinutes] keeps it so that long even when the room looks empty
+  /// (someone working still); otherwise it goes back to automatic after 15
+  /// minutes of an empty room.
+  Future<String?> switchSlot(
+    int slot, {
+    required bool on,
+    int holdMinutes = 0,
+  }) {
     if (!isStaff) return _refuse();
-    return _command('slot$slot', {'mode': 'manual', 'on': on});
+    if (holdMinutes < 0 || holdMinutes > 720) {
+      return Future.value('Keep it on for 12 hours at most.');
+    }
+    return _command('slot$slot', {
+      'mode': 'manual',
+      'on': on,
+      if (holdMinutes > 0) 'holdMinutes': holdMinutes,
+    });
   }
 
   Future<String?> setSlotAutomatic(int slot) {
@@ -389,15 +419,31 @@ class LabState extends ChangeNotifier {
     return _command('allAuto', {});
   }
 
+  /// A technician closes the alarm, whatever the readings: the board does
+  /// not wait for the gas to fall.
   Future<String?> checkRoom(CheckOutcome outcome) {
-    if (!isStaff) return _refuse();
+    if (!canHandleAlarms) return _refuse();
     final current = safety;
     if (current == null || !current.canCheck || current.eventId.isEmpty) {
-      return Future.value('The readings have not recovered yet.');
+      return Future.value('There is no alarm to close.');
     }
     return _command('roomCheck', {
       'eventId': current.eventId,
       'outcome': outcome.code,
+      'byName': me!.name,
+    });
+  }
+
+  /// A technician found a real problem or fire: High at once, so everybody
+  /// is told by app, email and WhatsApp.
+  Future<String?> raiseHigh() {
+    if (!canHandleAlarms) return _refuse();
+    final current = safety;
+    if (current == null || !current.canRaise || current.eventId.isEmpty) {
+      return Future.value('The alarm is already High.');
+    }
+    return _command('raiseHigh', {
+      'eventId': current.eventId,
       'byName': me!.name,
     });
   }
@@ -429,7 +475,7 @@ class LabState extends ChangeNotifier {
   }
 
   Future<String?> acknowledge(AlertItem alert) {
-    if (!isStaff || alert.isLegacy) return _refuse();
+    if (!canHandleAlarms || alert.isLegacy) return _refuse();
     if (alert.acknowledged) {
       return Future.value('Someone is already handling it.');
     }
@@ -437,34 +483,77 @@ class LabState extends ChangeNotifier {
   }
 
   Future<String?> saveReport(AlertItem alert, String text) {
-    if (!isStaff || alert.isLegacy) return _refuse();
+    if (!canWriteAlarmReports || alert.isLegacy) return _refuse();
     return _save((b) => b.saveReport(alert.id, text.trim()));
   }
 
   // --- Timetable ------------------------------------------------------------
 
-  /// 0 is Monday ... 6 is Sunday, each day in start-time order.
-  Map<int, List<ScheduleEntry>> schedule = const {};
+  /// Every semester with its own weekly classes, the earliest first.
+  List<Semester> semesters = const [];
   bool scheduleLoaded = false;
 
-  void applySchedule(Map<int, List<ScheduleEntry>> week) {
-    schedule = {
-      for (final entry in week.entries)
-        entry.key: [...entry.value]..sort(_byStart),
-    };
+  void applySemesters(List<Semester> next) {
+    semesters = [
+      for (final s in next)
+        s.copyWith(
+          week: {
+            for (final entry in s.week.entries)
+              entry.key: [...entry.value]..sort(_byStart),
+          },
+        ),
+    ]..sort((a, b) => (a.from ?? '').compareTo(b.from ?? ''));
     scheduleLoaded = true;
     notifyListeners();
   }
+
+  /// One timetable with no dates, as before semesters: every day has it.
+  /// For tests and demos.
+  void applySchedule(Map<int, List<ScheduleEntry>> week) =>
+      applySemesters([Semester(id: 'week', name: 'Timetable', week: week)]);
+
+  /// The semester [day] belongs to, or null between semesters.
+  Semester? semesterOn(DateTime day) {
+    final key = LabTime.key(day);
+    for (final s in semesters) {
+      if (s.covers(key)) return s;
+    }
+    return null;
+  }
+
+  /// The semester now, else the next one, else the last one.
+  Semester? get currentSemester {
+    final today = LabTime.day(labNow);
+    final now = semesterOn(today);
+    if (now != null) return now;
+    final key = LabTime.key(today);
+    for (final s in semesters) {
+      if ((s.from ?? '').compareTo(key) > 0) return s;
+    }
+    return semesters.isEmpty ? null : semesters.last;
+  }
+
+  /// This semester's weekly classes, 0 is Monday ... 6 is Sunday.
+  Map<int, List<ScheduleEntry>> get schedule =>
+      semesterOn(LabTime.day(labNow))?.week ?? const {};
+
+  static const _noSemester =
+      'That day is in no semester. Add the semester first.';
+
+  Semester? _target(Semester? into) => into ?? semesterOn(LabTime.day(labNow));
 
   static int _byStart(ScheduleEntry a, ScheduleEntry b) =>
       (TimetableCsv.minutesOf(a.startTime) ?? 0).compareTo(
         TimetableCsv.minutesOf(b.startTime) ?? 0,
       );
 
-  Future<String?> putClass(int day, ScheduleEntry entry) {
+  Future<String?> putClass(int day, ScheduleEntry entry, {Semester? into}) {
     if (!isStaff) return _refuse();
+    final semester = _target(into);
+    if (semester == null) return Future.value(_noSemester);
     return _save(
       (b) => b.editTimetable(
+        semester.id,
         (week) => {
           ...week,
           day: [
@@ -479,10 +568,17 @@ class LabState extends ChangeNotifier {
 
   /// Moves a weekly class to another day and time in one change, so it is
   /// never in both places or in neither.
-  Future<String?> moveClass(int fromDay, int toDay, ScheduleEntry moved) {
+  Future<String?> moveClass(
+    int fromDay,
+    int toDay,
+    ScheduleEntry moved, {
+    Semester? into,
+  }) {
     if (!isStaff) return _refuse();
+    final semester = _target(into);
+    if (semester == null) return Future.value(_noSemester);
     return _save(
-      (b) => b.editTimetable((week) {
+      (b) => b.editTimetable(semester.id, (week) {
         final next = {
           for (final e in week.entries)
             e.key: [
@@ -497,10 +593,13 @@ class LabState extends ChangeNotifier {
     );
   }
 
-  Future<String?> removeClass(int day, String id) {
+  Future<String?> removeClass(int day, String id, {Semester? into}) {
     if (!isStaff) return _refuse();
+    final semester = _target(into);
+    if (semester == null) return Future.value(_noSemester);
     return _save(
       (b) => b.editTimetable(
+        semester.id,
         (week) => {
           ...week,
           day: [
@@ -512,11 +611,123 @@ class LabState extends ChangeNotifier {
     );
   }
 
-  /// The weekly classes on [day]: none outside the semester.
-  List<ScheduleEntry> classesOn(DateTime day) =>
-      settings.inSemester(LabTime.key(day))
-      ? schedule[day.weekday - 1] ?? const []
-      : const [];
+  /// The weekly classes on [day], from the semester it belongs to: none
+  /// between semesters.
+  List<ScheduleEntry> classesOn(DateTime day) {
+    final semester = semesterOn(day);
+    if (semester == null || holidayOn(day) != null) return const [];
+    return [
+      for (final e in semester.week[day.weekday - 1] ?? const <ScheduleEntry>[])
+        if (semester.holds(e, day)) e,
+    ];
+  }
+
+  /// Adds or changes a semester's name and days; its classes stay. A new
+  /// one may start with a copy of [copyFrom]'s classes.
+  Future<String?> saveSemester(Semester semester, {Semester? copyFrom}) {
+    if (!isAdmin) return _refuse();
+    final name = semester.name.trim();
+    final from = semester.from, to = semester.to;
+    if (name.isEmpty) return Future.value('Give the semester a name.');
+    if (name.length > Semester.maxName) {
+      return Future.value(
+        'Keep the name under ${Semester.maxName} characters.',
+      );
+    }
+    if (from == null || to == null) {
+      return Future.value('Pick the first and the last day.');
+    }
+    if (from.compareTo(to) > 0) {
+      return Future.value('The last day is before the first.');
+    }
+    final days = DateTime.parse('${to}T00:00:00Z')
+        .difference(DateTime.parse('${from}T00:00:00Z'))
+        .inDays;
+    if (days >= Semester.maxDays) {
+      return Future.value('A semester is at most a year.');
+    }
+    final saved = semester.copyWith(
+      name: name,
+      week: copyFrom?.week ?? semester.week,
+    );
+    for (final other in semesters) {
+      if (other.id != semester.id && other.overlaps(saved)) {
+        return Future.value(
+          'Those days overlap ${other.name} (${other.dates}). '
+          'Each day belongs to one semester.',
+        );
+      }
+    }
+    return _save((b) => b.saveSemester(saved));
+  }
+
+  /// A new id for a semester: short, and only what the rules accept.
+  String newSemesterId() => 's${now.millisecondsSinceEpoch.toRadixString(36)}';
+
+  Future<String?> removeSemester(Semester semester) {
+    if (!isAdmin) return _refuse();
+    return _save((b) => b.removeSemester(semester.id));
+  }
+
+  /// Public holidays and other closed days, the earliest first.
+  List<Holiday> holidays = const [];
+
+  void applyHolidays(List<Holiday> next) {
+    holidays = [...next]..sort((a, b) => a.from.compareTo(b.from));
+    notifyListeners();
+  }
+
+  /// The closed days [day] is in, or null.
+  Holiday? holidayOn(DateTime day) {
+    final key = LabTime.key(day);
+    for (final h in holidays) {
+      if (h.covers(key)) return h;
+    }
+    return null;
+  }
+
+  /// Why [day] cannot be booked at all, or null: a holiday, or a weekday
+  /// the lab is always closed on.
+  String? closedReason(DateTime day) {
+    if (holidayOn(day) case final h?) return 'Closed: ${h.name}';
+    if (settings.closedWeekdays.contains(day.weekday - 1)) {
+      return 'Closed on ${LabTime.weekdays[day.weekday - 1]}s';
+    }
+    return null;
+  }
+
+  /// Bookings still to come that fall on closed days.
+  List<Booking> bookingsOnClosedDays() => [
+    for (final b in bookings)
+      if (!hasEnded(b) && closedReason(b.day) != null) b,
+  ];
+
+  String newHolidayId() => 'h${now.millisecondsSinceEpoch.toRadixString(36)}';
+
+  Future<String?> saveHoliday(Holiday holiday) {
+    if (!isAdmin) return _refuse();
+    final name = holiday.name.trim();
+    if (name.isEmpty) return Future.value('Give it a name.');
+    if (name.length > Holiday.maxName) {
+      return Future.value('Keep the name under ${Holiday.maxName} characters.');
+    }
+    if (holiday.from.isEmpty || holiday.to.isEmpty) {
+      return Future.value('Pick the first and the last day.');
+    }
+    if (holiday.from.compareTo(holiday.to) > 0) {
+      return Future.value('The last day is before the first.');
+    }
+    return _save(
+      (b) => b.saveHoliday(
+        Holiday(id: holiday.id, name: name, from: holiday.from, to: holiday.to),
+      ),
+    );
+  }
+
+  Future<String?> removeHoliday(Holiday holiday) {
+    if (!isAdmin) return _refuse();
+    return _save((b) => b.removeHoliday(holiday.id));
+  }
 
   /// Date ("2026-12-02") -> class id -> why it is cancelled that day.
   Map<String, Map<String, String>> cancelled = const {};
@@ -530,33 +741,77 @@ class LabState extends ChangeNotifier {
   String? cancelReason(DateTime day, ScheduleEntry entry) =>
       cancelled[LabTime.key(day)]?[entry.id];
 
+  /// Administrators and staff (a lecturer away, say) cancel a class for
+  /// one day, or put it back; students do not.
+  bool get canCancelClasses =>
+      me?.role == UserRole.administrator || me?.role == UserRole.viewer;
+
+  /// An administrator cancels any class; a lecturer only their own (the
+  /// class's lecturer is their name).
+  bool canCancelClass(ScheduleEntry entry) =>
+      isAdmin ||
+      (me?.role == UserRole.viewer && sameName(entry.lecturer, me!.name));
+
+  static bool sameName(String a, String b) =>
+      a.trim().toLowerCase() == b.trim().toLowerCase() && a.trim().isNotEmpty;
+
+  /// Only a technician answers an alarm: says he or she is on it, checks
+  /// the room, decides whether there is a problem, and closes it or raises
+  /// it to High (supervisor's review, 2026-12-19). Everybody else is told
+  /// what is happening.
+  bool get canHandleAlarms => me?.role == UserRole.technician;
+
+  /// Staff may write what happened afterwards.
+  bool get canWriteAlarmReports => me != null && me!.role != UserRole.student;
+
+  /// Administrators and technicians mark problems fixed; everybody else
+  /// reports them.
+  bool get canFixProblems =>
+      me?.role == UserRole.administrator || me?.role == UserRole.technician;
+
   Future<String?> cancelClass(
     DateTime day,
     ScheduleEntry entry,
     String reason,
   ) {
     final me = this.me;
-    if (!isStaff || me == null) return _refuse();
+    if (!canCancelClass(entry) || me == null) return _refuse();
     return _save(
-      (b) => b.setClassCancelled(LabTime.key(day), entry.id, reason.trim(), me),
+      (b) => b.setClassCancelled(
+        LabTime.key(day),
+        entry.id,
+        reason.trim(),
+        me,
+        semesterId: semesterOn(day)?.id,
+      ),
     );
   }
 
   Future<String?> restoreClass(DateTime day, ScheduleEntry entry) {
     final me = this.me;
-    if (!isStaff || me == null) return _refuse();
+    if (!canCancelClass(entry) || me == null) return _refuse();
     return _save(
-      (b) => b.setClassCancelled(LabTime.key(day), entry.id, null, me),
+      (b) => b.setClassCancelled(
+        LabTime.key(day),
+        entry.id,
+        null,
+        me,
+        semesterId: semesterOn(day)?.id,
+      ),
     );
   }
 
   Future<String?> importClasses(
     Map<int, List<ScheduleEntry>> imported, {
     required bool replace,
+    Semester? into,
   }) {
     if (!isStaff) return _refuse();
+    final semester = _target(into);
+    if (semester == null) return Future.value(_noSemester);
     return _save(
       (b) => b.editTimetable(
+        semester.id,
         (week) => replace
             ? imported
             : {
@@ -590,36 +845,17 @@ class LabState extends ChangeNotifier {
 
   BookingPolicy? _policy;
 
-  BookingPolicy get policy => _policy ??= BookingPolicy(
-    bookings: bookings,
-    records: bookingRecords,
-    attendance: attendance,
-  );
-
-  BookingOutcome outcomeOf(BookingRecord record) => policy.outcome(record, now);
-
-  DateTime? approvalNeededUntil(String userId) =>
-      policy.approvalNeededUntil(userId, now);
+  BookingPolicy get policy =>
+      _policy ??= BookingPolicy(bookings: bookings, records: bookingRecords);
 
   /// The half hour now running.
   int get _currentSlotStart => LabTime.minuteOf(labNow) ~/ 30 * 30;
-
-  bool _isToday(String date) => date == LabTime.key(labNow);
 
   bool hasEnded(Booking b) =>
       !now.isBefore(LabTime.moment(b.date, b.endMinute));
 
   bool hasStarted(Booking b) =>
       !now.isBefore(LabTime.moment(b.date, b.startMinute));
-
-  /// Someone may book over [b]: nobody came for 30 minutes and nobody is in
-  /// now. An offline board could have an arrival still to report, so never
-  /// while it is offline.
-  bool canTakeOver(Booking b) =>
-      online &&
-      status?.occupied == false &&
-      b.byId != me?.id &&
-      policy.isReleased(b, now);
 
   List<Booking> bookingsOn(DateTime day) {
     final key = LabTime.key(day);
@@ -658,9 +894,14 @@ class LabState extends ChangeNotifier {
   }
 
   /// Bookings that classes like these would sit on top of.
-  List<Booking> bookingsUnder(Map<int, List<ScheduleEntry>> classes) => [
+  /// Bookings the weekly [classes] would sit on; with [within], only on the
+  /// days of that semester.
+  List<Booking> bookingsUnder(
+    Map<int, List<ScheduleEntry>> classes, {
+    Semester? within,
+  }) => [
     for (final b in bookings)
-      if (!hasEnded(b))
+      if (!hasEnded(b) && (within == null || within.covers(b.date)))
         if ((classes[b.day.weekday - 1] ?? const <ScheduleEntry>[]).any((e) {
           final start = TimetableCsv.minutesOf(e.startTime);
           final end = TimetableCsv.minutesOf(e.endTime);
@@ -674,7 +915,7 @@ class LabState extends ChangeNotifier {
 
   /// The last day this person may book.
   DateTime get lastBookableDay =>
-      LabTime.day(labNow).add(const Duration(days: BookingPolicy.daysAhead));
+      LabTime.day(labNow).add(Duration(days: settings.bookAheadDays));
 
   /// What can still be booked on [day], on the half hour.
   List<TimeRange> freeTimesOn(DateTime day) {
@@ -683,12 +924,11 @@ class LabState extends ChangeNotifier {
     final theDay = LabTime.day(day);
     if (theDay.isBefore(today)) return const [];
     if (!isAdmin && theDay.isAfter(lastBookableDay)) return const [];
+    if (closedReason(theDay) != null) return const [];
 
-    final released = bookingsOn(day).where(canTakeOver).toList();
     final busy = <TimeRange>[
       for (final s in _classesOn(day)) (start: s.start, end: s.end),
-      for (final b in bookingsOn(day))
-        if (!released.contains(b)) (start: b.startMinute, end: b.endMinute),
+      for (final b in bookingsOn(day)) (start: b.startMinute, end: b.endMinute),
     ];
     var from = settings.openFromMinute;
     if (theDay == today) {
@@ -696,15 +936,6 @@ class LabState extends ChangeNotifier {
       if (minute + 1 > from) from = minute + 1;
     }
     from = ((from + 29) ~/ 30) * 30;
-    if (theDay == today) {
-      // What an absent person left can be taken from the half hour running.
-      final slot = _currentSlotStart;
-      final left = released.any(
-        (b) => b.startMinute <= slot && slot < b.endMinute,
-      );
-      final clear = !busy.any((r) => r.start < slot + 30 && slot < r.end);
-      if (left && clear && slot >= settings.openFromMinute) from = slot;
-    }
     if (from >= settings.openToMinute) return const [];
     final free = freeTimes(
       busy: busy,
@@ -722,21 +953,14 @@ class LabState extends ChangeNotifier {
       policy.countedSlots(LabTime.key(day), userId).length *
       Booking.slotMinutes;
 
-  /// Over the daily limit, or after too many no-shows. An administrator
-  /// never asks themselves.
+  /// Over the daily limit. An administrator never asks themselves.
   bool needsApproval(DateTime day, int start, int end) {
     final user = me;
     if (user == null || user.role.isAdmin) return false;
-    if (approvalNeededUntil(user.id) != null) return true;
     final limit = settings.bookingLimitMinutes;
     if (limit <= 0) return false;
     return bookedMinutes(day, user.id) + end - start > limit;
   }
-
-  List<Booking> _replacedBy(Booking booking) => [
-    for (final b in bookingsOn(booking.day))
-      if (_sameTime(b, booking) && canTakeOver(b)) b,
-  ];
 
   bool _fits(DateTime day, int start, int end) => freeTimesOn(day).any(
     (free) =>
@@ -747,8 +971,33 @@ class LabState extends ChangeNotifier {
         end <= free.end,
   );
 
+  /// The booking, or request still waiting, that [userId] has not finished
+  /// yet. One at a time: a new one only once it is over or cancelled, so
+  /// nobody can line up booking after booking.
+  Booking? openBookingOf(String userId) {
+    final open =
+        [
+          for (final b in bookings)
+            if (b.byId == userId && !hasEnded(b)) b,
+          for (final r in bookingRequests)
+            if (r.isWaiting && r.booking.byId == userId && !hasEnded(r.booking))
+              r.booking,
+        ]..sort((a, b) {
+          final byDate = a.date.compareTo(b.date);
+          return byDate != 0 ? byDate : a.startMinute.compareTo(b.startMinute);
+        });
+    return open.isEmpty ? null : open.first;
+  }
+
+  /// Why [open] stops a new booking.
+  static String oneAtATime(Booking open) =>
+      'You already have a booking: ${LabTime.date(open.day)}, '
+      '${LabTime.clock(open.startMinute)} to ${LabTime.clock(open.endMinute)}. '
+      'One at a time: use it or cancel it, then book again.';
+
   /// Books at once up to the daily limit, and asks an administrator above
-  /// it. The database refuses an overlap.
+  /// it. The database refuses an overlap. Anyone but an administrator has
+  /// one booking at a time.
   Future<String?> book({
     required DateTime day,
     required int start,
@@ -757,6 +1006,10 @@ class LabState extends ChangeNotifier {
   }) {
     final user = me;
     if (user == null) return _refuse();
+    if (!user.role.isAdmin) {
+      final open = openBookingOf(user.id);
+      if (open != null) return Future.value(oneAtATime(open));
+    }
     final text = purpose.trim();
     if (text.isEmpty) return Future.value('Say what the lab is for.');
     if (text.length > 80) return Future.value('Keep it under 80 characters.');
@@ -786,12 +1039,10 @@ class LabState extends ChangeNotifier {
       return _save((b) => b.requestBooking(booking));
     }
     final limit = settings.bookingLimitMinutes;
-    final replacing = _replacedBy(booking);
     return _save(
       (b) => b.createBooking(
         booking,
         limitMinutes: user.role.isAdmin || limit <= 0 ? null : limit,
-        replacing: replacing,
       ),
     );
   }
@@ -888,8 +1139,7 @@ class LabState extends ChangeNotifier {
         'Someone asked first. Approve or decline theirs first.',
       );
     }
-    final replacing = _replacedBy(request.booking);
-    return _save((b) => b.approveBooking(request, me!, replacing: replacing));
+    return _save((b) => b.approveBooking(request, me!));
   }
 
   Future<String?> declineBooking(BookingRequest request) {
@@ -922,72 +1172,71 @@ class LabState extends ChangeNotifier {
                 : booking.startMinute,
           )
         : booking;
-    return _save((b) => b.cancelBooking(booking, removed, me!, text));
-  }
-
-  bool canGive(Booking b) => isAdmin && !hasEnded(b);
-
-  /// Where a handover may begin: never in a half hour that is over, but the
-  /// one running counts, since it is urgent.
-  List<int> giveStarts(Booking b) {
-    var from = b.startMinute;
-    if (_isToday(b.date) && _currentSlotStart > from) from = _currentSlotStart;
-    return [for (var m = from; m < b.endMinute; m += Booking.slotMinutes) m];
-  }
-
-  /// An administrator gives all or part of a booking to a lecturer. No limit
-  /// applies.
-  Future<String?> giveBooking(
-    Booking booking, {
-    required LabUser to,
-    required int start,
-    required int end,
-    required String reason,
-  }) {
-    if (!canGive(booking)) return _refuse();
-    if (to.role != UserRole.viewer || to.id == booking.byId) {
-      return Future.value('Pick another person who is a lecturer.');
-    }
-    final text = reason.trim();
-    if (text.isEmpty) return Future.value('Say why, so the student knows.');
-    if (text.length > 80) return Future.value('Keep it under 80 characters.');
-    if (!giveStarts(booking).contains(start) ||
-        end <= start ||
-        end > booking.endMinute ||
-        end % Booking.slotMinutes != 0) {
-      return Future.value('That time is not part of this booking any more.');
-    }
-    final gift = Booking(
-      id: _newBookingId(),
-      date: booking.date,
-      startMinute: start,
-      endMinute: end,
-      purpose: text,
-      byId: to.id,
-      byName: to.name,
-    );
-    // The rest is a new booking: the board must not call its owner absent
-    // from a time that was given away.
-    final tail = end < booking.endMinute
-        ? booking.part(id: _newBookingId(), start: end)
-        : null;
+    final notice = booking.byId == me!.id
+        ? null
+        : noticeFor(booking, removed, text);
     return _save(
-      (b) => b.giveBooking(
-        original: booking,
-        gift: gift,
-        tail: tail,
-        by: me!,
-        reason: text,
-      ),
+      (b) => b.cancelBooking(booking, removed, me!, text, notice: notice),
     );
   }
 
-  Future<String?> excuseBooking(BookingRecord record) {
-    if (!isAdmin) return _refuse();
-    if (record.excusedBy != null) {
-      return Future.value('It has already been excused.');
+  /// The person whose booking it is, when this phone knows them.
+  LabUser? ownerOf(Booking booking) {
+    for (final u in users) {
+      if (u.id == booking.byId) return u;
     }
-    return _save((b) => b.excuseBooking(record, me!));
+    return null;
+  }
+
+  /// Whether the board can tell [booking]'s owner when it is cancelled.
+  bool canNotifyOwner(Booking booking) {
+    final u = ownerOf(booking);
+    return u != null &&
+        (NotifyList.cleanEmail(u.email) != null ||
+            NotifyList.cleanPhone(u.phone) != null);
+  }
+
+  /// The email and WhatsApp message telling the owner that an administrator
+  /// cancelled [removed] of [booking], and why; null without a way to reach
+  /// them.
+  PersonNotice? noticeFor(Booking booking, Booking removed, String reason) {
+    final u = ownerOf(booking);
+    if (u == null) return null;
+    final email = NotifyList.cleanEmail(u.email) ?? '';
+    final phone = NotifyList.cleanPhone(u.phone) ?? '';
+    if (email.isEmpty && phone.isEmpty) return null;
+    final when =
+        '${LabTime.date(booking.day)}, ${LabTime.clock(removed.startMinute)} '
+        'to ${LabTime.clock(removed.endMinute)}';
+    var text =
+        'Your booking of ${settings.title} on $when ("${booking.purpose}") '
+        'was cancelled by ${me!.name}. Reason: $reason. These hours do not '
+        'count against you. Open the Laboratory System app to book another time.';
+    if (text.length > PersonNotice.maxText) {
+      text = '${text.substring(0, PersonNotice.maxText - 3)}...';
+    }
+    return PersonNotice(
+      id: 'c-${booking.id}-${removed.startMinute}',
+      email: email,
+      phone: phone,
+      subject: 'Booking cancelled: ${settings.title}',
+      text: text,
+    );
+  }
+
+  /// Bookings of [userId]'s that somebody else cancelled, from the last
+  /// week, the newest first: the app shows each once.
+  List<(BookingRecord, BookingChange)> cancelledForMe(String userId) {
+    final since = LabTime.key(
+      LabTime.day(labNow).subtract(const Duration(days: 7)),
+    );
+    return [
+      for (final r in bookingRecords)
+        if (r.booking.byId == userId && r.booking.date.compareTo(since) >= 0)
+          for (final c in r.changes)
+            if (c.kind == ChangeKind.cancelled && c.byName != r.booking.byName)
+              (r, c),
+    ]..sort((a, b) => b.$1.booking.date.compareTo(a.$1.booking.date));
   }
 
   // --- Settings -------------------------------------------------------------
@@ -1044,20 +1293,36 @@ class LabState extends ChangeNotifier {
     );
   }
 
-  Future<String?> markFixed(HealthItem item) {
-    if (!isStaff) return _refuse();
-    return _save((b) => b.markFixed(item.id, me!));
+  Future<String?> markFixed(
+    HealthItem item, {
+    String note = '',
+    Uint8List? photoPng,
+  }) {
+    if (!canFixProblems) return _refuse();
+    final text = note.trim();
+    if (text.length > 300) return Future.value('Keep it under 300 characters.');
+    return _save(
+      (b) => b.markFixed(item.id, me!, note: text, photoPng: photoPng),
+    );
   }
 
-  // --- Attendance -----------------------------------------------------------
+  /// Only an administrator removes a record, for example a false report.
+  bool get canDeleteProblems => isAdmin;
 
-  List<AttendanceItem> attendance = const [];
-
-  void applyAttendance(List<AttendanceItem> next) {
-    attendance = next;
-    _policy = null;
-    notifyListeners();
+  Future<String?> deleteProblem(HealthItem item) {
+    if (!canDeleteProblems) return _refuse();
+    return _save((b) => b.deleteProblem(item.id));
   }
+
+  // --- Outputs ---------------------------------------------------------------
+
+  /// Whether this person may switch [device] now. Cooling stays off while an
+  /// alarm is at High.
+  bool canSwitch(EquipmentItem device, SlotStatus? slot) =>
+      isStaff &&
+      slot != null &&
+      (device.isLight || !(safety?.isHigh ?? false)) &&
+      commandState('slot${device.slot}') != CommandState.waiting;
 
   // --- People ---------------------------------------------------------------
 
@@ -1068,18 +1333,94 @@ class LabState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Lecturers named in [classes] with no account by that name: they could
+  /// not cancel their own classes. Administrators count as having one.
+  List<String> lecturersWithoutAccount(Map<int, List<ScheduleEntry>> classes) {
+    final known = [
+      for (final u in users)
+        if (u.role == UserRole.viewer || u.role == UserRole.administrator)
+          u.name,
+    ];
+    final missing = <String>[];
+    for (final day in classes.values) {
+      for (final e in day) {
+        final name = e.lecturer.trim();
+        if (name.isEmpty) continue;
+        if (known.any((k) => sameName(k, name))) continue;
+        if (missing.any((m) => sameName(m, name))) continue;
+        missing.add(name);
+      }
+    }
+    return missing;
+  }
+
   /// Who can be picked as a class's lecturer.
   List<LabUser> get teachingStaff => [
     for (final user in users)
       if (user.role == UserRole.viewer) user,
   ];
 
+  /// Saves a profile. A phone number must be a Malaysian mobile number, and
+  /// is kept as digits with the country code, the way WhatsApp needs it.
   Future<String?> saveUser(LabUser user) {
     if (!isAdmin) return _refuse();
     if (user.id == me!.id && user.role != me!.role) {
       return Future.value('Another administrator must change your role.');
     }
-    return _save((b) => b.saveUser(user));
+    var saved = user;
+    if (user.phone.trim().isNotEmpty) {
+      final phone = NotifyList.cleanPhone(user.phone);
+      if (phone == null) return Future.value(NotifyList.phoneHint);
+      saved = user.copyWith(phone: phone);
+    }
+    return _save((b) => b.saveUser(saved));
+  }
+
+  /// Everybody's profile photo, by user id.
+  Map<String, Uint8List> avatars = const {};
+
+  void applyAvatars(Map<String, Uint8List> next) {
+    avatars = next;
+    notifyListeners();
+  }
+
+  /// Anyone changes their own phone number: a Malaysian mobile number, or
+  /// none. Kept as digits with the country code.
+  /// Remembers on the account that these cancellations were shown.
+  Future<String?> markNoticesSeen(Iterable<String> keys) {
+    final user = me;
+    if (user == null) return _refuse();
+    final all = {...user.seenNotices, ...keys}.toList();
+    final kept = all.length > 50 ? all.sublist(all.length - 50) : all;
+    return _save((b) => b.saveSeenNotices(user.id, kept));
+  }
+
+  /// An administrator changes their own name.
+  Future<String?> saveMyName(String text) {
+    final user = me;
+    if (user == null || !isAdmin) return _refuse();
+    final name = text.trim();
+    if (name.isEmpty) return Future.value('Enter a name.');
+    if (name.length > 60) return Future.value('Keep it under 60 characters.');
+    return _save((b) => b.saveUser(user.copyWith(name: name)));
+  }
+
+  Future<String?> saveMyPhone(String text) {
+    final user = me;
+    if (user == null) return _refuse();
+    final phone = text.trim().isEmpty ? '' : NotifyList.cleanPhone(text);
+    if (phone == null) return Future.value(NotifyList.phoneHint);
+    return _save((b) => b.saveMyPhone(user.id, phone));
+  }
+
+  /// Anyone changes their own profile photo (small, already sized down).
+  Future<String?> saveMyPhoto(Uint8List jpeg) {
+    final user = me;
+    if (user == null) return _refuse();
+    if (jpeg.length > 150000) {
+      return Future.value('That picture is too big. Choose another.');
+    }
+    return _save((b) => b.saveMyPhoto(user.id, jpeg));
   }
 
   Future<String?> removeUser(LabUser user) {
@@ -1132,6 +1473,7 @@ enum AttentionKind {
   noData,
   unknown,
   suspected,
+  paused,
   fault,
   warmingUp,
   health,

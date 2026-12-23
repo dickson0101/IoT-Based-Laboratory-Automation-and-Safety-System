@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../logic/lab_time.dart';
 import '../models/lab_models.dart';
 import '../models/lab_status.dart';
 import '../state/lab_state.dart';
@@ -24,14 +25,15 @@ class DevicesScreen extends StatelessWidget {
 
     final explanation = !known
         ? 'The board is offline. Devices cannot be switched from here.'
-        : lab.safety!.isAlarm
-        ? 'Alarm: cooling stays off until the room is checked. Lights can '
-              'still be switched.'
+        : lab.safety!.isHigh
+        ? 'High alarm: cooling stays off until a technician closes it. '
+              'Lights can still be switched.'
         : manual
         ? 'Switched by hand. They return to automatic after the room has '
               'been empty for ${lab.settings.vacancyMinutes} minutes.'
         : 'Automatic: lights come on when someone is in. Cooling runs only '
-              'for a class or booking, and starts before it.';
+              'for a class or booking, and starts before it. Both go off '
+              'after ${lab.settings.vacancyMinutes} minutes with nobody in.';
 
     return Scaffold(
       appBar: AppBar(title: const Text('Lights and cooling')),
@@ -77,7 +79,7 @@ class DevicesScreen extends StatelessWidget {
             if (!lab.isStaff) ...[
               const SizedBox(height: 16),
               const Hint(
-                'Only staff can switch from the app. The buttons on the lab '
+                'Only an administrator can switch from the app. The buttons on the lab '
                 'panel work for anyone in the room.',
               ),
             ],
@@ -109,6 +111,8 @@ class _DeviceRow extends StatelessWidget {
     final detail = switch (request) {
       CommandState.waiting => 'Waiting for the board',
       _ when state == null => 'State unknown',
+      _ when state.heldUntil != null && state.heldUntil!.isAfter(lab.now) =>
+        'On, kept on until ${LabTime.clockAt(state.heldUntil!)}',
       _ => '${on ? 'On' : 'Off'}, ${state.reason.plain}',
     };
     final problem = switch (request) {
@@ -116,12 +120,7 @@ class _DeviceRow extends StatelessWidget {
       CommandState.noAnswer => 'The board did not answer.',
       _ => null,
     };
-    final heldOff = !device.isLight && (lab.safety?.isAlarm ?? false);
-    final canSwitch =
-        lab.isStaff &&
-        state != null &&
-        !heldOff &&
-        request != CommandState.waiting;
+    final canSwitch = lab.canSwitch(device, state);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
@@ -161,17 +160,83 @@ class _DeviceRow extends StatelessWidget {
                 ),
             ],
           ),
-          if (canSwitch && state.manual)
+          if (canSwitch && (state!.manual || device.isLight))
             Padding(
               padding: const EdgeInsets.only(left: 26),
-              child: TextButton(
-                onPressed: () =>
-                    runAction(context, lab.setSlotAutomatic(device.slot)),
-                child: const Text('Back to automatic'),
+              child: Wrap(
+                spacing: 4,
+                children: [
+                  if (device.isLight)
+                    TextButton.icon(
+                      onPressed: () => showKeepOn(context, device),
+                      icon: const Icon(Icons.timer_outlined, size: 18),
+                      label: const Text('Keep on…'),
+                    ),
+                  if (state.manual)
+                    TextButton(
+                      onPressed: () =>
+                          runAction(context, lab.setSlotAutomatic(device.slot)),
+                      child: const Text('Back to automatic'),
+                    ),
+                ],
               ),
             ),
         ],
       ),
     );
   }
+}
+
+/// Keep a light on for a while, even when the sensors stop seeing anyone
+/// (someone working still). After that it is automatic again.
+Future<void> showKeepOn(BuildContext context, EquipmentItem device) async {
+  final lab = LabScope.of(context);
+  final minutes = await showModalBottomSheet<int>(
+    context: context,
+    showDragHandle: true,
+    builder: (sheetContext) => SafeArea(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+            child: Text(
+              'Keep ${device.name} on',
+              style: Theme.of(sheetContext).textTheme.titleLarge,
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Hint(
+              'It stays on even if nobody is seen, then goes back to '
+              'automatic.',
+            ),
+          ),
+          for (final (m, label) in const [
+            (30, '30 minutes'),
+            (60, '1 hour'),
+            (120, '2 hours'),
+            (240, '4 hours'),
+            (480, '8 hours'),
+          ])
+            ListTile(
+              leading: const Icon(Icons.timer_outlined),
+              title: Text(label),
+              subtitle: Text(
+                'Until ${LabTime.clockAt(lab.now.add(Duration(minutes: m)))}',
+              ),
+              onTap: () => Navigator.of(sheetContext).pop(m),
+            ),
+          const SizedBox(height: 8),
+        ],
+      ),
+    ),
+  );
+  if (minutes == null || !context.mounted) return;
+  await runAction(
+    context,
+    lab.switchSlot(device.slot, on: true, holdMinutes: minutes),
+    done: 'Kept on.',
+  );
 }

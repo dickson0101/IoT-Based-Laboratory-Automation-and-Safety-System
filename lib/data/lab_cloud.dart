@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 
 import '../logic/lab_time.dart';
@@ -8,6 +9,7 @@ import '../models/booking.dart';
 import '../models/lab_models.dart';
 import '../models/lab_records.dart';
 import '../models/lab_status.dart';
+import '../models/semester.dart';
 import '../state/lab_state.dart';
 import 'lab_backend.dart';
 
@@ -104,6 +106,7 @@ class LabCloud implements LabBackend {
             // What the old role could see must not stay for the new one.
             if (changed && _role != null) _state.clear();
             _state.applyAccount(AccountState.ready, user);
+            _syncSignInEmail(uid, user);
             if (changed) {
               _stopData();
               _role = user.role;
@@ -204,13 +207,31 @@ class LabCloud implements LabBackend {
       (snapshot) => _state.applySettings(_settings(snapshot.data())),
     );
 
+    _listen('semesters', () => _lab.collection('semesters').snapshots(), (
+      snapshot,
+    ) {
+      if (snapshot.docs.isEmpty && snapshot.metadata.isFromCache) return;
+      final list = [
+        for (final doc in snapshot.docs) ?_semester(doc.id, doc.data()),
+      ];
+      _state.applySemesters(list);
+      if (list.isEmpty && role.isAdmin) _moveOldTimetable();
+    });
+
     _listen(
-      'timetable',
-      () => _lab.collection('timetable').doc('week').snapshots(),
-      (snapshot) {
-        if (!snapshot.exists && snapshot.metadata.isFromCache) return;
-        _state.applySchedule(_week(snapshot.data()));
-      },
+      'holidays',
+      () => _lab.collection('holidays').snapshots(),
+      (snapshot) => _state.applyHolidays([
+        for (final doc in snapshot.docs)
+          if (_text(doc.data()['from']) case final from?)
+            if (_text(doc.data()['to']) case final to?)
+              Holiday(
+                id: doc.id,
+                name: _text(doc.data()['name']) ?? 'Closed',
+                from: from,
+                to: to,
+              ),
+      ]),
     );
 
     // From the start of this week, so the days already shown are complete.
@@ -275,6 +296,14 @@ class LabCloud implements LabBackend {
       LabTime.key(today.subtract(const Duration(days: 46))),
     );
 
+    // Everybody's profile photo: small, and only for people signed in.
+    _listen('photos', () => _db.collection('avatars').snapshots(), (snapshot) {
+      _state.applyAvatars({
+        for (final doc in snapshot.docs)
+          if (doc.data()['jpeg'] case final Blob jpeg) doc.id: jpeg.bytes,
+      });
+    });
+
     if (!role.isStaff) return;
 
     _listen('people', () => _db.collection('users').snapshots(), (snapshot) {
@@ -300,17 +329,6 @@ class LabCloud implements LabBackend {
   }
 
   void _listenToBookingHistory(UserRole role, String since) {
-    // Everybody needs it: it says which bookings have been let go.
-    _listen(
-      'attendance',
-      () => _lab
-          .collection('attendance')
-          .where('date', isGreaterThanOrEqualTo: since)
-          .snapshots(),
-      (snapshot) => _state.applyAttendance([
-        for (final doc in snapshot.docs) ?_attendance(doc.id, doc.data()),
-      ]),
-    );
     final all = _lab.collection('bookingRecords');
     final query = role.isStaff
         ? all.where('date', isGreaterThanOrEqualTo: since)
@@ -331,13 +349,15 @@ class LabCloud implements LabBackend {
     _events = const [];
     _oldRecords = const [];
     void publish() => _state.applyAlerts([..._events, ..._oldRecords]);
+    // Administrators and staff see the whole history; students the latest.
+    final all = role != UserRole.student;
 
     _listen(
       'alerts',
       () => _lab
           .collection('alerts')
           .orderBy('occurredAt', descending: true)
-          .limit(role.isStaff ? 50 : 5)
+          .limit(all ? 50 : 5)
           .snapshots(),
       (snapshot) {
         _events = [
@@ -346,7 +366,7 @@ class LabCloud implements LabBackend {
         publish();
       },
     );
-    if (!role.isStaff) return;
+    if (!all) return;
     // Records from before v2.1 have createdAt instead of occurredAt.
     _listen(
       'old alerts',
@@ -376,6 +396,11 @@ class LabCloud implements LabBackend {
       email: _text(d['email']) ?? '',
       role: role,
       phone: _text(d['phone']) ?? '',
+      seenNotices: {
+        if (d['seenNotices'] case final List<dynamic> seen)
+          for (final key in seen)
+            if (key is String) key,
+      },
     );
   }
 
@@ -405,8 +430,17 @@ class LabCloud implements LabBackend {
       openToMinute: _int(d['openToMinute']) ?? fallback.openToMinute,
       semesterFrom: _text(d['semesterFrom']),
       semesterTo: _text(d['semesterTo']),
+      closedWeekdays: {
+        if (d['closedWeekdays'] case final List<dynamic> days)
+          for (final day in days)
+            if (day is int && day >= 0 && day <= 6) day,
+      },
       bookingLimitMinutes:
           _int(d['bookingLimitMinutes']) ?? fallback.bookingLimitMinutes,
+      bookAheadDays: switch (_int(d['bookAheadDays'])) {
+        final int days when days >= 1 && days <= 30 => days,
+        _ => fallback.bookAheadDays,
+      },
       // Shown as the board will use it: kept within its limits.
       smokeAlarmMv: (_int(d['smokeAlarmMv']) ?? fallback.smokeAlarmMv).clamp(
         LabSettings.smokeAlarmMinMv,
@@ -416,6 +450,23 @@ class LabCloud implements LabBackend {
         LabSettings.heatAlarmMinC,
         LabSettings.heatAlarmMaxC,
       ),
+      gasRiseMv: (_int(d['gasRiseMv']) ?? fallback.gasRiseMv).clamp(
+        LabSettings.gasRiseMinMv,
+        LabSettings.gasRiseMaxMv,
+      ),
+    );
+  }
+
+  static Semester? _semester(String id, Map<String, dynamic> d) {
+    final from = _text(d['from']);
+    final to = _text(d['to']);
+    if (from == null || to == null) return null;
+    return Semester(
+      id: id,
+      name: _text(d['name']) ?? 'Semester',
+      from: from,
+      to: to,
+      week: _week(d),
     );
   }
 
@@ -442,6 +493,7 @@ class LabCloud implements LabBackend {
           group: _text(item['group']),
           enrolled: _int(item['enrolled']),
           code: _text(item['code']),
+          weeks: WeekPattern.parse(_text(item['weeks'])),
         ),
       );
     }
@@ -463,34 +515,8 @@ class LabCloud implements LabBackend {
     );
   }
 
-  static BookingRequest? _bookingRequest(String id, Map<String, dynamic> d) {
-    final date = _text(d['date']);
-    final start = _int(d['start']);
-    final end = _int(d['end']);
-    final byId = _text(d['byId']);
-    final state = RequestState.values.asNameMap()[d['status']];
-    if (date == null || DateTime.tryParse(date) == null) return null;
-    if (start == null || end == null || byId == null || state == null) {
-      return null;
-    }
-    if (start < 0 || end > 24 * 60 || end <= start) return null;
-    return BookingRequest(
-      state: state,
-      // The rules make this the server's time, and nobody can change it.
-      requestedAt: _date(d['createdAt']),
-      booking: Booking(
-        id: id,
-        date: date,
-        startMinute: start,
-        endMinute: end,
-        purpose: _text(d['purpose']) ?? '',
-        byId: byId,
-        byName: _text(d['byName']) ?? '',
-      ),
-    );
-  }
-
-  static BookingRecord? _bookingRecord(String id, Map<String, dynamic> d) {
+  /// The booking a request or a record holds, or null when it makes no sense.
+  static Booking? _booking(String id, Map<String, dynamic> d) {
     final date = _text(d['date']);
     final start = _int(d['start']);
     final end = _int(d['end']);
@@ -498,23 +524,51 @@ class LabCloud implements LabBackend {
     if (date == null || DateTime.tryParse(date) == null) return null;
     if (start == null || end == null || byId == null) return null;
     if (start < 0 || end > 24 * 60 || end <= start) return null;
+    return Booking(
+      id: id,
+      date: date,
+      startMinute: start,
+      endMinute: end,
+      purpose: _text(d['purpose']) ?? '',
+      byId: byId,
+      byName: _text(d['byName']) ?? '',
+    );
+  }
+
+  static BookingRequest? _bookingRequest(String id, Map<String, dynamic> d) {
+    final booking = _booking(id, d);
+    final state = RequestState.values.asNameMap()[d['status']];
+    if (booking == null || state == null) return null;
+    return BookingRequest(
+      state: state,
+      // The rules make this the server's time, and nobody can change it.
+      requestedAt: _date(d['createdAt']),
+      booking: booking,
+    );
+  }
+
+  static BookingRecord? _bookingRecord(String id, Map<String, dynamic> d) {
+    final booking = _booking(id, d);
+    if (booking == null) return null;
     return BookingRecord(
       excusedBy: _text(d['excusedBy']),
       changes: [
         if (d['changes'] case final List<dynamic> list)
           for (final item in list) ?_change(item),
       ],
-      booking: Booking(
-        id: id,
-        date: date,
-        startMinute: start,
-        endMinute: end,
-        purpose: _text(d['purpose']) ?? '',
-        byId: byId,
-        byName: _text(d['byName']) ?? '',
-      ),
+      booking: booking,
     );
   }
+
+  /// A booking as it is stored; [_booking] reads it back.
+  static Map<String, Object> _bookingFields(Booking booking) => {
+    'date': booking.date,
+    'start': booking.startMinute,
+    'end': booking.endMinute,
+    'purpose': booking.purpose,
+    'byId': booking.byId,
+    'byName': booking.byName,
+  };
 
   static BookingChange? _change(Object? raw) {
     if (raw is! Map) return null;
@@ -544,24 +598,9 @@ class LabCloud implements LabBackend {
     byName: _text(d['byName']),
     fixedBy: _text(d['fixedBy']),
     hasPhoto: d['hasPhoto'] == true,
+    fixNote: _text(d['fixNote']),
+    hasFixPhoto: d['hasFixPhoto'] == true,
   );
-
-  static AttendanceItem? _attendance(String id, Map<String, dynamic> d) {
-    final date = _text(d['date']);
-    if (date == null) return null;
-    return AttendanceItem(
-      id: id,
-      title: _text(d['title']) ?? '',
-      date: date,
-      start: _int(d['start']) ?? 0,
-      end: _int(d['end']) ?? 0,
-      sessionId: _text(d['sessionId']) ?? '',
-      result:
-          AttendanceResult.values.asNameMap()[d['result']] ??
-          AttendanceResult.noShow,
-      demo: d['demo'] == true,
-    );
-  }
 
   static AlertItem? _alert(String id, Map<String, dynamic> d) {
     final legacy = d['schema'] != 2;
@@ -587,6 +626,9 @@ class LabCloud implements LabBackend {
       temperatureC: temperature is num ? temperature.toDouble() : null,
       outcome: CheckOutcome.fromCode(d['outcome']),
       checkedBy: _text(d['checkedBy']),
+      checkedHow: _text(d['checkedHow']),
+      level: GasLevel.values.asNameMap()[d['level']],
+      raisedBy: _text(d['raisedBy']),
       acknowledged: d['acknowledged'] == true,
       acknowledgedBy: _text(d['acknowledgedBy']),
       acknowledgedAt: _date(d['acknowledgedAt']),
@@ -598,6 +640,14 @@ class LabCloud implements LabBackend {
       },
       whatsappResult: switch (d['notify']) {
         final Map<String, dynamic> n => _text(n['whatsapp']),
+        _ => null,
+      },
+      emailWhy: switch (d['notify']) {
+        final Map<String, dynamic> n => _text(n['emailWhy']),
+        _ => null,
+      },
+      whatsappWhy: switch (d['notify']) {
+        final Map<String, dynamic> n => _text(n['whatsappWhy']),
         _ => null,
       },
     );
@@ -668,34 +718,112 @@ class LabCloud implements LabBackend {
     tx.update(_lab.collection('alerts').doc(id), {'report': text});
   });
 
+  static List<Map<String, Object?>> _entries(
+    Map<int, List<ScheduleEntry>> week,
+  ) => [
+    for (final day in week.entries)
+      for (final e in day.value)
+        {
+          'day': day.key,
+          'id': e.id,
+          'subject': e.subject,
+          'start': e.startTime,
+          'end': e.endTime,
+          'lecturer': e.lecturer,
+          'room': e.room,
+          'group': e.group,
+          'enrolled': e.enrolled,
+          'code': e.code,
+          'weeks': e.weeks.code,
+        },
+  ];
+
   @override
   Future<void> editTimetable(
+    String semesterId,
     Map<int, List<ScheduleEntry>> Function(Map<int, List<ScheduleEntry>> week)
     change,
   ) {
-    final doc = _lab.collection('timetable').doc('week');
+    final doc = _lab.collection('semesters').doc(semesterId);
     return _commit((tx) async {
-      final week = change(_week((await tx.get(doc)).data()));
-      tx.set(doc, {
-        'entries': [
-          for (final day in week.entries)
-            for (final e in day.value)
-              {
-                'day': day.key,
-                'id': e.id,
-                'subject': e.subject,
-                'start': e.startTime,
-                'end': e.endTime,
-                'lecturer': e.lecturer,
-                'room': e.room,
-                'group': e.group,
-                'enrolled': e.enrolled,
-                'code': e.code,
-              },
-        ],
+      final snapshot = await tx.get(doc);
+      if (!snapshot.exists) {
+        throw const SaveFailure('That semester was deleted.');
+      }
+      final week = change(_week(snapshot.data()));
+      tx.update(doc, {
+        'entries': _entries(week),
         'updatedAt': FieldValue.serverTimestamp(),
       });
     });
+  }
+
+  @override
+  Future<void> saveSemester(Semester semester) => _commit((tx) async {
+    tx.set(_lab.collection('semesters').doc(semester.id), {
+      'name': semester.name,
+      'from': semester.from,
+      'to': semester.to,
+      'entries': _entries(semester.week),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  });
+
+  @override
+  Future<void> removeSemester(String id) =>
+      _lab.collection('semesters').doc(id).delete();
+
+  @override
+  Future<void> saveHoliday(Holiday h) => _commit((tx) async {
+    tx.set(_lab.collection('holidays').doc(h.id), {
+      'name': h.name,
+      'from': h.from,
+      'to': h.to,
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  });
+
+  @override
+  Future<void> removeHoliday(String id) =>
+      _lab.collection('holidays').doc(id).delete();
+
+  bool _movingOld = false;
+
+  /// Before semesters there was one timetable (timetable/week) and one set
+  /// of semester days in the settings. The first administrator to open
+  /// this version turns them into "Semester 1", once.
+  Future<void> _moveOldTimetable() async {
+    if (_movingOld) return;
+    _movingOld = true;
+    try {
+      final old = await _lab.collection('timetable').doc('week').get();
+      final week = _week(old.data());
+      if (week.values.every((d) => d.isEmpty)) return;
+      // The old semester days, read here: the settings may not be in yet.
+      final s = (await _lab.collection('settings').doc('lab').get()).data();
+      final today = LabTime.day(_state.labNow);
+      final monday = today.subtract(Duration(days: today.weekday - 1));
+      final from = _text(s?['semesterFrom']) ?? LabTime.key(monday);
+      final to =
+          _text(s?['semesterTo']) ??
+          LabTime.key(
+            LabTime.dayOf(from).add(const Duration(days: 7 * 20 - 1)),
+          );
+      await _commit((tx) async {
+        final doc = _lab.collection('semesters').doc('sem-1');
+        if ((await tx.get(doc)).exists) return;
+        tx.set(doc, {
+          'name': 'Semester 1',
+          'from': from,
+          'to': from.compareTo(to) <= 0 ? to : from,
+          'entries': _entries(week),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+      });
+    } catch (error) {
+      debugPrint('Old timetable not moved: $error');
+      _movingOld = false;
+    }
   }
 
   @override
@@ -703,10 +831,27 @@ class LabCloud implements LabBackend {
     String date,
     String entryId,
     String? reason,
-    LabUser by,
-  ) {
+    LabUser by, {
+    String? semesterId,
+  }) {
     final doc = _lab.collection('timetable').doc('cancel-$date');
     return _commit((tx) async {
+      // A lecturer shows the class exactly as the semester keeps it; the
+      // rules compare it with the stored one and its lecturer with them.
+      Map<String, Object?>? proof;
+      if (by.role != UserRole.administrator && semesterId != null) {
+        final entries = (await tx.get(
+          _lab.collection('semesters').doc(semesterId),
+        )).data()?['entries'];
+        if (entries is List) {
+          for (final e in entries) {
+            if (e is Map && e['id'] == entryId) {
+              proof = {'semester': semesterId, 'entry': e};
+              break;
+            }
+          }
+        }
+      }
       final kept = (await tx.get(doc)).data()?['classes'];
       final classes = <String, Object?>{
         if (kept is Map)
@@ -723,6 +868,7 @@ class LabCloud implements LabBackend {
         // What the board reads.
         'ids': classes.keys.toList(),
         'classes': classes,
+        'proof': ?proof,
         'updatedAt': FieldValue.serverTimestamp(),
       });
     });
@@ -771,12 +917,7 @@ class LabCloud implements LabBackend {
   @override
   Future<void> requestBooking(Booking booking) => _commit((tx) async {
     tx.set(_lab.collection('bookingRequests').doc(booking.id), {
-      'date': booking.date,
-      'start': booking.startMinute,
-      'end': booking.endMinute,
-      'purpose': booking.purpose,
-      'byId': booking.byId,
-      'byName': booking.byName,
+      ..._bookingFields(booking),
       'status': RequestState.waiting.name,
       'createdAt': FieldValue.serverTimestamp(),
     });
@@ -818,8 +959,9 @@ class LabCloud implements LabBackend {
     Booking booking,
     Booking removed,
     LabUser by,
-    String reason,
-  ) async {
+    String reason, {
+    PersonNotice? notice,
+  }) async {
     final usage = _usage(booking);
     // The rules can look up only a few documents in one write, so a person
     // gets a long booking's hours back eight half hours at a time.
@@ -842,6 +984,18 @@ class LabCloud implements LabBackend {
       if (counted) {
         tx.update(usage, {'slots': FieldValue.arrayRemove(batches.first)});
       }
+      if (notice != null) {
+        tx.set(_lab.collection('outbox').doc(notice.id), {
+          'kind': 'bookingCancelled',
+          'toEmail': notice.email,
+          'toPhone': notice.phone,
+          'subject': notice.subject,
+          'text': notice.text,
+          'byId': by.id,
+          'status': 'waiting',
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      }
     });
     for (final batch in batches.skip(1)) {
       await _commit((tx) async {
@@ -850,53 +1004,6 @@ class LabCloud implements LabBackend {
       });
     }
   }
-
-  @override
-  Future<void> giveBooking({
-    required Booking original,
-    required Booking gift,
-    required Booking? tail,
-    required LabUser by,
-    required String reason,
-  }) {
-    final affected = original.part(start: gift.startMinute);
-    final usage = _usage(original);
-    return _commit((tx) async {
-      await _checkStillTheirs(tx, original.id, affected);
-      final counted = (await tx.get(usage)).exists;
-      _writeBooking(tx, gift, approvedBy: by.name);
-      if (tail != null) _writeBooking(tx, tail, approvedBy: by.name);
-      tx.update(_record(original.id), {
-        'changes': FieldValue.arrayUnion([
-          _changeData(
-            ChangeKind.moved,
-            gift,
-            by,
-            reason: reason,
-            toName: gift.byName,
-          ),
-          if (tail != null) _changeData(ChangeKind.split, tail, by),
-        ]),
-      });
-      if (counted) {
-        tx.update(usage, {'slots': FieldValue.arrayRemove(gift.slots)});
-      }
-      tx.set(_usage(gift), {
-        'date': gift.date,
-        'byId': gift.byId,
-        'slots': FieldValue.arrayUnion(gift.slots),
-      }, SetOptions(merge: true));
-    });
-  }
-
-  @override
-  Future<void> excuseBooking(BookingRecord record, LabUser by) =>
-      _commit((tx) async {
-        tx.update(_record(record.booking.id), {
-          'excusedBy': by.name,
-          'excusedAt': FieldValue.serverTimestamp(),
-        });
-      });
 
   DocumentReference<Map<String, dynamic>> _record(String id) =>
       _lab.collection('bookingRecords').doc(id);
@@ -964,12 +1071,7 @@ class LabCloud implements LabBackend {
   /// The half hours the board reads, and the record that outlives them.
   void _writeBooking(Transaction tx, Booking booking, {String? approvedBy}) {
     tx.set(_record(booking.id), {
-      'date': booking.date,
-      'start': booking.startMinute,
-      'end': booking.endMinute,
-      'purpose': booking.purpose,
-      'byId': booking.byId,
-      'byName': booking.byName,
+      ..._bookingFields(booking),
       'changes': <Object>[],
       'createdAt': FieldValue.serverTimestamp(),
     });
@@ -999,9 +1101,12 @@ class LabCloud implements LabBackend {
       'openToMinute': s.openToMinute,
       'semesterFrom': s.semesterFrom,
       'semesterTo': s.semesterTo,
+      'closedWeekdays': s.closedWeekdays.toList()..sort(),
       'bookingLimitMinutes': s.bookingLimitMinutes,
+      'bookAheadDays': s.bookAheadDays,
       'smokeAlarmMv': s.smokeAlarmMv,
       'heatAlarmC': s.heatAlarmC,
+      'gasRiseMv': s.gasRiseMv,
     }, SetOptions(merge: true));
   });
 
@@ -1030,6 +1135,41 @@ class LabCloud implements LabBackend {
       'role': user.role.name,
       'phone': user.phone,
     }, SetOptions(merge: true));
+  });
+
+  /// After an administrator changed their sign-in email (and opened the
+  /// link Firebase sent), the profile shows the new one too.
+  void _syncSignInEmail(String uid, LabUser user) {
+    final signedInAs = FirebaseAuth.instance.currentUser?.email;
+    if (user.role != UserRole.administrator ||
+        signedInAs == null ||
+        signedInAs.toLowerCase() == user.email.toLowerCase()) {
+      return;
+    }
+    _db.doc('users/$uid').update({'email': signedInAs}).catchError((
+      Object error,
+    ) {
+      debugPrint('Sign-in email not copied to the profile: $error');
+    });
+  }
+
+  @override
+  Future<void> saveSeenNotices(String uid, List<String> keys) =>
+      _commit((tx) async {
+        tx.update(_db.doc('users/$uid'), {'seenNotices': keys});
+      });
+
+  @override
+  Future<void> saveMyPhone(String uid, String phone) => _commit((tx) async {
+    tx.update(_db.doc('users/$uid'), {'phone': phone});
+  });
+
+  @override
+  Future<void> saveMyPhoto(String uid, Uint8List jpeg) => _commit((tx) async {
+    tx.set(_db.doc('avatars/$uid'), {
+      'jpeg': Blob(jpeg),
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
   });
 
   @override
@@ -1068,21 +1208,45 @@ class LabCloud implements LabBackend {
   }
 
   @override
-  Future<void> markFixed(String id, LabUser by) => _commit((tx) async {
-    tx.update(_lab.collection('health').doc(id), {
+  Future<void> markFixed(
+    String id,
+    LabUser by, {
+    String note = '',
+    Uint8List? photoPng,
+  }) => _commit((tx) async {
+    final doc = _lab.collection('health').doc(id);
+    tx.update(doc, {
       'status': 'fixed',
       'fixedBy': by.name,
       'fixedAt': FieldValue.serverTimestamp(),
+      if (note.isNotEmpty) 'fixNote': note,
+      if (photoPng != null) 'hasFixPhoto': true,
     });
+    if (photoPng != null) {
+      tx.set(doc.collection('photo').doc('after'), {
+        'png': Blob(photoPng),
+        'byId': by.id,
+      });
+    }
   });
 
   @override
-  Future<Uint8List?> loadProblemPhoto(String id) async {
+  Future<void> deleteProblem(String id) async {
+    final doc = _lab.collection('health').doc(id);
+    final batch = _db.batch()
+      ..delete(doc.collection('photo').doc('main'))
+      ..delete(doc.collection('photo').doc('after'))
+      ..delete(doc);
+    await batch.commit();
+  }
+
+  @override
+  Future<Uint8List?> loadProblemPhoto(String id, {bool after = false}) async {
     final snapshot = await _lab
         .collection('health')
         .doc(id)
         .collection('photo')
-        .doc('main')
+        .doc(after ? 'after' : 'main')
         .get();
     final png = snapshot.data()?['png'];
     return png is Blob ? png.bytes : null;

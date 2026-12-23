@@ -1,12 +1,12 @@
 import 'dart:convert';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../data/app_auth.dart';
 import '../data/groq_client.dart';
+import '../data/notify_store.dart';
 import '../data/sheet_file.dart';
 import '../data/timetable_photo_reader.dart';
 import '../logic/people_import.dart';
@@ -14,6 +14,7 @@ import '../models/lab_models.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/action_feedback.dart';
+import '../widgets/file_actions.dart';
 import '../widgets/ui_kit.dart';
 import 'people_import_screen.dart';
 
@@ -71,16 +72,9 @@ class PeopleScreen extends StatelessWidget {
     final messenger = ScaffoldMessenger.of(context);
     final List<PersonRow> rows;
     try {
-      final file = await FilePicker.pickFile(
-        dialogTitle: 'Choose a CSV or Excel file',
-        type: FileType.custom,
-        allowedExtensions: const ['csv', 'xlsx'],
-      );
+      final file = await pickSheetFile('Choose a CSV or Excel file');
       if (file == null) return;
-      final bytes = await file.readAsBytes();
-      rows = PeopleImport.fromTable(
-        readSheet(bytes, excel: file.name.toLowerCase().endsWith('.xlsx')),
-      );
+      rows = PeopleImport.fromTable(readSheet(file.bytes, excel: file.excel));
     } catch (error) {
       debugPrint('People file not read: $error');
       showMessage(messenger, 'Could not read the file.');
@@ -99,26 +93,10 @@ class PeopleScreen extends StatelessWidget {
       showMessage(messenger, 'AI is not set up in this app.');
       return;
     }
-    final source = await showModalBottomSheet<ImageSource>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheetContext) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.photo_camera_outlined),
-              title: const Text('Take a photo of the list'),
-              onTap: () => Navigator.of(sheetContext).pop(ImageSource.camera),
-            ),
-            ListTile(
-              leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('Choose a picture or screenshot'),
-              onTap: () => Navigator.of(sheetContext).pop(ImageSource.gallery),
-            ),
-          ],
-        ),
-      ),
+    final source = await choosePhotoSource(
+      context,
+      camera: 'Take a photo of the list',
+      gallery: 'Choose a picture or screenshot',
     );
     if (source == null || !context.mounted) return;
     final picture = await ImagePicker().pickImage(
@@ -127,36 +105,20 @@ class PeopleScreen extends StatelessWidget {
       imageQuality: 90,
     );
     if (picture == null || !context.mounted) return;
-    final navigator = Navigator.of(context);
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const PopScope(
-        canPop: false,
-        child: AlertDialog(
-          content: Row(
-            children: [
-              CircularProgressIndicator(),
-              SizedBox(width: 20),
-              Expanded(child: Text('Reading the list…')),
-            ],
-          ),
-        ),
-      ),
-    );
     List<PersonRow>? rows;
     String? failure;
     try {
-      final layout = await readPhotoLayout(picture.path);
-      rows = PeopleImport.fromAnswer(
-        await GroqClient().askForJson(PeopleImport.prompt(layout)),
-      );
+      rows = await showWaiting(context, 'Reading the list…', () async {
+        final layout = await readPhotoLayout(picture.path);
+        return PeopleImport.fromAnswer(
+          await GroqClient().askForJson(PeopleImport.prompt(layout)),
+        );
+      });
     } on GroqException catch (e) {
       failure = e.message;
     } on FormatException {
       failure = 'The AI answer could not be read. Try again.';
     }
-    navigator.pop();
     if (!context.mounted) return;
     if (rows == null) {
       showMessage(messenger, failure ?? 'The photo could not be read.');
@@ -165,20 +127,13 @@ class PeopleScreen extends StatelessWidget {
     await _check(context, rows);
   }
 
-  Future<void> _template(BuildContext context) async {
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await FilePicker.saveFile(
-        dialogTitle: 'Save template',
-        fileName: 'people-template.csv',
-        bytes: utf8.encode(PeopleImport.template()),
-        mimeType: 'text/csv',
-      );
-    } catch (error) {
-      debugPrint('Template not saved: $error');
-      showMessage(messenger, 'Could not save the file.');
-    }
-  }
+  Future<void> _template(BuildContext context) => saveFileAs(
+    ScaffoldMessenger.of(context),
+    title: 'Save template',
+    name: 'people-template.csv',
+    bytes: utf8.encode(PeopleImport.template()),
+    type: csvType,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -509,7 +464,13 @@ class _UserFormState extends State<_UserForm> {
           TextFormField(
             controller: _phone,
             keyboardType: TextInputType.phone,
-            decoration: const InputDecoration(labelText: 'Phone (optional)'),
+            decoration: const InputDecoration(
+              labelText: 'Malaysian mobile (optional)',
+              hintText: '012-345 6789',
+              prefixIcon: Icon(Icons.phone_android),
+            ),
+            validator: (v) => NotifyList.phoneProblem(v ?? ''),
+            autovalidateMode: AutovalidateMode.onUserInteraction,
           ),
           const SizedBox(height: 14),
           if (isMe)

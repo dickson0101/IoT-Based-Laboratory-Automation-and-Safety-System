@@ -3,7 +3,8 @@
 #include <stdio.h>
 
 #include "../../lib/lab_core/src/lab_automation.h"
-#include "../../lib/lab_core/src/lab_closing.h"
+#include "../../lib/lab_core/src/lab_dht.h"
+#include "../../lib/lab_core/src/lab_monitor.h"
 #include "../../lib/lab_core/src/lab_safety.h"
 #include "../../lib/lab_core/src/lab_schedule.h"
 
@@ -42,7 +43,8 @@ struct Air {
     return events;
   }
   void warm() { feed(180, 550); }
-  void alarm() { warm(); feed(5, 2500); }
+  void alarm() { warm(); feed(36, 1000); }  // Medium: above 900, under 1200
+  void highAlarm() { warm(); feed(36, 2500); }
 };
 
 // --- Safety -----------------------------------------------------------------
@@ -70,49 +72,83 @@ static void shortPuffIsNothing() {
 static void t6SuspectedAfterFiveSeconds() {
   Air a;
   a.warm();
-  CHECK(a.feed(5, 1500) == 0);
-  CHECK(a.feed(1, 1500) == kEventSuspected);
+  CHECK(a.feed(5, 800) == 0);
+  CHECK(a.feed(1, 800) == kEventSuspected);
   CHECK(!a.safety.alarmActive());
 }
 
-static void t6bStrongGasConfirmsDirectly() {
+// 2026-12-22: the level follows the strength of the gas.
+static void strongGasSkipsLow() {
   Air a;
   a.warm();
-  CHECK(a.feed(3, 2500) == 0);
-  const uint16_t e = a.feed(1, 2500);
-  CHECK(e & kEventConfirmed);
-  CHECK(!(e & kEventSuspected));
+  CHECK(a.feed(5, 2500) == 0);
+  CHECK(a.feed(1, 2500) == kEventConfirmed);
+  CHECK(a.safety.level() == GasLevel::Medium);
 }
 
-static void t7ConfirmedAfterThirtyMore() {
+static void strongGasIsHighAfterThirtySeconds() {
   Air a;
   a.warm();
-  a.feed(6, 1500);
-  CHECK(a.feed(29, 1500) == 0);
-  CHECK(a.feed(1, 1500) == kEventConfirmed);
+  a.feed(6, 1300);
+  CHECK(a.feed(24, 1300) == 0);
+  CHECK(a.feed(1, 1300) == kEventEscalated);
+  CHECK(a.safety.level() == GasLevel::High);
+}
+
+static void aDipStartsTheThirtySecondsAgain() {
+  Air a;
+  a.warm();
+  a.feed(25, 1300);
+  a.feed(1, 1000);
+  CHECK(!(a.feed(30, 1300) & kEventEscalated));
+  CHECK(a.feed(1, 1300) & kEventEscalated);
+}
+
+static void demoHighAfterFiveSeconds() {
+  Air a;
+  a.warm();
+  uint16_t events = 0;
+  for (int i = 0; i < 5; i++) events |= a.safety.update(a.now += 1000, 1300, 25, 5000);
+  CHECK(events == 0);
+  events = a.safety.update(a.now += 1000, 1300, 25, 5000);
+  CHECK(events == (kEventConfirmed | kEventEscalated));
+  CHECK(a.safety.level() == GasLevel::High);
+}
+
+// Exactly at a level still belongs to the one below it.
+static void eachLevelStartsAboveItsNumber() {
+  const int mv[] = {700, 701, 900, 901, 1200, 1201};
+  const GasLevel level[] = {GasLevel::None, GasLevel::Low,    GasLevel::Low,
+                            GasLevel::Medium, GasLevel::Medium, GasLevel::High};
+  for (int i = 0; i < 6; i++) {
+    Air a;
+    a.warm();
+    a.feed(60, mv[i]);
+    CHECK(a.safety.level() == level[i]);
+  }
 }
 
 static void suspicionDismissesItself() {
   Air a;
   a.warm();
-  a.feed(6, 1500);
+  a.feed(6, 800);
   CHECK(a.feed(30, 700) == 0);
   CHECK(a.feed(1, 700) == kEventDismissed);
   CHECK(a.safety.state() == SafetyState::Normal);
 }
 
-static void betweenLevelsHoldsSuspicion() {
+static void lowStaysLow() {
   Air a;
   a.warm();
-  a.feed(6, 1500);
-  CHECK(a.feed(120, 1100) == 0);
-  CHECK(a.safety.state() == SafetyState::Suspected);
+  CHECK(a.feed(6, 850) == kEventSuspected);
+  CHECK(a.feed(3600, 850) == 0);
+  CHECK(a.safety.level() == GasLevel::Low);
 }
 
 static void deadSensorDoesNotDismiss() {
   Air a;
   a.warm();
-  a.feed(6, 1500);
+  a.feed(6, 800);
   CHECK(!(a.feed(90, 20) & kEventDismissed));
   CHECK(a.safety.state() == SafetyState::Suspected);
 }
@@ -129,7 +165,7 @@ static void deadSensorDoesNotClearAnAlarm() {
 static void saturatedSensorIsAlarmAndFault() {
   Air a;
   a.warm();
-  const uint16_t e = a.feed(12, 6000);
+  const uint16_t e = a.feed(40, 6000);
   CHECK(e & kEventConfirmed);
   CHECK(e & kEventFaultStarted);
 }
@@ -147,7 +183,7 @@ static void heatNeedsTenSeconds() {
   a.warm();
   CHECK(a.feed(9, 550, 45) == 0);
   CHECK(a.feed(5, 550, 44) == 0);
-  CHECK(a.feed(11, 550, 45) == kEventConfirmed);
+  CHECK(a.feed(11, 550, 45) == (kEventConfirmed | kEventEscalated));  // heat is High
 }
 
 static void oneFailedTemperatureReadDoesNotRestart() {
@@ -170,28 +206,34 @@ static void heatClearsBelowForty() {
 // 2026-11-27: an administrator moves the two levels, within limits.
 static void adminLevelsAreFollowed() {
   Air a;
-  a.safety.setLevels({1500, 40});
+  a.safety.setLevels({1500, 40});  // Low 1000, Medium 1200, High 1500
   a.warm();
-  CHECK(a.feed(10, 1400) == 0);  // below the new smoke level
-  CHECK(a.feed(6, 1600) == kEventSuspected);
+  CHECK(a.feed(10, 1000) == 0);
+  CHECK(a.feed(6, 1100) == kEventSuspected);
+  CHECK(a.feed(6, 1300) == kEventConfirmed);
+  CHECK(a.feed(60, 1500) == 0);
+  CHECK(a.feed(31, 1600) == kEventEscalated);
   Air h;
   h.safety.setLevels({1500, 40});
   h.warm();
-  CHECK(h.feed(11, 550, 41) == kEventConfirmed);
+  CHECK(h.feed(11, 550, 41) == (kEventConfirmed | kEventEscalated));
   CHECK(!(h.feed(61, 550, 36) & kEventCleared));  // must cool below 35
   CHECK(h.feed(61, 550, 34) & kEventCleared);
 }
 
 static void levelsCannotSwitchAlarmsOff() {
   const AlarmLevels high = clampLevels({30000, 99});
-  CHECK(high.smokeMv == kSmokeLevelMaxMv && high.heatC == kHeatLevelMaxC);
+  CHECK(high.gasHighMv == kGasHighMaxMv && high.heatC == kHeatLevelMaxC);
   const AlarmLevels low = clampLevels({0, 0});
-  CHECK(low.smokeMv == kSmokeLevelMinMv && low.heatC == kHeatLevelMinC);
+  CHECK(low.gasHighMv == kGasHighMinMv && low.heatC == kHeatLevelMinC);
   Air a;
   a.safety.setLevels({30000, 99});
   a.warm();
-  CHECK(a.feed(6, 2100) & kEventSuspected);  // 2000 mV is the highest level
-  CHECK(a.feed(11, 550, 51) & kEventConfirmed);
+  CHECK(a.feed(31, 4100) & kEventEscalated);  // 4000 mV is the highest level
+  Air h;
+  h.safety.setLevels({30000, 99});
+  h.warm();
+  CHECK(h.feed(11, 550, 51) & kEventConfirmed);
 }
 
 static void heatAlarmDoesNotNeedTheSmokeSensor() {
@@ -212,36 +254,166 @@ static void secondCauseMustClearToo() {
 
 static void clearingTakesSixtySeconds() {
   Air a;
-  a.alarm();
+  a.highAlarm();
   CHECK(a.feed(60, 700) == 0);
   CHECK(a.feed(1, 700) == kEventCleared);
   CHECK(a.safety.alarmActive());
 }
 
-static void t8CannotCheckWhileHigh() {
+// 2026-12-19: a technician closes an alarm whenever he or she decides,
+// without waiting for the gas to fall.
+static void technicianClosesWhileStillHigh() {
   Air a;
   a.alarm();
-  CHECK(a.safety.checkRoom() == kEventNone);
-  a.feed(61, 700);
   CHECK(a.safety.canCheckRoom());
-  a.feed(1, 1100);
-  CHECK(!a.safety.canCheckRoom());
-  CHECK(a.safety.checkRoom() == kEventNone);
-  a.feed(1, 700);
+  CHECK(a.safety.checkRoom() == (kEventChecked | kEventPaused));
+  CHECK(!a.safety.alarmActive());
+  CHECK(a.safety.state() == SafetyState::Paused);
+}
+
+static void technicianClosesOnceTheAirIsBack() {
+  Air a;
+  a.highAlarm();
+  a.feed(61, 700);
   CHECK(a.safety.checkRoom() == kEventChecked);
   CHECK(a.safety.state() == SafetyState::Normal);
 }
 
-static void neverNormalWithoutAPerson() {
+static void nothingToCloseWithoutAnAlarm() {
+  Air a;
+  a.warm();
+  CHECK(!a.safety.canCheckRoom());
+  CHECK(a.safety.checkRoom() == kEventNone);
+  a.feed(6, 800);  // Low
+  CHECK(a.safety.level() == GasLevel::Low);
+  CHECK(a.safety.checkRoom() == kEventNone);
+}
+
+// --- Low, Medium and High -----------------------------------------------------
+
+static void lowThenMediumThenHigh() {
+  Air a;
+  a.warm();
+  CHECK(a.feed(20, 800) == kEventSuspected);
+  CHECK(a.safety.level() == GasLevel::Low);
+  CHECK(!a.safety.alarmActive());
+  CHECK(a.feed(6, 1000) == kEventConfirmed);
+  CHECK(a.safety.level() == GasLevel::Medium);
+  CHECK(!a.safety.high());
+  CHECK(a.feed(31, 1500) == kEventEscalated);
+  CHECK(a.safety.level() == GasLevel::High);
+}
+
+static void unattendedMediumBecomesHigh() {
+  Air a;
+  a.warm();
+  a.feed(6, 1000);
+  CHECK(!(a.feed(9 * 60 + 50, 1000) & kEventEscalated));
+  CHECK(a.feed(20, 1000) == kEventEscalated);
+  CHECK(a.safety.high());
+}
+
+static void mediumClosesByItself() {
   Air a;
   a.alarm();
+  CHECK(a.feed(60, 700) == 0);
+  CHECK(a.feed(1, 700) == kEventDismissed);
+  CHECK(a.safety.state() == SafetyState::Normal);
+  CHECK(!a.safety.canCheckRoom());
+  CHECK(a.feed(20 * 60, 700) == 0);
+  CHECK(a.feed(6, 1000) == kEventConfirmed);  // gas again: a new alarm
+}
+
+static void mediumWaitsForAFullMinuteOfNormalAir() {
+  Air a;
+  a.alarm();
+  a.feed(50, 700);
+  a.feed(2, 800);  // Low again: the minute starts over
+  CHECK(!(a.feed(60, 700) & kEventDismissed));
+  CHECK(a.feed(1, 700) & kEventDismissed);
+}
+
+static void deadSensorDoesNotCloseMedium() {
+  Air a;
+  a.alarm();
+  CHECK(!(a.feed(300, 20) & kEventDismissed));
+  CHECK(a.safety.level() == GasLevel::Medium);
+}
+
+static void raisedToHighNeedsATechnician() {
+  Air a;
+  a.alarm();
+  a.safety.escalate();
+  CHECK(!(a.feed(24 * 3600, 600) & kEventDismissed));
+  CHECK(a.safety.state() == SafetyState::Clear && a.safety.high());
+  CHECK(a.safety.checkRoom() == kEventChecked);
+}
+
+static void mediumClosesAfterARestart() {
+  Air a;
+  a.alarm();
+  Air b;
+  b.safety.restore(a.safety.snapshot());
+  CHECK(!(b.feed(179, 600) & kEventDismissed));  // still warming up
+  CHECK(b.feed(75, 600) & kEventDismissed);
+}
+
+static void mediumClearedByTheOldProgramCloses() {
+  Safety s;
+  s.begin(0);
+  s.restore({static_cast<uint8_t>(SafetyState::Clear), kCauseSmoke, 0, 0, -32768});
+  uint16_t e = 0;
+  for (uint32_t t = 1; t <= 245; t++) e |= s.update(t * 1000, 600, 25);
+  CHECK((e & kEventDismissed) && s.state() == SafetyState::Normal);
+}
+
+static void heatMakesMediumHigh() {
+  Air a;
+  a.warm();
+  a.feed(36, 1000);
+  CHECK(a.feed(11, 1000, 46) & kEventEscalated);
+  CHECK(a.safety.causes() == (kCauseSmoke | kCauseHeat));
+}
+
+static void technicianRaisesToHigh() {
+  Air a;
+  a.warm();
+  CHECK(!a.safety.canEscalate());
+  CHECK(a.safety.escalate() == kEventNone);
+  a.feed(36, 1000);
+  CHECK(a.safety.canEscalate());
+  CHECK(a.safety.escalate() == kEventEscalated);
+  CHECK(a.safety.level() == GasLevel::High);
+  CHECK(!a.safety.canEscalate());
+  CHECK(a.safety.escalate() == kEventNone);  // once
+}
+
+static void highSurvivesPowerCut() {
+  Air a;
+  a.warm();
+  a.feed(36, 1000);
+  a.safety.escalate();
+  Air b;
+  b.safety.restore(a.safety.snapshot());
+  CHECK(b.safety.level() == GasLevel::High);
+  Air c;
+  c.warm();
+  c.feed(36, 1000);
+  Air d;
+  d.safety.restore(c.safety.snapshot());
+  CHECK(d.safety.level() == GasLevel::Medium);
+}
+
+static void neverNormalWithoutAPerson() {
+  Air a;
+  a.highAlarm();
   a.feed(24 * 3600, 550);
   CHECK(a.safety.state() == SafetyState::Clear);
 }
 
 static void relapse() {
   Air a;
-  a.alarm();
+  a.highAlarm();
   a.feed(61, 700);
   CHECK(a.feed(6, 1500) & kEventRelapsed);
   CHECK(a.safety.state() == SafetyState::Confirmed);
@@ -249,7 +421,7 @@ static void relapse() {
 
 static void t7bAlarmSurvivesPowerCut() {
   Air a;
-  a.alarm();
+  a.highAlarm();
   Air b;
   b.safety.restore(a.safety.snapshot());
   CHECK(b.safety.state() == SafetyState::Confirmed);
@@ -257,15 +429,14 @@ static void t7bAlarmSurvivesPowerCut() {
   CHECK(b.feed(75, 550) & kEventCleared);
 }
 
-static void restartDuringClearStillWaits() {
+static void restartDuringClearStaysOpen() {
   Air a;
-  a.alarm();
+  a.highAlarm();
   a.feed(61, 700);
   Air b;
   b.safety.restore(a.safety.snapshot());
   b.feed(10, 550);
-  CHECK(!b.safety.canCheckRoom());
-  CHECK(b.safety.alarmActive());
+  CHECK(b.safety.alarmActive());  // still open until a technician closes it
 }
 
 static void badSnapshotIsIgnored() {
@@ -277,16 +448,114 @@ static void badSnapshotIsIgnored() {
 
 static void t13NewEventAfterTheLast() {
   Air a;
-  a.alarm();
+  a.highAlarm();
   a.feed(61, 700);
   a.safety.checkRoom();
-  CHECK(a.feed(5, 2500) & kEventConfirmed);
+  CHECK(a.feed(36, 2500) & kEventConfirmed);
+}
+
+// --- Closed by a technician while the gas is still high ------------------------
+
+static void closedGasStaysQuietWhileHigh() {
+  Air a;
+  a.highAlarm();
+  CHECK(a.safety.high());
+  a.safety.checkRoom();
+  CHECK(a.feed(3600, 2500) == 0);
+  CHECK(a.safety.state() == SafetyState::Paused);
+  CHECK(a.safety.level() == GasLevel::None);
+}
+
+// A High alarm closed as its reading dipped is still the same gas.
+static void closedHighGasMayDipAndReturn() {
+  Air a;
+  a.highAlarm();
+  a.feed(1, 1100);
+  a.safety.checkRoom();
+  CHECK(a.feed(120, 2500) == 0);
+}
+
+static void closedGasWaitsForNormalAir() {
+  Air a;
+  a.alarm();
+  a.safety.checkRoom();
+  CHECK(a.feed(600, 1150) == 0);  // more, but not High
+  CHECK(a.safety.state() == SafetyState::Paused);
+  CHECK(a.feed(61, 700) == kEventPauseEnded);
+  CHECK(a.feed(6, 1000) & kEventConfirmed);
+  CHECK(a.safety.level() == GasLevel::Medium);
+}
+
+// 2026-12-22: closed at Medium, then the gas reaches High: a new alarm.
+static void closedMediumThatReachesHighIsNew() {
+  Air a;
+  a.alarm();
+  a.safety.checkRoom();
+  CHECK(a.feed(30, 1500) == 0);
+  CHECK(a.feed(1, 1500) == (kEventConfirmed | kEventEscalated));
+  CHECK(a.safety.causes() == kCauseSmoke);
+}
+
+static void closedHeatStillSeesHighGas() {
+  Air a;
+  a.warm();
+  a.feed(11, 550, 46);
+  a.safety.checkRoom();
+  CHECK(a.feed(31, 1500, 46) & kEventEscalated);
+  CHECK(a.safety.causes() == kCauseSmoke);
+}
+
+static void closedGasStillSeesHeat() {
+  Air a;
+  a.alarm();
+  a.safety.checkRoom();
+  CHECK(a.feed(11, 1500, 46) & kEventConfirmed);
+  CHECK(a.safety.causes() == kCauseHeat);
+  CHECK(a.safety.level() == GasLevel::High);
+}
+
+static void closedHeatNeedsToGetHotter() {
+  Air a;
+  a.warm();
+  a.feed(11, 550, 46);
+  a.safety.checkRoom();
+  CHECK(a.safety.state() == SafetyState::Paused);
+  CHECK(a.feed(60, 550, 47) == 0);
+  CHECK(a.feed(11, 550, 49.5f) & kEventConfirmed);
+}
+
+static void brokenSensorIsNotWorse() {
+  Air a;
+  a.alarm();
+  a.safety.checkRoom();
+  CHECK(!(a.feed(30, 6000) & kEventConfirmed));
+}
+
+static void watchEndsOnceTheAirIsNormal() {
+  Air a;
+  a.alarm();
+  a.safety.checkRoom();
+  CHECK(a.feed(60, 700) == 0);
+  CHECK(a.feed(1, 700) == kEventPauseEnded);
+  CHECK(a.safety.state() == SafetyState::Normal);
+}
+
+static void watchSurvivesPowerCut() {
+  Air a;
+  a.alarm();
+  a.feed(3, 1100);
+  a.safety.checkRoom();
+  Air b;
+  b.safety.restore(a.safety.snapshot());
+  CHECK(b.safety.state() == SafetyState::Paused);
+  CHECK(b.safety.pausedMv() == 1100);
+  CHECK(!b.safety.alarmActive());
 }
 
 static void millisWrapDoesNotBreakTimers() {
   Air a(0xFFFFFFFFu - 182000u);
   a.warm();
-  CHECK(a.feed(4, 2500) & kEventConfirmed);
+  CHECK(a.feed(36, 2500) & kEventConfirmed);
   CHECK(a.feed(61, 600) & kEventCleared);
 }
 
@@ -298,6 +567,28 @@ static void medianIgnoresSpikes() {
   CHECK(m.add(4000) == 510);
   CHECK(m.add(4000) == 520);
   CHECK(m.add(4000) == 4000);
+}
+
+// The high-reading record follows the Low level an administrator set.
+static bool readsAlmostLow(int highMv, int mv) {
+  Air a;
+  a.safety.setLevels({static_cast<int16_t>(highMv), 45});
+  a.feed(180, 300);
+  Monitor m;
+  uint8_t began = 0;
+  for (int i = 0; i < 31 * 60; i++) {
+    a.feed(1, mv + i % 2);  // never quite still, so not "stuck"
+    began |= m.update(a.now, 25, mv + i % 2, a.safety);
+  }
+  return began & (1 << static_cast<int>(Problem::SmokeHigh));
+}
+
+static void highReadingFollowsTheLowLevel() {
+  CHECK(!readsAlmostLow(1800, 990));  // Low 1300: 990 is ordinary air
+  CHECK(!readsAlmostLow(1800, 1240));
+  CHECK(readsAlmostLow(1800, 1260));
+  CHECK(!readsAlmostLow(1200, 600));  // Low 700
+  CHECK(readsAlmostLow(1200, 680));
 }
 
 // --- Automation -------------------------------------------------------------
@@ -319,12 +610,12 @@ struct Room {
   uint32_t now;
   int32_t second;  // of the day; -1 without a clock
   int32_t day;
-  bool occupied, suspected, alarm;
+  bool occupied, alarm;
   int absences, arrivals;
 
   explicit Room(int startMinute)
       : count(0), now(100), second(startMinute < 0 ? -1 : startMinute * 60), day(20414),
-        occupied(false), suspected(false), alarm(false), absences(0), arrivals(0) {}
+        occupied(false), alarm(false), absences(0), arrivals(0) {}
 
   void add(const char *id, int start, int end) { list[count++] = session(id, start, end); }
   void book(const char *id, int start, int end) {
@@ -337,7 +628,6 @@ struct Room {
     in.day = day;
     in.minute = static_cast<int16_t>(second < 0 ? -1 : second / 60);
     in.occupied = occupied;
-    in.suspected = suspected;
     in.alarm = alarm;
     in.sessions = list;
     in.sessionCount = count;
@@ -559,14 +849,68 @@ static void leftBookingLetsGoAfterFifteenMinutes() {
   CHECK(r.absences == 0 && r.arrivals == 0);
 }
 
-static void leftClassStaysOn() {
+static void leftClassGoesOffUntilSomeoneReturns() {
   Room r(600);
   r.add("a", 600, 720);
   r.occupied = true;
   r.tick();
   r.occupied = false;
-  r.run(100);
+  r.run(14);
+  CHECK(r.all(true));  // a short break changes nothing
+  r.run(1);
+  CHECK(r.all(false));
+  CHECK(r.rules.reason(3) == Reason::Vacancy);
+  r.run(30);
+  CHECK(r.all(false));
+  r.occupied = true;
+  r.tick();
+  CHECK(r.all(true));  // back in the same class: cooling as well
+  CHECK(r.rules.reason(3) == Reason::Timetable);
+  CHECK(r.absences == 0);
+}
+
+static void aShortReturnToClassStartsTheWaitAgain() {
+  Room r(600);
+  r.add("a", 600, 720);
+  r.occupied = true;
+  r.tick();
+  r.occupied = false;
+  r.run(14);
+  r.occupied = true;
+  r.tick();
+  r.occupied = false;
+  r.run(14);
   CHECK(r.all(true));
+  r.run(1);
+  CHECK(r.all(false));
+}
+
+static void leftClassFollowsTheWaitThatWasSet() {
+  Room r(600);
+  AutomationSettings s = defaultSettings();
+  s.vacancyMinutes = 30;
+  r.rules.setSettings(s);
+  r.add("a", 600, 720);
+  r.occupied = true;
+  r.tick();
+  r.occupied = false;
+  r.run(29);
+  CHECK(r.all(true));
+  r.run(1);
+  CHECK(r.all(false));
+}
+
+static void leftClassStillPreparesTheNext() {
+  Room r(600);
+  r.add("a", 600, 720);
+  r.add("b", 720, 780);
+  r.occupied = true;
+  r.tick();
+  r.occupied = false;
+  r.run(100);
+  CHECK(r.all(false));
+  r.run(6);  // 11:46, the next class is close
+  CHECK(r.rules.on(3) && r.lights(false));
 }
 
 static void leftBookingStillPreparesTheNext() {
@@ -647,8 +991,11 @@ static void t3NoShow() {
   r.tick();
   CHECK(r.all(true));
   r.occupied = false;
-  r.run(30);
-  CHECK(r.all(true));  // attended, so the class keeps the room on
+  r.run(14);
+  CHECK(r.all(true));
+  r.run(1);
+  CHECK(r.all(false));  // they left again
+  CHECK(r.rules.reason(3) == Reason::Vacancy && r.absences == 1);
 }
 
 static void arrivalInTimeIsNotAbsent() {
@@ -661,7 +1008,7 @@ static void arrivalInTimeIsNotAbsent() {
   r.occupied = false;
   r.run(40);
   CHECK(r.absences == 0);
-  CHECK(r.all(true));
+  CHECK(r.all(false));  // everyone left, which is not an absence
 }
 
 static void restartMidClassRecordsNoAbsence() {
@@ -723,6 +1070,32 @@ static void manualInAnEmptyRoomCountsFromThePress() {
   CHECK(!r.rules.on(0));
 }
 
+static void keptOnStaysOnInAnEmptyRoom() {
+  Room r(700);
+  r.tick();
+  r.run(60);
+  CHECK(r.rules.setManual(0, true, r.now, 120 * 60));  // keep on 2 hours
+  CHECK(r.rules.holdLeft(0, r.now) == 120 * 60);
+  r.run(119);
+  CHECK(r.rules.on(0) && r.rules.manual(0));  // nobody seen, still on
+  r.run(1);
+  // Over: then the usual 15 minutes of an empty room.
+  r.run(14);
+  CHECK(r.rules.on(0));
+  r.run(1);
+  CHECK(!r.rules.on(0) && !r.rules.manual(0));
+}
+
+static void backToAutomaticEndsAHold() {
+  Room r(700);
+  r.tick();
+  r.rules.setManual(0, true, r.now, 60 * 60);
+  r.rules.setAutomatic(0);
+  CHECK(r.rules.holdLeft(0, r.now) == 0);
+  r.run(16);
+  CHECK(!r.rules.on(0));
+}
+
 static void manualBeatsTimetable() {
   Room r(605);
   r.add("a", 600, 720);
@@ -772,16 +1145,6 @@ static void coolingWaitsForRoomCheck() {
   r.alarm = false;
   r.tick();
   CHECK(r.rules.on(3));
-}
-
-static void suspicionCutsNothing() {
-  Room r(700);
-  r.occupied = true;
-  r.tick();
-  r.suspected = true;
-  r.occupied = false;
-  r.run(30);
-  CHECK(r.lights(true));
 }
 
 static void spareSlotFollowsItsKind() {
@@ -885,12 +1248,14 @@ static void randomSequencesKeepTheSafetyPromises() {
         temp = levels[random() % 7];
       }
       const bool alarmBefore = air.safety.alarmActive();
+      const bool highBefore = air.safety.high();
       air.feed(1, mv, temp);
-      // Nothing the sensors do can end an alarm.
-      if (alarmBefore) CHECK(air.safety.alarmActive());
+      // Nothing the sensors do can end a High alarm; a Medium one ends only
+      // with a working sensor and normal air.
+      if (highBefore) CHECK(air.safety.high());
+      if (alarmBefore && !air.safety.alarmActive()) CHECK(mv == 550);
 
-      room.alarm = air.safety.alarmActive();
-      room.suspected = air.safety.state() == SafetyState::Suspected;
+      room.alarm = air.safety.high();
       room.occupied = random() % 3 == 0;
       room.now++;
       room.tick();
@@ -900,104 +1265,165 @@ static void randomSequencesKeepTheSafetyPromises() {
       if (room.alarm) CHECK(!room.rules.on(3));
 
       if (random() % 150 == 0 && air.safety.checkRoom()) {
-        CHECK(mv <= kSmokeSuspectMv);
         CHECK(!air.safety.alarmActive());
       }
     }
   }
 }
 
-// A5: once, after the last session, once the room has stayed empty.
-static void closingCheckWaitsForTheLastSessionAndAnEmptyRoom() {
-  Session s[2] = {};
-  s[0].start = 9 * 60;
-  s[0].end = 11 * 60;
-  s[1].start = 14 * 60;
-  s[1].end = 16 * 60;
-  ClosingCheck c;
-  ClosingCheck::Input in = {};
-  in.day = 100;
-  in.minute = 12 * 60;  // between the two: not yet
-  in.nowSeconds = 1000;
-  in.sessions = s;
-  in.sessionCount = 2;
-  in.emptyWaitSeconds = 60;
-  for (int i = 0; i < 120; i++, in.nowSeconds++) CHECK(!c.tick(in));
-  in.minute = 16 * 60;  // after the last
+// Demo mode: the lights of an empty room go off after 5 seconds, not 20.
+static void demoLightsOffAfterFiveSeconds() {
+  Automation rules;
+  AutomationInput in = AutomationInput();
+  in.nowSeconds = 100;
+  in.day = 20414;
+  in.minute = 700;
+  in.waitSeconds = 20;
+  in.vacancySeconds = 5;
   in.occupied = true;
-  for (int i = 0; i < 120; i++, in.nowSeconds++) CHECK(!c.tick(in));
+  rules.tick(in);
+  CHECK(rules.on(0));
   in.occupied = false;
-  int fired = 0;
-  for (int i = 0; i < 59; i++, in.nowSeconds++) fired += c.tick(in);
-  CHECK(fired == 0);
-  for (int i = 0; i < 600; i++, in.nowSeconds++) fired += c.tick(in);
-  CHECK(fired == 1);  // once a day
-  in.day = 101;
-  for (int i = 0; i < 120; i++, in.nowSeconds++) fired += c.tick(in);
-  CHECK(fired == 2);  // and again the next day
+  for (int i = 0; i < 4; i++) {
+    in.nowSeconds++;
+    rules.tick(in);
+  }
+  CHECK(rules.on(0));  // 4 seconds: still on
+  in.nowSeconds++;
+  rules.tick(in);
+  CHECK(!rules.on(0));  // 5 seconds: off
 }
 
-static void closingCheckHoldsTheLightsBriefly() {
-  Session s = {};
-  s.start = 9 * 60;
-  s.end = 10 * 60;
-  ClosingCheck c;
-  ClosingCheck::Input in = {};
-  in.day = 5;
-  in.minute = 11 * 60;
-  in.nowSeconds = 50;
-  in.sessions = &s;
-  in.sessionCount = 1;
-  in.emptyWaitSeconds = 10;
-  bool fired = false;
-  for (int i = 0; i < 20 && !fired; i++) fired = c.tick(in), in.nowSeconds++;
-  CHECK(fired);
-  CHECK(c.holdingLights(in.nowSeconds));
-  CHECK(!c.holdingLights(in.nowSeconds + kClosingHoldSeconds));  // never longer
-  c.photoTaken();
-  CHECK(!c.holdingLights(in.nowSeconds));
+// --- DHT11 with a time limit ---------------------------------------------------
+
+// A pretend data line: high or low for so many microseconds, one after
+// another; the clock moves one microsecond each time it is read.
+struct FakeLine {
+  struct Piece {
+    bool high;
+    uint32_t us;
+  };
+  Piece pieces[200];
+  int count = 0;
+  uint32_t now = 0;
+  bool flicker = false;  // a loose wire: high and low every 7 us, for ever
+  void add(bool high, uint32_t us) { pieces[count++] = {high, us}; }
+  bool level() const {
+    if (flicker) return (now / 7) % 2 == 0;
+    uint32_t t = 0;
+    for (int i = 0; i < count; i++) {
+      t += pieces[i].us;
+      if (now < t) return pieces[i].high;
+    }
+    return true;  // released: the pull-up
+  }
+  void frame(const uint8_t d[5]) {
+    add(true, 30);  // the released line, before the sensor answers
+    add(false, 80);
+    add(true, 80);
+    for (int bit = 0; bit < 40; bit++) {
+      add(false, 50);
+      add(true, (d[bit / 8] >> (7 - bit % 8)) & 1 ? 70 : 27);
+    }
+    add(false, 50);
+  }
+};
+
+static bool readLine(FakeLine &line, uint8_t out[5]) {
+  return dhtReadBits([&] { return line.level(); }, [&] { return line.now++; }, out);
 }
 
-static void closingCheckSkipsAlarmsDaysWithoutClassesAndNoClock() {
-  Session s = {};
-  s.start = 9 * 60;
-  s.end = 10 * 60;
-  ClosingCheck c;
-  ClosingCheck::Input in = {};
-  in.day = 5;
-  in.minute = 11 * 60;
-  in.nowSeconds = 50;
-  in.sessions = &s;
+static void dhtReadsAFrame() {
+  const uint8_t sent[5] = {55, 0, 28, 3, 86};
+  FakeLine line;
+  line.frame(sent);
+  uint8_t got[5];
+  CHECK(readLine(line, got));
+  for (int i = 0; i < 5; i++) CHECK(got[i] == sent[i]);
+  float t = 0, h = 0;
+  CHECK(dhtDecode11(got, t, h));
+  CHECK(fabs(t - 28.3f) < 0.01f && fabs(h - 55) < 0.01f);
+}
+
+// The pin is often switched late, so the answer is read from part-way
+// through the sensor's first low: still a good reading.
+static void dhtReadsAFrameJoinedLate() {
+  const uint8_t sent[5] = {60, 0, 27, 1, 88};
+  FakeLine line;
+  line.frame(sent);
+  line.now = 30 + 70;  // 70 us of the 80 us low already gone
+  uint8_t got[5];
+  CHECK(readLine(line, got));
+  for (int i = 0; i < 5; i++) CHECK(got[i] == sent[i]);
+}
+
+static void dhtGivesUpFastOnABadWire() {
+  uint8_t got[5];
+  FakeLine missing;  // unplugged: the pull-up keeps it high
+  CHECK(!readLine(missing, got));
+  CHECK(missing.now < 300);
+  FakeLine shorted;
+  shorted.add(false, 1000000);
+  CHECK(!readLine(shorted, got));
+  CHECK(shorted.now < 300);
+  // Loose: the line flickers and looks like data. Never more than the
+  // budget, so the board's watchdog is never reached.
+  FakeLine loose;
+  loose.flicker = true;
+  CHECK(!readLine(loose, got));
+  CHECK(loose.now <= 6000 + 400);
+}
+
+static void dhtRefusesAWrongChecksumOrNonsense() {
+  float t = -99, h = -99;
+  const uint8_t wrong[5] = {55, 0, 28, 3, 87};
+  CHECK(!dhtDecode11(wrong, t, h));
+  const uint8_t silly[5] = {200, 0, 28, 0, 228};
+  CHECK(!dhtDecode11(silly, t, h));
+  CHECK(t == -99 && h == -99);
+}
+
+// Demo mode: a class nobody comes to has its cooling off after 5 seconds.
+static void demoCoolingOffAfterFiveSecondsWithNobody() {
+  Automation rules;
+  Session list[1] = {session("c1", 600, 720)};
+  AutomationInput in = AutomationInput();
+  in.nowSeconds = 100;
+  in.day = 20414;
+  in.minute = 600;
+  in.waitSeconds = 5;
+  in.vacancySeconds = 5;
+  in.sessions = list;
   in.sessionCount = 1;
-  in.emptyWaitSeconds = 10;
-  in.alarm = true;
-  int fired = 0;
-  for (int i = 0; i < 100; i++, in.nowSeconds++) fired += c.tick(in);
-  in.alarm = false;
-  in.sessionCount = 0;
-  for (int i = 0; i < 100; i++, in.nowSeconds++) fired += c.tick(in);
-  in.sessionCount = 1;
-  in.minute = -1;
-  for (int i = 0; i < 100; i++, in.nowSeconds++) fired += c.tick(in);
-  CHECK(fired == 0);
-  // A demo may show it again the same day.
-  in.minute = 11 * 60;
-  for (int i = 0; i < 100; i++, in.nowSeconds++) fired += c.tick(in);
-  CHECK(fired == 1);
-  c.allowAgain();
-  for (int i = 0; i < 100; i++, in.nowSeconds++) fired += c.tick(in);
-  CHECK(fired == 2);
+  rules.tick(in);
+  CHECK(rules.on(3));  // the class has begun: cooling on
+  for (int i = 0; i < 4; i++) {
+    in.nowSeconds++;
+    rules.tick(in);
+  }
+  CHECK(rules.on(3));  // 4 seconds: still on
+  in.nowSeconds++;
+  rules.tick(in);
+  CHECK(!rules.on(3));  // 5 seconds, nobody came: off
 }
 
 int main() {
+  RUN(strongGasSkipsLow);
+  RUN(strongGasIsHighAfterThirtySeconds);
+  RUN(aDipStartsTheThirtySecondsAgain);
+  RUN(demoHighAfterFiveSeconds);
+  RUN(eachLevelStartsAboveItsNumber);
+  RUN(lowStaysLow);
+  RUN(lowThenMediumThenHigh);
+  RUN(unattendedMediumBecomesHigh);
+  RUN(closedHighGasMayDipAndReturn);
+  RUN(closedMediumThatReachesHighIsNew);
+  RUN(closedHeatStillSeesHighGas);
   RUN(warmupIgnoresSmoke);
   RUN(warmupStillSeesHeat);
   RUN(shortPuffIsNothing);
   RUN(t6SuspectedAfterFiveSeconds);
-  RUN(t6bStrongGasConfirmsDirectly);
-  RUN(t7ConfirmedAfterThirtyMore);
   RUN(suspicionDismissesItself);
-  RUN(betweenLevelsHoldsSuspicion);
   RUN(deadSensorDoesNotDismiss);
   RUN(deadSensorDoesNotClearAnAlarm);
   RUN(saturatedSensorIsAlarmAndFault);
@@ -1010,16 +1436,41 @@ int main() {
   RUN(heatAlarmDoesNotNeedTheSmokeSensor);
   RUN(secondCauseMustClearToo);
   RUN(clearingTakesSixtySeconds);
-  RUN(t8CannotCheckWhileHigh);
+  RUN(technicianClosesWhileStillHigh);
+  RUN(technicianClosesOnceTheAirIsBack);
+  RUN(nothingToCloseWithoutAnAlarm);
+  RUN(mediumClosesByItself);
+  RUN(mediumWaitsForAFullMinuteOfNormalAir);
+  RUN(deadSensorDoesNotCloseMedium);
+  RUN(raisedToHighNeedsATechnician);
+  RUN(mediumClosesAfterARestart);
+  RUN(mediumClearedByTheOldProgramCloses);
+  RUN(heatMakesMediumHigh);
+  RUN(technicianRaisesToHigh);
+  RUN(highSurvivesPowerCut);
   RUN(neverNormalWithoutAPerson);
   RUN(relapse);
   RUN(t7bAlarmSurvivesPowerCut);
-  RUN(restartDuringClearStillWaits);
+  RUN(restartDuringClearStaysOpen);
   RUN(badSnapshotIsIgnored);
   RUN(t13NewEventAfterTheLast);
+  RUN(closedGasStaysQuietWhileHigh);
+  RUN(closedGasWaitsForNormalAir);
+  RUN(closedGasStillSeesHeat);
+  RUN(closedHeatNeedsToGetHotter);
+  RUN(brokenSensorIsNotWorse);
+  RUN(watchEndsOnceTheAirIsNormal);
+  RUN(watchSurvivesPowerCut);
   RUN(millisWrapDoesNotBreakTimers);
   RUN(medianIgnoresSpikes);
+  RUN(highReadingFollowsTheLowLevel);
   RUN(t1EmptyFifteenMinutesTurnsOff);
+  RUN(demoLightsOffAfterFiveSeconds);
+  RUN(demoCoolingOffAfterFiveSecondsWithNobody);
+  RUN(dhtReadsAFrame);
+  RUN(dhtReadsAFrameJoinedLate);
+  RUN(dhtGivesUpFastOnABadWire);
+  RUN(dhtRefusesAWrongChecksumOrNonsense);
   RUN(t2PreparedFifteenMinutesBefore);
   RUN(t3NoShow);
   RUN(arrivalInTimeIsNotAbsent);
@@ -1028,12 +1479,17 @@ int main() {
   RUN(nextClassOutranksNoShow);
   RUN(t5ManualUntilEmptyFifteen);
   RUN(manualInAnEmptyRoomCountsFromThePress);
+  RUN(keptOnStaysOnInAnEmptyRoom);
+  RUN(backToAutomaticEndsAHold);
   RUN(manualBeatsTimetable);
   RUN(bookingArrivalInFifteenMinutesIsNormal);
   RUN(lateBookingIsNotANoShow);
   RUN(bookingNobodyCame);
   RUN(leftBookingLetsGoAfterFifteenMinutes);
-  RUN(leftClassStaysOn);
+  RUN(leftClassGoesOffUntilSomeoneReturns);
+  RUN(aShortReturnToClassStartsTheWaitAgain);
+  RUN(leftClassFollowsTheWaitThatWasSet);
+  RUN(leftClassStillPreparesTheNext);
   RUN(leftBookingStillPreparesTheNext);
   RUN(arrivalAfterRestartIsStillReported);
   RUN(restartMidBookingRecordsNoNoShow);
@@ -1050,7 +1506,6 @@ int main() {
   RUN(coolingWaitsForRoomCheck);
   RUN(coolingFollowsClassesNotPeople);
   RUN(coolingGoesWhenABookingIsLeft);
-  RUN(suspicionCutsNothing);
   RUN(spareSlotFollowsItsKind);
   RUN(worksWithoutAClock);
   RUN(buttonFourCycle);
@@ -1058,9 +1513,6 @@ int main() {
   RUN(timesParse);
   RUN(oledLineFits);
   RUN(randomSequencesKeepTheSafetyPromises);
-  RUN(closingCheckWaitsForTheLastSessionAndAnEmptyRoom);
-  RUN(closingCheckHoldsTheLightsBriefly);
-  RUN(closingCheckSkipsAlarmsDaysWithoutClassesAndNoClock);
   printf("%d tests, %d checks, %d failures\n", tests, checks, failures);
   return failures == 0 ? 0 : 1;
 }

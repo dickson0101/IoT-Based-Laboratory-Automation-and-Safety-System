@@ -8,14 +8,11 @@
 #include <Arduino.h>
 
 #include "lab_automation.h"
-#include "lab_closing.h"
 #include "lab_monitor.h"
 #include "lab_safety.h"
 #include "lab_text.h"
 
 const int MAX_EVENTS = 12;
-// A late booking needs two: not arrived, then arrived.
-const int MAX_ABSENCES = 10;
 const int MAX_WEEK = 48;
 // 14 opening hours, all booked as half hours.
 const int MAX_BOOKINGS = 28;
@@ -23,7 +20,6 @@ const int MAX_BOOKINGS = 28;
 struct Status {
   float temperature;  // NAN: the read failed
   float humidity;
-  float lux;  // negative: the read failed
   int smokeMv;
   bool motion;
   bool present;
@@ -33,11 +29,16 @@ struct Status {
   uint8_t causes;
   bool warmingUp;
   bool fault;
-  bool canCheck;
+  lab::GasLevel level;  // Low, Medium or High
+  bool canCheck;        // a technician may close it
+  bool canRaise;        // a technician may raise it to High
+  char pausedBy[40];    // who closed it while the reading was still high
   char eventId[32];
 
   bool on[lab::kSlots];
   bool manual[lab::kSlots];
+  // Seconds left of "keep on"; filled in by controllerSnapshot() only.
+  uint32_t holdLeft[lab::kSlots];
   lab::Kind kind[lab::kSlots];
   lab::Reason reason[lab::kSlots];
   char names[lab::kSlots][16];
@@ -53,6 +54,8 @@ struct Status {
 enum class Stage : uint8_t { Suspected, Confirmed, Clear, Dismissed, Checked, Fault, Recovered };
 enum class Category : uint8_t { Safety, Temperature, Connectivity };
 enum class Outcome : uint8_t { None, Real, False, Test };
+// How the technician checked the room.
+enum class CheckedHow : uint8_t { None, Camera, Person };
 
 // An alarm as stored on the board until the cloud has it.
 struct LabEvent {
@@ -62,6 +65,9 @@ struct LabEvent {
   uint8_t causes;
   Outcome outcome;
   char checkedBy[40];
+  CheckedHow how;          // how the technician checked
+  bool high;               // reached High
+  char raisedBy[40];       // the technician who raised it to High; empty: the board
   int32_t smokeMv;
   float temperature;
   uint32_t occurredAt, confirmedAt, clearedAt, closedAt;  // UTC seconds; 0: not yet
@@ -69,14 +75,6 @@ struct LabEvent {
   bool created;                                           // exists in the cloud
   bool dirty;                                             // the cloud is behind
   uint16_t revision;
-};
-
-struct AbsenceRecord {
-  bool used;
-  bool demo;
-  bool arrived;
-  int32_t day;  // days since 1970, UTC+8
-  lab::Session session;
 };
 
 struct WeekEntry {
@@ -95,8 +93,29 @@ void controllerBegin();
 
 Status controllerSnapshot();
 
+// The highest readings since the last time this was asked, so a peak between
+// two samples is not lost. NAN and -1: nothing measured since.
+struct Peak {
+  float temperature;
+  int smokeMv;
+};
+Peak controllerTakePeak();
+
+// What was measured in one second, kept for the history.
+struct Second {
+  uint32_t at;          // UTC seconds
+  int16_t temperature;  // tenths of a degree; NO_READING: none
+  int16_t humidity;     // percent; NO_READING: none
+  int16_t smokeMv;      // NO_READING: the sensor is still warming up
+  bool present;
+};
+const int16_t NO_READING = -32768;
+const int SECONDS_KEPT = 180;
+// Copies the seconds after `after`, oldest first; returns how many.
+int controllerSecondsAfter(uint32_t after, Second out[SECONDS_KEPT]);
+
 // False when refused.
-bool requestSlot(int slot, bool manual, bool on);
+bool requestSlot(int slot, bool manual, bool on, uint32_t holdSeconds = 0);
 void requestAllAutomatic();
 // `minute`: pretend it is this time of day, or -1 for the real time.
 bool requestDemo(bool on, int16_t minute);
@@ -108,7 +127,11 @@ uint8_t controllerRecoveries();
 void controllerRecoverySaved(int problem);
 void requestCycleLights();
 bool requestToggleCooling();
-bool requestRoomCheck(const char *eventId, Outcome outcome, const char *by);
+// A technician closes the alarm at any time. If the reading is still high
+// the board keeps watching quietly and starts a new alarm if it gets worse.
+bool requestRoomCheck(const char *eventId, Outcome outcome, const char *by, CheckedHow how);
+// A technician found a real problem or fire: High at once.
+bool requestRaiseHigh(const char *eventId, const char *by, CheckedHow how);
 
 void controllerSetDevices(const DeviceInfo devices[lab::kSlots]);
 void controllerSetSettings(const lab::AutomationSettings &settings);
@@ -122,16 +145,9 @@ void controllerSetBookings(int32_t day, const lab::Session *bookings, int count)
 // The next thing waiting to be uploaded, and the receipt once it is.
 bool controllerNextEvent(LabEvent *out);
 void controllerEventSaved(const LabEvent &sent);
-bool controllerNextAbsence(AbsenceRecord *out);
-void controllerAbsenceSaved(const AbsenceRecord &sent);
 
 // True once after an alarm begins, so the camera takes a picture right away.
 bool controllerTakePhotoRequest();
-// A5: true once a day, when the closing photo should be taken. The lights
-// are held on until controllerClosingPhotoTaken() or 20 seconds.
-bool controllerClosingPhotoRequest();
-void controllerClosingPhotoTaken();
-void controllerSetLux(float lux);
 
 bool clockIsSet();
 int32_t labDay(time_t utc);

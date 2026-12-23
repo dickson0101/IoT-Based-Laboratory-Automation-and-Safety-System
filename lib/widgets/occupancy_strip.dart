@@ -10,12 +10,26 @@ Map<int, bool> occupancyMinutes(List<DeviceReading> records) => {
     LabTime.minuteOf(LabTime.wall(r.recordedAt)): r.radarPresent || r.pirMotion,
 };
 
-/// "8am", "12pm", "2pm".
-String shortHour(int minute) {
-  final h = (minute ~/ 60) % 24;
-  final h12 = h % 12 == 0 ? 12 : h % 12;
-  return '$h12${h < 12 ? 'am' : 'pm'}';
+/// The stretch of the day a strip should cover: the opening hours, widened
+/// to whole hours so every record and the time now are on it (a late
+/// evening, or just after midnight, is never cut off).
+(int, int) stripRange(
+  Map<int, bool> minutes, {
+  required int openFrom,
+  required int openTo,
+  required int now,
+}) {
+  var from = openFrom.clamp(0, 1439);
+  var to = openTo.clamp(from + 60, 1440);
+  for (final m in [...minutes.keys, now]) {
+    if (m < from) from = m ~/ 60 * 60;
+    if (m + 1 > to) to = ((m + 60) ~/ 60 * 60).clamp(0, 1440);
+  }
+  return (from, to);
 }
+
+/// "8:00", "12:00", "14:00".
+String shortHour(int minute) => '${(minute ~/ 60) % 24}:00';
 
 /// Someone in or not, minute by minute, as one bar: coloured when someone
 /// was in, grey when empty, blank with no record. Hour ticks, with a time
@@ -45,15 +59,23 @@ class OccupancyStrip extends StatelessWidget {
     final scheme = theme.colorScheme;
     final span = (to - from).clamp(1, 1440);
     final firstHour = (from + 59) ~/ 60 * 60;
-    final every = span <= 6 * 60 ? 60 : 120;
-    final labels = [
-      for (var m = firstHour; m <= to; m += 60)
-        if ((m - firstHour) % every == 0) m,
-    ];
     return LayoutBuilder(
       builder: (context, c) {
         final w = c.maxWidth;
         double x(int minute) => (minute - from) / span * w;
+        // Times far enough apart that two never touch.
+        final every = [
+          60,
+          120,
+          180,
+          240,
+          360,
+          720,
+        ].firstWhere((e) => e / span * w >= 56, orElse: () => 720);
+        final labels = [
+          for (var m = firstHour; m <= to; m += 60)
+            if ((m - firstHour) % every == 0 && x(m) >= 14 && x(m) <= w - 14) m,
+        ];
         return SizedBox(
           height: height + 26,
           child: Stack(
@@ -71,8 +93,9 @@ class OccupancyStrip extends StatelessWidget {
                     to: to,
                     now: now,
                     on: scheme.primary,
-                    off: AppTheme.raised(context),
+                    off: emptyColor(context),
                     none: AppTheme.line(context),
+                    paper: scheme.surface,
                     tick: AppTheme.muted(context),
                   ),
                 ),
@@ -108,13 +131,14 @@ class _StripPainter extends CustomPainter {
     required this.on,
     required this.off,
     required this.none,
+    required this.paper,
     required this.tick,
   });
 
   final Map<int, bool> minutes;
   final int from, to;
   final int? now;
-  final Color on, off, none, tick;
+  final Color on, off, none, paper, tick;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -126,10 +150,18 @@ class _StripPainter extends CustomPainter {
     );
     canvas.save();
     canvas.clipRRect(frame);
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()..color = none.withValues(alpha: 0.35),
-    );
+    // No record: plain paper with light stripes, unlike "No", a solid grey.
+    canvas.drawRect(Offset.zero & size, Paint()..color = paper);
+    final stripe = Paint()
+      ..color = none
+      ..strokeWidth = 1.5;
+    for (var x = -size.height; x < size.width; x += 7) {
+      canvas.drawLine(
+        Offset(x, size.height),
+        Offset(x + size.height, 0),
+        stripe,
+      );
+    }
     for (var m = from; m < to; m++) {
       final state = minutes[m];
       if (state == null) continue;
@@ -146,6 +178,12 @@ class _StripPainter extends CustomPainter {
       );
     }
     canvas.restore();
+    canvas.drawRRect(
+      frame,
+      Paint()
+        ..color = none
+        ..style = PaintingStyle.stroke,
+    );
     // Hour ticks under the bar.
     final tickPaint = Paint()
       ..color = tick.withValues(alpha: 0.6)
@@ -172,16 +210,20 @@ class OccupancyKey extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    Widget key(Color color, String text) => Row(
+    Widget key(Color color, String text, {bool striped = false}) => Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
-          width: 14,
-          height: 14,
+          width: 16,
+          height: 16,
           decoration: BoxDecoration(
             color: color,
+            border: Border.all(color: AppTheme.line(context)),
             borderRadius: BorderRadius.circular(3),
           ),
+          child: striped
+              ? CustomPaint(painter: _StripePainter(AppTheme.line(context)))
+              : null,
         ),
         const SizedBox(width: 6),
         Flexible(child: Text(text, style: AppTheme.label(context))),
@@ -192,9 +234,36 @@ class OccupancyKey extends StatelessWidget {
       runSpacing: 6,
       children: [
         key(scheme.primary, 'Yes, someone in'),
-        key(AppTheme.raised(context), 'No'),
-        key(AppTheme.line(context).withValues(alpha: 0.35), 'No record'),
+        key(emptyColor(context), 'No, empty'),
+        key(scheme.surface, 'No record', striped: true),
       ],
     );
   }
+}
+
+/// "Nobody in": a grey clearly darker than the card, so it never looks like
+/// no record.
+Color emptyColor(BuildContext context) =>
+    AppTheme.muted(context).withValues(alpha: 0.35);
+
+class _StripePainter extends CustomPainter {
+  _StripePainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = Paint()
+      ..color = color
+      ..strokeWidth = 1.5;
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+    for (var x = -size.height; x < size.width; x += 5) {
+      canvas.drawLine(Offset(x, size.height), Offset(x + size.height, 0), p);
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_StripePainter old) => old.color != color;
 }

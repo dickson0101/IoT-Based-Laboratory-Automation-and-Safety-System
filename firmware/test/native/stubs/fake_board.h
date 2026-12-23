@@ -79,6 +79,7 @@ inline void vTaskDelay(int ticks) {
 
 struct FakeSerial {
   void println(const char *) {}
+  void printf(const char *, ...) {}
 };
 extern FakeSerial Serial;
 
@@ -108,4 +109,5 @@ class Preferences {
     return size;
   }
   bool remove(const char *key) { return fake::flash.erase(key) > 0; }
+  bool isKey(const char *key) { return fake::flash.count(key) > 0; }
 };

@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import '../models/device_reading.dart';
 import 'lab_time.dart';
 
@@ -44,7 +46,6 @@ class DayStat {
 
 /// How long a report covers.
 enum ReportPeriod {
-  hour('Hour', 'last hour'),
   day('Day', 'day'),
   week('Week', 'week'),
   month('Month', 'month'),
@@ -57,7 +58,7 @@ enum ReportPeriod {
   final String noun;
 
   /// From the board's minute records (else from its daily numbers).
-  bool get fromReadings => this == hour || this == day;
+  bool get fromReadings => this == day;
 }
 
 /// The totals of one stretch of time.
@@ -88,9 +89,16 @@ class ReportData {
     required this.now,
     required this.before,
     required this.spanMinutes,
+    this.nowName = 'This one',
+    this.beforeName = 'The one before',
+    this.temps = const [],
+    this.tempTops = const [],
   });
 
   final ReportPeriod period;
+
+  /// What the dark and the light bars are, e.g. "Mon 30 Nov".
+  final String nowName, beforeName;
   final String title;
   final List<String> labels;
   final List<double> current, previous;
@@ -99,8 +107,67 @@ class ReportData {
   /// The minutes the period has had so far, for the shares.
   final int spanMinutes;
 
+  /// Average temperature in each bucket of [labels] (null: no readings),
+  /// and the highest.
+  final List<double?> temps, tempTops;
+
+  /// What one temperature bar is.
+  String get tempMeaning => switch (period) {
+    ReportPeriod.day => 'Average temperature in each hour',
+    ReportPeriod.week => 'Average temperature each day',
+    ReportPeriod.month => 'Average temperature each week',
+    ReportPeriod.year => 'Average temperature each month',
+  };
+
+  /// The hottest moment in one line, e.g. "Highest 29.9 °C, Tue"; null
+  /// without readings.
+  String? get hottest {
+    var top = -1;
+    for (var i = 0; i < tempTops.length; i++) {
+      final t = tempTops[i];
+      if (t != null && (top < 0 || t > tempTops[top]!)) top = i;
+    }
+    if (top < 0) return null;
+    final when = period == ReportPeriod.day
+        ? '${hourName(top)} to ${hourName(top + 1)}'
+        : labels[top];
+    return 'Highest ${tempTops[top]!.toStringAsFixed(1)} °C, $when';
+  }
+
   /// The unit of [current] and [previous].
-  String get unit => period == ReportPeriod.hour ? 'min' : 'h';
+  String get unit => period.fromReadings ? 'min' : 'h';
+
+  /// What one bar is, in plain words, under the chart.
+  String get barMeaning => switch (period) {
+    ReportPeriod.day =>
+      'Each bar: minutes someone was in the room, in each hour of the day.',
+    ReportPeriod.week => 'Each bar: hours someone was in the room that day.',
+    ReportPeriod.month =>
+      'Each bar: hours someone was in the room that week '
+          '(W1 is days 1 to 7).',
+    ReportPeriod.year => 'Each bar: hours someone was in the room that month.',
+  };
+
+  /// The busiest bar in one sentence, e.g. "Busiest: 12am to 1am, 45 min
+  /// (Sun 29 Nov: 53 min)"; null when the room was never in use.
+  String? get busiest {
+    var top = -1;
+    for (var i = 0; i < current.length; i++) {
+      if (current[i] > 0 && (top < 0 || current[i] > current[top])) top = i;
+    }
+    if (top < 0) return null;
+    String amount(double v) => unit == 'min'
+        ? '${v.round()} min'
+        : v < 1
+        ? '${(v * 60).round()} min'
+        : '${v.toStringAsFixed(1)} h';
+    final when = period == ReportPeriod.day
+        ? '${hourName(top)} to ${hourName(top + 1)}'
+        : labels[top];
+    final then = top < previous.length ? previous[top] : 0.0;
+    return 'Busiest: $when, ${amount(current[top])} '
+        '($beforeName: ${amount(then)})';
+  }
 
   /// Change from before, in whole percent; null when there is nothing to
   /// compare with.
@@ -139,13 +206,60 @@ DateTime previousPeriod(ReportPeriod period, DateTime day) => switch (period) {
   _ => day.subtract(const Duration(days: 1)),
 };
 
-String periodTitle(ReportPeriod period, DateTime day) => switch (period) {
-  ReportPeriod.week => 'Week of ${LabTime.date(periodDays(period, day).$1)}',
-  ReportPeriod.month => '${_months[day.month - 1]} ${day.year}',
-  ReportPeriod.year => '${day.year}',
-  ReportPeriod.day => LabTime.date(day),
-  ReportPeriod.hour => 'The last hour',
-};
+String periodTitle(ReportPeriod period, DateTime day) {
+  switch (period) {
+    case ReportPeriod.week:
+      final (first, after) = periodDays(period, day);
+      final last = after.subtract(const Duration(days: 1));
+      return '${LabTime.date(first)} to ${LabTime.date(last)} ${last.year}';
+    case ReportPeriod.month:
+      return '${_months[day.month - 1]} ${day.year}';
+    case ReportPeriod.year:
+      return '${day.year}';
+    case ReportPeriod.day:
+      return '${LabTime.weekdayShort[day.weekday - 1]} '
+          '${LabTime.date(day)} ${day.year}';
+  }
+}
+
+/// What the two sets of bars are called: the period and the one before,
+/// e.g. ("Mon 30 Nov", "Sun 29 Nov").
+(String, String) periodNames(ReportPeriod period, DateTime day) {
+  final before = previousPeriod(period, day);
+  String name(DateTime d) => switch (period) {
+    ReportPeriod.day =>
+      '${LabTime.weekdayShort[d.weekday - 1]} ${LabTime.date(d)}',
+    ReportPeriod.week => () {
+      final (first, after) = periodDays(period, d);
+      return '${LabTime.date(first)} to '
+          '${LabTime.date(after.subtract(const Duration(days: 1)))}';
+    }(),
+    ReportPeriod.month => '${_months[d.month - 1]} ${d.year}',
+    ReportPeriod.year => '${d.year}',
+  };
+  return (name(day), name(before));
+}
+
+/// "0:00", "9:00", "15:00": an hour of the day, on the 24-hour clock.
+String hourName(int h) => '${h % 24}:00';
+
+/// Round steps for a chart's side: 4 steps from 0 up past [top], each step
+/// 1, 2 or 5 times a power of ten, so the labels read 0, 1, 2, 3, 4 and
+/// never 1.3, 2.5, 3.8.
+double niceStep(double top) {
+  final raw = top <= 0 ? 0.25 : top / 4;
+  var power = 1.0;
+  while (power * 10 <= raw) {
+    power *= 10;
+  }
+  while (power > raw) {
+    power /= 10;
+  }
+  for (final f in const [1.0, 2.0, 2.5, 5.0, 10.0]) {
+    if (f * power >= raw) return f * power;
+  }
+  return 10 * power;
+}
 
 ReportTotals totalsOfDays(Iterable<DayStat> days) {
   var minutes = 0, occupied = 0, lights = 0, cooling = 0, alarms = 0;
@@ -218,10 +332,33 @@ ReportData reportFromDays(
     return h;
   }
 
+  // Temperature per bucket: the average of every reading, and the highest.
+  final tempSum = List<double>.filled(count, 0);
+  final tempCount = List<int>.filled(count, 0);
+  final tempTops = List<double?>.filled(count, null);
+  for (final d in now) {
+    final b = bucketOf(DateTime.parse('${d.date}T00:00:00Z'), start);
+    if (b < 0 || b >= count) continue;
+    tempSum[b] += d.tempSum;
+    tempCount[b] += d.tempCount;
+    final m = d.tempMax;
+    if (m != null && (tempTops[b] == null || m > tempTops[b]!)) {
+      tempTops[b] = m;
+    }
+  }
+
+  final (nowName, beforeName) = periodNames(period, anchor);
   return ReportData(
     period: period,
     title: periodTitle(period, anchor),
+    nowName: nowName,
+    beforeName: beforeName,
     labels: labels,
+    temps: [
+      for (var i = 0; i < count; i++)
+        tempCount[i] == 0 ? null : tempSum[i] / tempCount[i],
+    ],
+    tempTops: tempTops,
     current: hours(now, start),
     previous: hours(before, prevStart),
     now: totalsOfDays(now),
@@ -230,8 +367,8 @@ ReportData reportFromDays(
   );
 }
 
-/// Hour or day from the minute records. [lightSlots] and [coolingSlots] are
-/// the outputs that are lights and cooling.
+/// One day from the minute records, hour by hour. [lightSlots] and
+/// [coolingSlots] are the outputs that are lights and cooling.
 ReportData reportFromReadings(
   ReportPeriod period,
   String title,
@@ -240,20 +377,18 @@ ReportData reportFromReadings(
   required Set<int> lightSlots,
   required Set<int> coolingSlots,
   required int spanMinutes,
+  String nowName = 'This day',
+  String beforeName = 'The day before',
 }) {
-  final hourly = period == ReportPeriod.day;
-  final count = hourly ? 24 : 12;
-  int bucket(DeviceReading r, List<DeviceReading> all) {
-    if (hourly) return LabTime.wall(r.recordedAt).hour;
-    final first = all.first.recordedAt;
-    return (r.recordedAt.difference(first).inMinutes ~/ 5).clamp(0, count - 1);
-  }
+  const count = 24;
+  int bucket(DeviceReading r, List<DeviceReading> all) =>
+      LabTime.wall(r.recordedAt).hour;
 
   List<double> inUse(List<DeviceReading> all) {
     final out = List<double>.filled(count, 0);
     for (final r in all) {
       if (r.radarPresent || r.pirMotion) {
-        out[bucket(r, all)] += hourly ? 1 / 60 : 1;
+        out[bucket(r, all)] += 1;
       }
     }
     return out;
@@ -271,16 +406,36 @@ ReportData reportFromReadings(
       avgTemp: temps.isEmpty
           ? null
           : temps.reduce((a, b) => a + b) / temps.length,
-      maxTemp: temps.isEmpty ? null : temps.reduce((a, b) => a > b ? a : b),
+      maxTemp: [for (final r in all) ?r.hottestC]
+          .fold<double?>(null, (a, b) => a == null || b > a ? b : a),
     );
+  }
+
+  final byHour = <int, List<double>>{};
+  final hottest = <int, double>{};
+  for (final r in now) {
+    if (r.temperatureC case final t?) {
+      (byHour[bucket(r, now)] ??= []).add(t);
+    }
+    if (r.hottestC case final t?) {
+      hottest.update(bucket(r, now), (a) => max(a, t), ifAbsent: () => t);
+    }
   }
 
   return ReportData(
     period: period,
     title: title,
-    labels: hourly
-        ? [for (var h = 0; h < 24; h++) '$h']
-        : [for (var i = 0; i < 12; i++) '${i * 5}'],
+    nowName: nowName,
+    beforeName: beforeName,
+    labels: [for (var h = 0; h < 24; h++) hourName(h)],
+    temps: [
+      for (var h = 0; h < count; h++)
+        switch (byHour[h]) {
+          final t? => t.reduce((a, b) => a + b) / t.length,
+          null => null,
+        },
+    ],
+    tempTops: [for (var h = 0; h < count; h++) hottest[h]],
     current: inUse(now),
     previous: inUse(before),
     now: totals(now),

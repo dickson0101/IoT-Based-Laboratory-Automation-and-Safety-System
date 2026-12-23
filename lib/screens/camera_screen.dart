@@ -10,16 +10,15 @@ import '../models/device_reading.dart';
 import '../models/lab_records.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/alarm_photo_list.dart';
 import '../widgets/camera_view.dart';
 import '../widgets/live_camera_view.dart';
 import '../widgets/occupancy_strip.dart';
 import '../widgets/ui_kit.dart';
 import 'alert_report_screen.dart';
-import 'health_screen.dart';
 
 /// The one camera on the board: live on the lab's Wi-Fi, otherwise the last
-/// photo. Underneath: who was in the room today, the last alarm's photo and
-/// the last closing check.
+/// photo. Underneath: who was in the room today and the last alarm's photo.
 class CameraScreen extends StatefulWidget {
   const CameraScreen({super.key});
 
@@ -33,17 +32,16 @@ class _CameraScreenState extends State<CameraScreen> {
 
   /// The kept photos, followed once for as long as the page is open (a
   /// list item rebuilt on scrolling must not listen again).
-  KeptPhoto? _alarm, _closing;
-  final List<StreamSubscription<KeptPhoto?>> _watching = [];
+  KeptPhoto? _alarm;
+  List<KeptPhoto> _alarms = const [];
+  final List<StreamSubscription<Object?>> _watching = [];
 
   @override
   void initState() {
     super.initState();
     _watching
       ..add(watchKeptPhoto('alarm').listen((p) => setState(() => _alarm = p)))
-      ..add(
-        watchKeptPhoto('closing').listen((p) => setState(() => _closing = p)),
-      );
+      ..add(watchAlarmPhotos().listen((l) => setState(() => _alarms = l)));
   }
 
   @override
@@ -52,6 +50,16 @@ class _CameraScreenState extends State<CameraScreen> {
       w.cancel();
     }
     super.dispose();
+  }
+
+  /// Every alarm's photo, the newest first. Alarms from before each photo
+  /// was kept have only the last one.
+  List<KeptPhoto> get _alarmList {
+    final last = _alarm;
+    if (last == null || _alarms.any((p) => p.eventId == last.eventId)) {
+      return _alarms;
+    }
+    return [last, ..._alarms];
   }
 
   Uint8List? _current(LabState lab) => _liveFrame ?? lab.photo?.bytes;
@@ -141,71 +149,52 @@ class _CameraScreenState extends State<CameraScreen> {
             const SizedBox(height: 20),
             const _PeopleToday(),
             const SizedBox(height: 20),
-            Builder(
-              builder: (context) => _KeptCard(
-                title: 'Last alarm photo',
-                icon: Icons.local_fire_department_outlined,
-                kept: _alarm,
-                empty: 'No alarm photo yet.',
-                lines: [
-                  if (_alarm?.eventId case final id? when id.isNotEmpty)
-                    _alarmTitle(lab, id),
-                ],
-                onOpen: switch (_alarm?.eventId) {
-                  final id? when id.isNotEmpty =>
-                    () => Navigator.of(context).push(
+            SectionCard(
+              title: 'Alarm photos',
+              padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+              children: [
+                if (_alarmList.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.local_fire_department_outlined,
+                          color: AppTheme.muted(context),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'No alarm photo yet.',
+                            style: TextStyle(color: AppTheme.muted(context)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  )
+                else
+                  AlarmPhotoList(
+                    photos: _alarmList,
+                    alerts: lab.alerts,
+                    now: lab.now,
+                    onOpen: (id) => Navigator.of(context).push(
                       MaterialPageRoute<void>(
                         builder: (_) => AlertReportScreen(alertId: id),
                       ),
                     ),
-                  _ => null,
-                },
-                openLabel: 'Open the alarm',
-              ),
-            ),
-            const SizedBox(height: 16),
-            Builder(
-              builder: (context) {
-                final kept = _closing;
-                return _KeptCard(
-                  title: 'Closing check',
-                  icon: Icons.nightlight_outlined,
-                  kept: kept,
-                  empty: 'No closing check yet. It runs after the last class.',
-                  lines: [
-                    if (kept != null)
-                      switch (kept.result) {
-                        'clear' => 'Nothing left out.',
-                        'found' =>
-                          '${kept.items.length} thing'
-                              '${kept.items.length == 1 ? '' : 's'} left out:',
-                        _ => 'AI did not answer; the photo is kept.',
-                      },
-                    if (kept?.result == 'found')
-                      for (final item in kept!.items) '• $item',
-                  ],
-                  onOpen: kept?.result == 'found'
-                      ? () => Navigator.of(context).push(
-                          MaterialPageRoute<void>(
-                            builder: (_) => const HealthScreen(),
-                          ),
-                        )
-                      : null,
-                  openLabel: 'Equipment health',
-                );
-              },
+                    onEnlarge: (p) => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        fullscreenDialog: true,
+                        builder: (_) => _FullView(fixed: p.bytes),
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ],
         ),
       ),
     );
-  }
-
-  String _alarmTitle(LabState lab, String id) {
-    for (final a in lab.alerts) {
-      if (a.id == id) return a.title;
-    }
-    return 'Alarm';
   }
 }
 
@@ -249,12 +238,12 @@ class _PeopleTodayState extends State<_PeopleToday> {
             final records = snap.data ?? const <DeviceReading>[];
             final day = occupancyMinutes(records);
             final nowMinute = LabTime.minuteOf(lab.labNow);
-            final from = lab.settings.openFromMinute.clamp(0, 1439);
-            final to =
-                (nowMinute > lab.settings.openToMinute
-                        ? nowMinute
-                        : lab.settings.openToMinute)
-                    .clamp(from + 60, 1440);
+            final (from, to) = stripRange(
+              day,
+              openFrom: lab.settings.openFromMinute,
+              openTo: lab.settings.openToMinute,
+              now: nowMinute,
+            );
             final inUse = day.values.where((v) => v).length;
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -278,121 +267,6 @@ class _PeopleTodayState extends State<_PeopleToday> {
             );
           },
         ),
-      ],
-    );
-  }
-}
-
-/// A photo the board kept, with what it is about.
-class _KeptCard extends StatelessWidget {
-  const _KeptCard({
-    required this.title,
-    required this.icon,
-    required this.kept,
-    required this.empty,
-    required this.lines,
-    required this.onOpen,
-    required this.openLabel,
-  });
-
-  final String title;
-  final IconData icon;
-  final KeptPhoto? kept;
-  final String empty;
-  final List<String> lines;
-  final VoidCallback? onOpen;
-  final String openLabel;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final lab = LabScope.of(context);
-    final kept = this.kept;
-    final at = kept?.takenAt;
-    return SectionCard(
-      title: title,
-      padding: const EdgeInsets.fromLTRB(14, 14, 14, 14),
-      children: [
-        if (kept == null)
-          Row(
-            children: [
-              Icon(icon, color: AppTheme.muted(context)),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  empty,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: AppTheme.muted(context),
-                  ),
-                ),
-              ),
-            ],
-          )
-        else
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              GestureDetector(
-                onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    fullscreenDialog: true,
-                    builder: (_) => _FullView(fixed: kept.bytes),
-                  ),
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(AppTheme.radiusSmall),
-                  child: SizedBox(
-                    width: 120,
-                    height: 90,
-                    child: ColoredBox(
-                      color: const Color(0xFF13171D),
-                      child: Image.memory(
-                        kept.bytes,
-                        fit: BoxFit.cover,
-                        gaplessPlayback: true,
-                        semanticLabel: title,
-                        errorBuilder: (_, _, _) => const Icon(
-                          Icons.broken_image_outlined,
-                          color: Colors.white70,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      [
-                        at == null
-                            ? 'Time unknown'
-                            : LabTime.stamp(at, lab.now),
-                        if (kept.demo) 'Demo',
-                      ].join(' · '),
-                      style: theme.textTheme.titleSmall,
-                    ),
-                    for (final line in lines)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Text(line, style: theme.textTheme.bodyMedium),
-                      ),
-                    if (onOpen != null)
-                      TextButton(
-                        style: TextButton.styleFrom(
-                          padding: EdgeInsets.zero,
-                          alignment: Alignment.centerLeft,
-                        ),
-                        onPressed: onOpen,
-                        child: Text(openLabel),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          ),
       ],
     );
   }
@@ -602,11 +476,9 @@ class _Readings extends StatelessWidget {
     final status = lab.online ? lab.status : null;
     final t = status?.temperatureC;
     final h = status?.humidityPercent;
-    final l = status?.lightLux;
     final normal = [
       if (t != null) '${t.toStringAsFixed(1)} °C',
       if (h != null) '${h.toStringAsFixed(0)}%',
-      if (l != null) '${l.round()} lx',
     ];
     final wrong = [
       if (!lab.online) 'Board offline',

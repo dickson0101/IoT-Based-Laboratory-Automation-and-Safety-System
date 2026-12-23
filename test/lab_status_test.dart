@@ -126,9 +126,12 @@ void main() {
     expect(status.updatedAt, isNull);
   });
 
-  test('an unknown role is an error, never a quiet Lecturer', () {
+  test('an unknown role is an error, never a quiet lecturer', () {
     expect(UserRole.parse('student'), UserRole.student);
+    // "viewer" is how a lecturer is stored.
     expect(UserRole.parse('viewer')!.label, 'Lecturer');
+    // Technicians are their own role again (2026-12-05): they repair.
+    expect(UserRole.parse('technician'), UserRole.technician);
     for (final bad in <Object?>['Administrator', 'admin', '', null, 'device']) {
       expect(UserRole.parse(bad), isNull, reason: '$bad');
     }

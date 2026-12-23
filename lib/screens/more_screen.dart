@@ -12,11 +12,11 @@ import 'booking_requests_screen.dart';
 import 'demo_screen.dart';
 import 'device_setup_screen.dart';
 import 'health_screen.dart';
-import 'history_screen.dart';
 import 'lab_settings_screen.dart';
 import 'login_screen.dart';
 import 'notification_settings_screen.dart';
 import 'people_screen.dart';
+import 'profile_screen.dart';
 import 'report_problem_screen.dart';
 import 'report_screen.dart';
 
@@ -41,9 +41,8 @@ Future<void> signOutNow(BuildContext context) async {
   );
 }
 
-/// The Settings tab. Each role only sees what it can use: lecturers and
-/// students have their own account, staff also the lab's records, and
-/// administrators the set-up.
+/// The Settings tab. Each role only sees what it can use: staff and
+/// students have their own account; administrators everything else.
 class MoreScreen extends StatelessWidget {
   const MoreScreen({super.key});
 
@@ -85,26 +84,35 @@ class MoreScreen extends StatelessWidget {
                     const MyLabCard(),
                     group('Help', [
                       tile(
-                        Icons.report_problem_outlined,
-                        'Report a problem',
-                        'Something broken or unsafe in the lab',
-                        const ReportProblemScreen(),
+                        Icons.notifications_active_outlined,
+                        'Notifications',
+                        'Alarms and your bookings, on this phone',
+                        const NotificationSettingsScreen(),
                       ),
+                      if (lab.isTechnician)
+                        tile(
+                          Icons.build_circle_outlined,
+                          'Equipment health',
+                          'What needs repair',
+                          const HealthScreen(),
+                        )
+                      else
+                        tile(
+                          Icons.report_problem_outlined,
+                          'Report a problem',
+                          'Something broken or unsafe in the lab',
+                          const ReportProblemScreen(),
+                        ),
                     ]),
                   ],
                   if (lab.isStaff)
                     group('Records', [
                       tile(
                         Icons.insights_outlined,
-                        'Report',
-                        'Hour, day, week, month or year, as a slide',
+                        'Report and readings',
+                        'Room use and temperature by day, week, month or '
+                            'year; every reading; slide or Excel',
                         const ReportScreen(),
-                      ),
-                      tile(
-                        Icons.history,
-                        'History & reports',
-                        'Alarms, readings and missed classes',
-                        const HistoryScreen(),
                       ),
                       tile(
                         Icons.build_circle_outlined,
@@ -257,36 +265,41 @@ class _AccountCard extends StatelessWidget {
     final theme = Theme.of(context);
 
     return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Row(
-          children: [
-            UserAvatar(user: user, highlighted: true, radius: 24),
-            const SizedBox(width: 13),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(user.name, style: theme.textTheme.titleMedium),
-                  Text(
-                    user.email,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: AppTheme.muted(context),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => ProfileScreen.open(context),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(
+            children: [
+              UserAvatar(user: user, highlighted: true, radius: 24),
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(user.name, style: theme.textTheme.titleMedium),
+                    Text(
+                      user.email,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: AppTheme.muted(context),
+                      ),
                     ),
-                  ),
-                  Text(
-                    user.role.label,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
-                      color: theme.colorScheme.primary,
+                    Text(
+                      user.role.label,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: theme.colorScheme.primary,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+              const Icon(Icons.chevron_right),
+            ],
+          ),
         ),
       ),
     );

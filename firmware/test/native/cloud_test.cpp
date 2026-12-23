@@ -40,16 +40,39 @@ int32_t labDay(time_t t) { return static_cast<int32_t>((t + 8 * 3600) / 86400); 
 int16_t labMinute(time_t t) { return static_cast<int16_t>(((t + 8 * 3600) % 86400) / 60); }
 void formatDay(int32_t, char out[11]) { strcpy(out, "2026-11-23"); }
 Status controllerSnapshot() { return board; }
-bool requestSlot(int slot, bool manual, bool on) {
-  char line[40];
-  snprintf(line, sizeof(line), "slot%d %s %s", slot + 1, manual ? "manual" : "auto", on ? "on" : "off");
+static Peak peak = {NAN, -1};
+Peak controllerTakePeak() {
+  const Peak taken = peak;
+  peak = {NAN, -1};
+  return taken;
+}
+static std::vector<Second> kept;
+int controllerSecondsAfter(uint32_t after, Second out[SECONDS_KEPT]) {
+  int count = 0;
+  for (const Second &s : kept) {
+    if (s.at > after) out[count++] = s;
+  }
+  return count;
+}
+bool requestSlot(int slot, bool manual, bool on, uint32_t holdSeconds) {
+  char line[48];
+  snprintf(line, sizeof(line), "slot%d %s %s%s", slot + 1, manual ? "manual" : "auto", on ? "on" : "off",
+           holdSeconds ? (" hold" + std::to_string(holdSeconds / 60)).c_str() : "");
   asked.push_back(line);
   return true;
 }
 void requestAllAutomatic() { asked.push_back("allAuto"); }
-bool requestRoomCheck(const char *id, Outcome o, const char *by) {
-  asked.push_back(std::string("check ") + id + " " + (o == Outcome::Test ? "test" : "other") + " " + by);
-  return true;
+static const char *howName(CheckedHow how) {
+  return how == CheckedHow::Camera ? "camera" : how == CheckedHow::Person ? "person" : "none";
+}
+bool requestRoomCheck(const char *id, Outcome o, const char *by, CheckedHow how) {
+  asked.push_back(std::string("check ") + id + " " + (o == Outcome::Test ? "test" : "other") + " " +
+                  by + " " + howName(how));
+  return how != CheckedHow::None;
+}
+bool requestRaiseHigh(const char *id, const char *by, CheckedHow how) {
+  asked.push_back(std::string("high ") + id + " " + by + " " + howName(how));
+  return how != CheckedHow::None;
 }
 bool requestDemo(bool on, int16_t minute) {
   asked.push_back(std::string("demo ") + (on ? "on " : "off ") + std::to_string(minute));
@@ -77,17 +100,7 @@ void controllerSetBookings(int32_t, const lab::Session *b, int n) {
 }
 bool controllerNextEvent(LabEvent *) { return false; }
 void controllerEventSaved(const LabEvent &) {}
-bool controllerNextAbsence(AbsenceRecord *) { return false; }
-void controllerAbsenceSaved(const AbsenceRecord &) {}
 bool controllerTakePhotoRequest() { return false; }
-static bool closingWanted = false;
-static int closingTaken = 0;
-bool controllerClosingPhotoRequest() {
-  const bool asked = closingWanted;
-  closingWanted = false;
-  return asked;
-}
-void controllerClosingPhotoTaken() { closingTaken++; }
 bool cameraTakePhoto(bool, Photo *out) {
   out->base64 = static_cast<char *>(malloc(5));
   strcpy(out->base64, "QUJD");
@@ -126,6 +139,22 @@ static void answer(int code, const std::string &body) {
   };
 }
 
+// A semester from [from] to [to] whose weekly classes are [week] (written
+// as a document with "entries"), the way runQuery answers.
+static std::string semesterRow(const std::string &week, const char *from = "2026-09-01",
+                               const char *to = "2026-12-20") {
+  JsonDocument d;
+  deserializeJson(d, week.c_str(), DeserializationOption::NestingLimit(20));
+  JsonDocument rows;
+  JsonObject f = rows[0]["document"]["fields"].to<JsonObject>();
+  f["from"]["stringValue"] = from;
+  f["to"]["stringValue"] = to;
+  f["entries"] = d["fields"]["entries"];
+  std::string out;
+  serializeJson(rows, out);
+  return out;
+}
+
 static void fresh() {
   fake::sent.clear();
   asked.clear();
@@ -136,9 +165,6 @@ static void fresh() {
   tokenAt = millis();
   cancelledGot.clear();
   cancelledSet = 0;
-  closingWanted = false;
-  closingTaken = 0;
-  closingAsked = false;
   memset(outbox, 0, sizeof(outbox));
   memset(queued, 0, sizeof(queued));
   queuedNext = 0;
@@ -150,7 +176,6 @@ static void fresh() {
   memset(&board, 0, sizeof(board));
   board.temperature = 25;
   board.humidity = 60;
-  board.lux = 200;
   answer(200, "{}");
 }
 
@@ -188,13 +213,16 @@ static void liveMatchesTheContract() {
   JsonDocument doc = lastWrite();
   JsonObjectConst w = doc["writes"][0];
   JsonObjectConst f = w["update"]["fields"];
-  CHECK(keys(f) == (Names{"schema", "temperatureC", "humidityPercent", "lightLux", "smokeMilliVolts",
-                          "pirMotion", "radarPresent", "occupied", "safety", "slots", "demo", "lastCommands",
+  // No light sensor or PIR since 2026-12-04.
+  CHECK(keys(f) == (Names{"schema", "temperatureC", "humidityPercent", "smokeMilliVolts",
+                          "radarPresent", "occupied", "safety", "slots", "demo", "lastCommands",
                           "wifiRssi", "cameraUrl", "occurredAt"}));
   CHECK(f["temperatureC"].as<JsonObjectConst>().size() == 1);
   CHECK(f["temperatureC"]["nullValue"].isNull());
   JsonObjectConst safety = f["safety"]["mapValue"]["fields"];
-  CHECK(keys(safety) == (Names{"state", "warmingUp", "fault", "canCheck", "eventId", "causes"}));
+  CHECK(keys(safety) ==
+        (Names{"state", "level", "warmingUp", "fault", "canCheck", "canRaise", "eventId",
+               "causes"}));
   CHECK(std::string(safety["state"]["stringValue"] | "") == "confirmed");
   CHECK(safety["causes"]["arrayValue"]["values"].size() == 2);
   JsonObjectConst slots = f["slots"]["mapValue"]["fields"];
@@ -202,6 +230,29 @@ static void liveMatchesTheContract() {
   CHECK(keys(slots["4"]["mapValue"]["fields"]) == (Names{"on", "mode", "reason", "kind"}));
   CHECK(std::string(w["updateTransforms"][0]["fieldPath"] | "") == "updatedAt");
   CHECK(std::string(f["occurredAt"]["timestampValue"] | "").compare(0, 10, "2026-11-23") == 0);
+}
+
+static void liveSaysTheLevel() {
+  board.safety = lab::SafetyState::Confirmed;
+  board.level = lab::GasLevel::High;
+  CHECK(sendLive(board));
+  JsonDocument doc = lastWrite();
+  JsonObjectConst safety = doc["writes"][0]["update"]["fields"]["safety"]["mapValue"]["fields"];
+  CHECK(std::string(safety["level"]["stringValue"] | "") == "high");
+}
+
+static void closedWhileHighSaysWho() {
+  board.safety = lab::SafetyState::Paused;
+  board.causes = lab::kCauseSmoke;
+  board.level = lab::GasLevel::None;
+  strcpy(board.pausedBy, "Aina");
+  CHECK(sendLive(board));
+  JsonDocument doc = lastWrite();
+  JsonObjectConst safety = doc["writes"][0]["update"]["fields"]["safety"]["mapValue"]["fields"];
+  CHECK(std::string(safety["state"]["stringValue"] | "") == "paused");
+  CHECK(std::string(safety["level"]["stringValue"] | "") == "none");
+  CHECK(std::string(safety["pausedBy"]["stringValue"] | "") == "Aina");
+  CHECK(safety["pausedUntil"].isNull());
 }
 
 static void historyIsCreateOnly() {
@@ -215,13 +266,58 @@ static void historyIsCreateOnly() {
   CHECK(w["update"]["fields"]["recordedAt"].is<JsonObjectConst>());
 }
 
+static void aRecordCarriesEverySecond() {
+  secondsSentTo = 0;
+  // The third second is missing, and the gas sensor was warming up at first.
+  kept = {{1000, 221, 60, NO_READING, false}, {1001, 354, 60, 1310, true}, {1003, 230, 61, 700, true}};
+  CHECK(sendHistory(board));
+  JsonDocument doc = lastWrite();
+  JsonObjectConst f = doc["writes"][0]["update"]["fields"];
+  auto text = [&](const char *name) { return std::string(f[name]["stringValue"] | ""); };
+  CHECK(std::string(f["secondsFrom"]["integerValue"] | "") == "1000");
+  CHECK(text("temperatureSeconds") == "22.1,35.4,,23.0");
+  CHECK(text("humiditySeconds") == "60,60,,61");
+  CHECK(text("smokeSeconds") == ",1310,,700");
+  CHECK(text("presentSeconds") == "01-1");
+  CHECK(fabs(f["temperatureMaxC"]["doubleValue"].as<float>() - 35.4f) < 0.01f);
+  CHECK(std::string(f["smokeMaxMilliVolts"]["integerValue"] | "") == "1310");
+  // Sent once: the next record starts after them.
+  kept.push_back({1004, 231, 61, 690, false});
+  CHECK(sendHistory(board));
+  JsonDocument next = lastWrite();
+  JsonObjectConst n = next["writes"][0]["update"]["fields"];
+  CHECK(std::string(n["secondsFrom"]["integerValue"] | "") == "1004");
+  CHECK(std::string(n["temperatureSeconds"]["stringValue"] | "") == "23.1");
+  // A failed write keeps them for the next one.
+  kept.push_back({1005, 232, 61, 690, false});
+  answer(500, "{}");
+  CHECK(!sendHistory(board));
+  answer(200, "{}");
+  CHECK(sendHistory(board));
+  JsonDocument last = lastWrite();
+  CHECK(std::string(last["writes"][0]["update"]["fields"]["secondsFrom"]["integerValue"] | "") ==
+        "1005");
+  kept.clear();
+}
+
+static void theDayKeepsAPeakBetweenTwoSamples() {
+  resetStats(dayWaiting, dayWaiting.day);
+  peak = {35.4f, 1310};
+  sampleDay(board);
+  CHECK(fabs(dayWaiting.tempMax - 35.4f) < 0.01f && dayWaiting.smokeMax == 1310);
+  sampleDay(board);
+  CHECK(fabs(dayWaiting.tempMax - 35.4f) < 0.01f);
+  resetStats(dayWaiting, dayWaiting.day);
+}
+
 static void newAlertIsComplete() {
   CHECK(sendEvent(someEvent()));
   JsonDocument doc = lastWrite();
   JsonObjectConst w = doc["writes"][0];
   JsonObjectConst f = w["update"]["fields"];
   CHECK(keys(f) == (Names{"schema", "category", "title", "occurredAt", "smokeMilliVolts",
-                          "temperatureC", "stage", "causes"}));
+                          "temperatureC", "stage", "causes", "level"}));
+  CHECK(std::string(f["level"]["stringValue"] | "") == "low");
   CHECK(std::string(f["schema"]["integerValue"] | "") == "2");
   CHECK(std::string(f["stage"]["stringValue"] | "") == "suspected");
   CHECK(!w["updateMask"].is<JsonObjectConst>());
@@ -229,7 +325,8 @@ static void newAlertIsComplete() {
 }
 
 static void alertUpdateTouchesOnlyWhatTheRulesAllow() {
-  const Names allowed = {"stage", "causes", "confirmedAt", "clearedAt", "closedAt", "outcome", "checkedBy"};
+  const Names allowed = {"stage",   "causes",    "confirmedAt", "clearedAt",  "closedAt",
+                         "outcome", "checkedBy", "checkedHow",  "level",      "raisedBy"};
   const Stage stages[] = {Stage::Suspected, Stage::Confirmed, Stage::Clear, Stage::Dismissed,
                           Stage::Checked,   Stage::Fault,     Stage::Recovered};
   for (Stage stage : stages) {
@@ -240,8 +337,11 @@ static void alertUpdateTouchesOnlyWhatTheRulesAllow() {
     if (stage != Stage::Confirmed) e.clearedAt = e.occurredAt + 90;
     e.closedAt = e.occurredAt + 200;
     if (stage == Stage::Checked) {
-      e.outcome = Outcome::Test;
+      e.outcome = Outcome::False;
       strcpy(e.checkedBy, "Aina");
+      e.how = CheckedHow::Camera;
+      e.high = true;
+      strcpy(e.raisedBy, "Aina");
     }
     fake::sent.clear();
     CHECK(sendEvent(e));
@@ -289,6 +389,20 @@ static void commandRunsOnce() {
   CHECK(handled[1].accepted);
 }
 
+static void keepOnCarriesItsMinutes() {
+  answer(200, command("slot1", "k1", 5,
+                      ",\"mode\":{\"stringValue\":\"manual\"},\"on\":{\"booleanValue\":true},"
+                      "\"holdMinutes\":{\"integerValue\":\"120\"}"));
+  CHECK(readCommands());
+  CHECK(asked.size() == 1 && asked[0] == "slot1 manual on hold120");
+  // Never longer than 12 hours.
+  answer(200, command("slot1", "k2", 5,
+                      ",\"mode\":{\"stringValue\":\"manual\"},\"on\":{\"booleanValue\":true},"
+                      "\"holdMinutes\":{\"integerValue\":\"5000\"}"));
+  CHECK(readCommands());
+  CHECK(asked.size() == 2 && asked[1] == "slot1 manual on hold720");
+}
+
 static void oldCommandIsIgnored() {
   answer(200, command("allAuto", "old", 300, ""));
   readCommands();
@@ -321,9 +435,26 @@ static void incompleteCommandIsRefused() {
 static void roomCheckIsPassedOn() {
   answer(200, command("roomCheck", "c1", 1,
                       ",\"eventId\":{\"stringValue\":\"evt-9\"},\"outcome\":{\"stringValue\":\"test\"},"
-                      "\"byName\":{\"stringValue\":\"Aina\"}"));
+                      "\"how\":{\"stringValue\":\"camera\"},\"byName\":{\"stringValue\":\"Aina\"}"));
   readCommands();
-  CHECK(asked.size() == 1 && asked[0] == "check evt-9 test Aina");
+  CHECK(asked.size() == 1 && asked[0] == "check evt-9 test Aina camera");
+  CHECK(handled[6].accepted);
+}
+
+static void raiseHighIsPassedOn() {
+  answer(200, command("raiseHigh", "h1", 1,
+                      ",\"eventId\":{\"stringValue\":\"evt-9\"},"
+                      "\"how\":{\"stringValue\":\"person\"},\"byName\":{\"stringValue\":\"Aina\"}"));
+  readCommands();
+  CHECK(asked.size() == 1 && asked[0] == "high evt-9 Aina person");
+  CHECK(handled[8].accepted);
+}
+
+static void raiseHighWithoutHowIsRefused() {
+  answer(200, command("raiseHigh", "h2", 1,
+                      ",\"eventId\":{\"stringValue\":\"evt-9\"},\"byName\":{\"stringValue\":\"Aina\"}"));
+  readCommands();
+  CHECK(asked.size() == 1 && !handled[8].accepted);
 }
 
 static void damagedAnswersChangeNothing() {
@@ -364,41 +495,12 @@ static void aDayOfHalfHourBookingsFits() {
   if (bookingsGot.size() == 28) CHECK(bookingsGot[27].end == 21 * 60);
 }
 
-// The ids and results firestore.rules looks up before a booking can be taken.
-static void attendanceSaysLateOrAbsent() {
-  AbsenceRecord a;
-  memset(&a, 0, sizeof(a));
-  strcpy(a.session.id, "b1795395600000000");
-  a.session.start = 600;
-  a.session.end = 720;
-  struct Case {
-    bool booking, arrived;
-    const char *result, *suffix;
-  };
-  const Case cases[] = {{false, false, "noShow", ""},
-                        {true, false, "notArrived", ""},
-                        {true, true, "arrived", "_arrived"}};
-  for (const Case &c : cases) {
-    a.session.booking = c.booking;
-    a.arrived = c.arrived;
-    fake::sent.clear();
-    CHECK(sendAbsence(a));
-    JsonDocument doc = lastWrite();
-    JsonObjectConst update = doc["writes"][0]["update"];
-    const std::string name = update["name"] | "";
-    const std::string want = std::string("/attendance/2026-11-23_b1795395600000000") + c.suffix;
-    CHECK(name.size() > want.size() && name.compare(name.size() - want.size(), want.size(), want) == 0);
-    CHECK(std::string(update["fields"]["result"]["stringValue"] | "") == c.result);
-    CHECK(std::string(update["fields"]["start"]["integerValue"] | "") == "600");
-  }
-}
-
 static void timetableUnderstandsBothClocks() {
-  answer(200,
+  answer(200, semesterRow(
          "{\"fields\":{\"entries\":{\"arrayValue\":{\"values\":[{\"mapValue\":{\"fields\":{"
          "\"day\":{\"integerValue\":\"2\"},\"id\":{\"stringValue\":\"x\"},"
          "\"subject\":{\"stringValue\":\"DCS1101\"},\"start\":{\"stringValue\":\"2:00 PM\"},"
-         "\"end\":{\"stringValue\":\"16:00\"}}}}]}}}}");
+         "\"end\":{\"stringValue\":\"16:00\"}}}}]}}}}"));
   readWeek();
   CHECK(weekGot.size() == 1);
   if (weekGot.size() == 1) {
@@ -444,7 +546,7 @@ static void recoveryClosesTheRecord() {
   CHECK(sendRecovery(1));
   JsonDocument doc = lastWrite();
   JsonObjectConst w = doc["writes"][0];
-  CHECK(std::string(w["update"]["name"] | "").find("/health/sys-lux-") != std::string::npos);
+  CHECK(std::string(w["update"]["name"] | "").find("/health/sys-mq2-fault-") != std::string::npos);
   CHECK(keys(w["update"]["fields"]) == (Names{"status", "fixedBy"}));
   CHECK(std::string(w["update"]["fields"]["status"]["stringValue"] | "") == "fixed");
   CHECK(w["updateMask"]["fieldPaths"].size() == 2);
@@ -454,6 +556,24 @@ static void recoveryClosesTheRecord() {
   const size_t before = fake::sent.size();
   CHECK(sendRecovery(1));
   CHECK(fake::sent.size() == before);
+}
+
+// Marked fixed (403) or deleted (404) by a person first: not tried again.
+static void recoveryOfAClosedRecordIsNotRepeated() {
+  for (const int code : {403, 404}) {
+    problemRecord[0] = "sys-dht-2026-12-22";
+    answer(code, "{}");
+    CHECK(sendRecovery(0));
+    CHECK(problemRecord[0].isEmpty());
+  }
+  // No answer or a server fault: kept for another try.
+  for (const int code : {-1, 500, 429}) {
+    problemRecord[0] = "sys-dht-2026-12-22";
+    answer(code, "{}");
+    CHECK(!sendRecovery(0));
+    CHECK(!problemRecord[0].isEmpty());
+  }
+  problemRecord[0] = "";
 }
 
 // In demo mode a problem is its own record, marked, so it can be shown again.
@@ -488,121 +608,16 @@ static void photoIsValidJson() {
   CHECK(keys(alarm["fields"].as<JsonObjectConst>()) ==
         (Names{"jpeg", "width", "height", "capturedAt", "eventId"}));
   CHECK(std::string(alarm["fields"]["eventId"]["stringValue"] | "") == "evt-7");
+  // Every alarm's photo is also kept for good, under its own event.
+  bool kept = false;
+  for (const Sent &x : fake::sent) {
+    if (x.url.find("/alarmPhotos/evt-7?") != std::string::npos) kept = true;
+  }
+  CHECK(kept);
   // An ordinary photo does not replace it.
   fake::sent.clear();
   CHECK(sendPhoto(false));
   CHECK(photoDoc("alarm").isNull());
-}
-
-// A fake Groq that sees [items], and a Firestore that saves everything.
-static void groqSees(const std::string &items, int groqCode = 200) {
-  fake::server = [items, groqCode](const Sent &s, std::string *out) {
-    if (s.url.find("api.groq.com") != std::string::npos) {
-      JsonDocument answer;
-      answer["choices"][0]["message"]["content"] = "{\"items\":" + items + "}";
-      std::string text;
-      serializeJson(answer, text);
-      *out = text;
-      return groqCode;
-    }
-    *out = "{}";
-    return 200;
-  };
-}
-
-static std::vector<JsonDocument> healthWrites() {
-  std::vector<JsonDocument> found;
-  for (const Sent &s : fake::sent) {
-    if (s.url.find(":commit") == std::string::npos) continue;
-    JsonDocument doc;
-    if (deserializeJson(doc, s.body.c_str(), DeserializationOption::NestingLimit(20))) continue;
-    if (std::string(doc["writes"][0]["update"]["name"] | "").find("/health/") != std::string::npos) {
-      found.push_back(doc);
-    }
-  }
-  return found;
-}
-
-// A5: the photo goes to Groq with the question; each thing it saw becomes an
-// open health record; the lights are given back as soon as the photo is in.
-static void closingCheckRecordsWhatAiSaw() {
-  groqSees("[{\"what\":\"soldering iron\",\"where\":\"bench, left\",\"why\":\"left out\"},"
-           "{\"what\":\"\"},{\"what\":\"bag\"}]");
-  closingCheck();
-  CHECK(closingTaken == 1);
-  const Sent *groq = nullptr;
-  for (const Sent &s : fake::sent) {
-    if (s.url.find("api.groq.com") != std::string::npos) groq = &s;
-  }
-  CHECK(groq != nullptr);
-  if (groq != nullptr) {
-    JsonDocument body;
-    CHECK(!deserializeJson(body, groq->body.c_str(), DeserializationOption::NestingLimit(20)));
-    CHECK(std::string(body["model"] | "") == GROQ_VISION_MODEL);
-    CHECK(std::string(body["messages"][0]["content"][1]["image_url"]["url"] | "") ==
-          "data:image/jpeg;base64,QUJD");
-    CHECK(std::string(body["messages"][0]["content"][0]["text"] | "").find("closing") !=
-          std::string::npos);
-  }
-  // The photo and the result, for the Camera page.
-  JsonDocument closing = photoDoc("closing");
-  CHECK(std::string(closing["fields"]["result"]["stringValue"] | "") == "found");
-  CHECK(closing["fields"]["items"]["arrayValue"]["values"].size() == 2);
-  CHECK(std::string(closing["fields"]["items"]["arrayValue"]["values"][0]["stringValue"] | "") ==
-        "Soldering iron (bench, left)");
-  CHECK(std::string(closing["fields"]["jpeg"]["bytesValue"] | "") == "QUJD");
-  const std::vector<JsonDocument> writes = healthWrites();
-  CHECK(writes.size() == 2);  // the empty one is skipped
-  if (writes.size() == 2) {
-    JsonObjectConst w = writes[0]["writes"][0];
-    CHECK(std::string(w["update"]["name"] | "").find("/health/ai-close-2026-11-23-0") !=
-          std::string::npos);
-    JsonObjectConst f = w["update"]["fields"];
-    CHECK(std::string(f["location"]["stringValue"] | "") == "Soldering iron (bench, left)");
-    CHECK(std::string(f["source"]["stringValue"] | "") == "system");
-    CHECK(std::string(f["status"]["stringValue"] | "") == "open");
-    CHECK(std::string(f["note"]["stringValue"] | "").find("Closing check (AI): left out") == 0);
-    CHECK(w["currentDocument"]["exists"] == false);
-    CHECK(std::string(writes[1]["writes"][0]["update"]["fields"]["location"]["stringValue"] | "") ==
-          "Bag");
-  }
-}
-
-static void closingCheckWithoutAnAnswerSavesNothing() {
-  groqSees("[]", 503);
-  closingCheck();
-  CHECK(closingTaken == 1);
-  CHECK(healthWrites().empty());
-  // The photo is still kept, saying AI did not answer.
-  CHECK(std::string(photoDoc("closing")["fields"]["result"]["stringValue"] | "") == "unavailable");
-}
-
-static void closingCheckInDemoIsMarked() {
-  board.demo = true;
-  groqSees("[{\"what\":\"multimeter\",\"why\":\"left on\"}]");
-  closingCheck();
-  const std::vector<JsonDocument> writes = healthWrites();
-  CHECK(writes.size() == 1);
-  if (writes.size() == 1) {
-    JsonObjectConst w = writes[0]["writes"][0];
-    CHECK(std::string(w["update"]["name"] | "").find("/health/demo-ai-close-") != std::string::npos);
-    CHECK(w["update"]["fields"]["demo"]["booleanValue"] == true);
-    CHECK(std::string(w["update"]["fields"]["note"]["stringValue"] | "").rfind("Demo: ", 0) == 0);
-  }
-}
-
-// The request waits for the lights, then runs once inside the normal loop.
-static void closingRequestRunsAfterTheLightsSettle() {
-  fake::online = true;
-  groqSees("[]");
-  closingWanted = true;
-  cloudService();
-  CHECK(closingTaken == 0);
-  fake::ms += CLOSING_SETTLE_MS;
-  cloudService();
-  CHECK(closingTaken == 1);
-  cloudService();
-  CHECK(closingTaken == 1);
 }
 
 // --- Alarm messages -----------------------------------------------------------
@@ -644,6 +659,7 @@ static LabEvent confirmedSmoke() {
   e.category = Category::Safety;
   e.confirmedAt = e.occurredAt;
   e.smokeMv = 2300;
+  e.high = true;
   return e;
 }
 
@@ -653,10 +669,11 @@ static void instanceIsTakenFromAPastedAddress() {
   CHECK(std::string(id) == "instance123456");
 }
 
-static void confirmedAlarmGoesOutOnceOnBothChannels() {
+static void highAlarmGoesOutOnceOnBothChannels() {
   twoOfEach();
   servicesAccept();
   const LabEvent e = confirmedSmoke();
+  board.smokeMv = 2450;  // the message gives the reading now, not at the start
   queueAlarm(e);
   queueAlarm(e);  // the same alarm again: nothing more
   for (int i = 0; i < 6; i++) serviceOutbox();
@@ -667,13 +684,13 @@ static void confirmedAlarmGoesOutOnceOnBothChannels() {
     if (s.url.find("emailjs.com") != std::string::npos) deserializeJson(email, s.body.c_str());
   }
   CHECK(std::string(email["template_params"]["to_email"] | "") == "a@example.test,b@example.test");
-  CHECK(std::string(email["template_params"]["subject"] | "").find("Smoke alarm") == 0);
-  CHECK(std::string(email["template_params"]["message"] | "").find("2300 mV") != std::string::npos);
+  CHECK(std::string(email["template_params"]["subject"] | "").find("High gas alarm") == 0);
+  CHECK(std::string(email["template_params"]["message"] | "").find("2450 mV") != std::string::npos);
   CHECK(std::string(email["accessToken"] | "") == "private-test");
   bool whatsappToInstance = false, formBody = false;
   for (const Sent &s : fake::sent) {
     if (s.url == "https://api.ultramsg.com/instance123456/messages/chat") whatsappToInstance = true;
-    if (s.body.find("token=token-test&to=60123456789&body=Smoke%20alarm") == 0) formBody = true;
+    if (s.body.find("token=token-test&to=60123456789&body=High%20gas%20alarm") == 0) formBody = true;
   }
   CHECK(whatsappToInstance);
   CHECK(formBody);
@@ -702,9 +719,12 @@ static void failedChannelIsTriedThreeTimesThenMarkedFailed() {
   JsonObjectConst n = doc["writes"][0]["update"]["fields"]["notify"]["mapValue"]["fields"];
   CHECK(std::string(n["email"]["stringValue"] | "") == "accepted");
   CHECK(std::string(n["whatsapp"]["stringValue"] | "") == "failed");
+  // Why, in the service's own words, so a person can fix it.
+  CHECK(std::string(n["whatsappWhy"]["stringValue"] | "") == "500 x");
+  CHECK(n["emailWhy"].isNull());
 }
 
-static void onlyConfirmedRecentAlarmsAreSent() {
+static void onlyHighRecentAlarmsAreSent() {
   twoOfEach();
   servicesAccept();
   LabEvent suspected = someEvent();
@@ -714,6 +734,11 @@ static void onlyConfirmedRecentAlarmsAreSent() {
   strcpy(old.id, "old");
   old.occurredAt = static_cast<uint32_t>(fake::now(nullptr)) - NOTIFY_MAX_AGE_S - 60;
   queueAlarm(old);
+  // Medium is for the technicians' phones only: no email, no WhatsApp.
+  LabEvent medium = confirmedSmoke();
+  strcpy(medium.id, "medium");
+  medium.high = false;
+  queueAlarm(medium);
   for (int i = 0; i < 4; i++) serviceOutbox();
   CHECK(sentTo("emailjs.com") == 0);
   CHECK(sentTo("ultramsg.com") == 0);
@@ -777,14 +802,14 @@ static void cancelledClassesAreRead() {
 }
 
 static void courseCodeNamesTheClass() {
-  answer(200,
+  answer(200, semesterRow(
          "{\"fields\":{\"entries\":{\"arrayValue\":{\"values\":["
          "{\"mapValue\":{\"fields\":{\"day\":{\"integerValue\":\"0\"},\"id\":{\"stringValue\":\"a\"},"
          "\"start\":{\"stringValue\":\"9:00 AM\"},\"end\":{\"stringValue\":\"11:00 AM\"},"
          "\"subject\":{\"stringValue\":\"Embedded Systems\"},\"code\":{\"stringValue\":\"EEE3013\"}}}},"
          "{\"mapValue\":{\"fields\":{\"day\":{\"integerValue\":\"1\"},\"id\":{\"stringValue\":\"b\"},"
          "\"start\":{\"stringValue\":\"9:00 AM\"},\"end\":{\"stringValue\":\"11:00 AM\"},"
-         "\"subject\":{\"stringValue\":\"Networks\"}}}}]}}}}");
+         "\"subject\":{\"stringValue\":\"Networks\"}}}}]}}}}"));
   readWeek();
   CHECK(weekGot.size() == 2);
   if (weekGot.size() == 2) {
@@ -793,32 +818,10 @@ static void courseCodeNamesTheClass() {
   }
 }
 
-// Outside the semester the weekly classes are not passed on.
-static void noClassesOutsideTheSemester() {
-  const std::string week =
-      "{\"fields\":{\"entries\":{\"arrayValue\":{\"values\":["
-      "{\"mapValue\":{\"fields\":{\"day\":{\"integerValue\":\"0\"},\"id\":{\"stringValue\":\"a\"},"
-      "\"start\":{\"stringValue\":\"9:00 AM\"},\"end\":{\"stringValue\":\"11:00 AM\"},"
-      "\"subject\":{\"stringValue\":\"Embedded Systems\"}}}}]}}}}";
-  answer(200, week);
-  strcpy(semesterFrom, "2026-12-01");  // the fake day is 2026-11-23
-  strcpy(semesterTo, "2027-03-31");
-  readWeek();
-  CHECK(weekGot.empty());
-  strcpy(semesterFrom, "2026-09-01");
-  strcpy(semesterTo, "2026-12-20");
-  readWeek();
-  CHECK(weekGot.size() == 1);
-  semesterFrom[0] = semesterTo[0] = '\0';
-  readWeek();
-  CHECK(weekGot.size() == 1);
-}
-
 // The day's numbers go as increments, so nothing is counted twice.
 static void dayNumbersGoAsIncrements() {
   board.temperature = 26;
   board.humidity = 60;
-  board.lux = 300;
   board.smokeMv = 550;
   board.occupied = true;
   board.kind[0] = lab::Kind::Light;
@@ -875,38 +878,224 @@ static void aFailedSendKeepsTheNumbers() {
   CHECK(dayWaiting.minutes == 0);
 }
 
+// The classes of the semester that covers today; none between semesters.
+static void theSemesterThatCoversTodayCounts() {
+  const std::string week =
+      "{\"fields\":{\"entries\":{\"arrayValue\":{\"values\":["
+      "{\"mapValue\":{\"fields\":{\"day\":{\"integerValue\":\"0\"},\"id\":{\"stringValue\":\"a\"},"
+      "\"start\":{\"stringValue\":\"9:00 AM\"},\"end\":{\"stringValue\":\"11:00 AM\"},"
+      "\"subject\":{\"stringValue\":\"Embedded Systems\"}}}}]}}}}";
+  answer(200, semesterRow(week, "2026-12-01", "2027-03-31"));  // the fake day is 2026-11-23
+  readWeek();
+  CHECK(weekGot.empty());
+  const std::string query = fake::sent.back().body;
+  CHECK(fake::sent.back().url.find(":runQuery") != std::string::npos);
+  CHECK(query.find("\"semesters\"") != std::string::npos);
+  CHECK(query.find("GREATER_THAN_OR_EQUAL") != std::string::npos);
+  CHECK(query.find("2026-11-23") != std::string::npos);
+  answer(200, semesterRow(week, "2026-09-01", "2026-12-20"));
+  readWeek();
+  CHECK(weekGot.size() == 1);
+  answer(200, "[{\"readTime\":\"2026-11-23T01:00:00Z\"}]");  // no semester left
+  readWeek();
+  CHECK(weekGot.empty());
+  answer(200, semesterRow(week));
+  readWeek();
+  answer(500, "{}");
+  readWeek();
+  CHECK(weekGot.size() == 1);  // a failed read keeps what the board had
+}
+
+// --- One person's message (booking cancelled) -------------------------------
+
+static std::string outboxRow(const char *email, const char *phone) {
+  return std::string("[{\"document\":{\"name\":\"projects/p/databases/(default)/documents/labs/"
+                     "lab-b03/outbox/c-b1-660\",\"fields\":{") +
+         "\"toEmail\":{\"stringValue\":\"" + email + "\"},\"toPhone\":{\"stringValue\":\"" +
+         phone +
+         "\"},\"subject\":{\"stringValue\":\"Booking cancelled: B03\"},"
+         "\"text\":{\"stringValue\":\"Your booking was cancelled. Reason: Repairs.\"},"
+         "\"status\":{\"stringValue\":\"waiting\"}}}}]";
+}
+
+static void outboxAnswers(const std::string &rows) {
+  fake::server = [rows](const Sent &s, std::string *out) {
+    if (s.url.find(":runQuery") != std::string::npos) {
+      *out = rows;
+      return 200;
+    }
+    if (s.url.find("emailjs.com") != std::string::npos) {
+      *out = "OK";
+      return 200;
+    }
+    if (s.url.find("ultramsg.com") != std::string::npos) {
+      *out = "{\"sent\":\"true\",\"message\":\"ok\"}";
+      return 200;
+    }
+    *out = "{}";
+    return 200;
+  };
+}
+
+static JsonDocument lastOutboxWrite() {
+  JsonDocument found;
+  for (const Sent &s : fake::sent) {
+    if (s.url.find(":commit") == std::string::npos) continue;
+    JsonDocument doc;
+    if (deserializeJson(doc, s.body.c_str(), DeserializationOption::NestingLimit(20))) continue;
+    if (std::string(doc["writes"][0]["update"]["name"] | "").find("/outbox/") != std::string::npos) {
+      found = doc;
+    }
+  }
+  return found;
+}
+
+static void noticeGoesToThatPersonOnly() {
+  twoOfEach();  // the alarm list is not used
+  outboxAnswers(outboxRow("sam@example.test", "60111222333"));
+  readNotices();
+  for (int i = 0; i < 4; i++) serviceOutbox();
+  CHECK(sentTo("emailjs.com") == 1);
+  CHECK(sentTo("ultramsg.com") == 1);
+  for (const Sent &s : fake::sent) {
+    if (s.url.find("emailjs.com") != std::string::npos) {
+      JsonDocument email;
+      deserializeJson(email, s.body.c_str());
+      CHECK(std::string(email["template_params"]["to_email"] | "") == "sam@example.test");
+      CHECK(std::string(email["template_params"]["subject"] | "") == "Booking cancelled: B03");
+    }
+    if (s.url.find("ultramsg.com") != std::string::npos) {
+      CHECK(s.body.find("&to=60111222333&") != std::string::npos);
+    }
+  }
+  JsonDocument doc = lastOutboxWrite();
+  JsonObjectConst w = doc["writes"][0];
+  const std::string name = w["update"]["name"] | "";
+  CHECK(name.find("/outbox/c-b1-660") != std::string::npos);
+  CHECK(std::string(w["update"]["fields"]["status"]["stringValue"] | "") == "sent");
+  CHECK(std::string(w["update"]["fields"]["email"]["stringValue"] | "") == "accepted");
+  CHECK(std::string(w["update"]["fields"]["whatsapp"]["stringValue"] | "") == "accepted");
+  for (int i = 0; i < OUTBOX; i++) CHECK(!outbox[i].used);
+  // Still "waiting" in a stale answer: never sent twice.
+  const size_t before = fake::sent.size();
+  readNotices();
+  for (int i = 0; i < 4; i++) serviceOutbox();
+  CHECK(sentTo("emailjs.com") == 1);
+  CHECK(fake::sent.size() == before + 1);  // only the query
+}
+
+static void noticeWithNoAddressIsSkipped() {
+  outboxAnswers(outboxRow("", ""));
+  readNotices();
+  CHECK(sentTo("emailjs.com") == 0);
+  CHECK(sentTo("ultramsg.com") == 0);
+  JsonDocument doc = lastOutboxWrite();
+  CHECK(std::string(doc["writes"][0]["update"]["fields"]["status"]["stringValue"] | "") ==
+        "skipped");
+}
+
+// Odd and even weeks count from the week the semester starts in.
+static void weeksCountFromTheSemesterStart() {
+  CHECK(dayNumber("1970-01-01") == 0);
+  CHECK(dayNumber("2026-11-23") == 20780);
+  const int32_t from = dayNumber("2026-11-04");  // a Wednesday
+  CHECK(semesterWeek(dayNumber("2026-11-02"), from) == 1);  // its Monday
+  CHECK(semesterWeek(dayNumber("2026-11-08"), from) == 1);  // its Sunday
+  CHECK(semesterWeek(dayNumber("2026-11-09"), from) == 2);
+  CHECK(semesterWeek(dayNumber("2026-11-23"), from) == 4);
+  CHECK(inWeek("odd", 1) && !inWeek("odd", 2));
+  CHECK(inWeek("even", 4) && !inWeek("even", 3));
+  CHECK(inWeek("", 3) && inWeek("all", 2));
+}
+
+// Only this week's classes reach the board; a closed day has none.
+static void oddEvenWeeksAndClosedDays() {
+  const std::string week =
+      "{\"fields\":{\"entries\":{\"arrayValue\":{\"values\":["
+      "{\"mapValue\":{\"fields\":{\"day\":{\"integerValue\":\"0\"},\"id\":{\"stringValue\":\"a\"},"
+      "\"start\":{\"stringValue\":\"9:00 AM\"},\"end\":{\"stringValue\":\"11:00 AM\"},"
+      "\"subject\":{\"stringValue\":\"Every week\"}}}},"
+      "{\"mapValue\":{\"fields\":{\"day\":{\"integerValue\":\"0\"},\"id\":{\"stringValue\":\"b\"},"
+      "\"start\":{\"stringValue\":\"1:00 PM\"},\"end\":{\"stringValue\":\"2:00 PM\"},"
+      "\"subject\":{\"stringValue\":\"Odd\"},\"weeks\":{\"stringValue\":\"odd\"}}}},"
+      "{\"mapValue\":{\"fields\":{\"day\":{\"integerValue\":\"0\"},\"id\":{\"stringValue\":\"c\"},"
+      "\"start\":{\"stringValue\":\"3:00 PM\"},\"end\":{\"stringValue\":\"4:00 PM\"},"
+      "\"subject\":{\"stringValue\":\"Even\"},\"weeks\":{\"stringValue\":\"even\"}}}}]}}}}";
+  // The fake day 2026-11-23 is week 4 of a semester from 2026-11-04: even.
+  const std::string semester = semesterRow(week, "2026-11-04", "2027-03-01");
+  const auto serve = [semester](const std::string &holidays) {
+    fake::server = [semester, holidays](const Sent &s, std::string *out) {
+      *out = s.body.find("\"holidays\"") != std::string::npos ? holidays : semester;
+      return 200;
+    };
+  };
+  serve("[{\"readTime\":\"x\"}]");
+  readWeek();
+  CHECK(weekGot.size() == 2);
+  if (weekGot.size() == 2) {
+    CHECK(std::string(weekGot[0].session.id) == "a");
+    CHECK(std::string(weekGot[1].session.id) == "c");
+  }
+  serve("[{\"document\":{\"name\":\"p/labs/lab-b03/holidays/h1\",\"fields\":{\"from\":{\"stringValue\":\"2026-11-20\"},"
+        "\"to\":{\"stringValue\":\"2026-11-24\"},\"name\":{\"stringValue\":\"Deepavali\"}}}}]");
+  readWeek();
+  CHECK(weekGot.empty());
+  serve("[{\"document\":{\"name\":\"p/labs/lab-b03/holidays/h1\",\"fields\":{\"from\":{\"stringValue\":\"2026-11-25\"},"
+        "\"to\":{\"stringValue\":\"2026-11-25\"}}}}]");
+  readWeek();
+  CHECK(weekGot.size() == 2);  // closed another day
+}
+
+// In a demonstration the board leaves its record open for a person.
+static void demoRecordsWaitForAPerson() {
+  problemRecord[0] = "demo-sys-dht-2026-11-23-1007";
+  answer(200, "{}");
+  const size_t before = fake::sent.size();
+  CHECK(sendRecovery(0));
+  CHECK(fake::sent.size() == before);
+  CHECK(problemRecord[0].isEmpty());
+}
+
 int main() {
   RUN(liveMatchesTheContract);
-  RUN(closingCheckRecordsWhatAiSaw);
   RUN(cancelledClassesAreRead);
   RUN(dayNumbersGoAsIncrements);
   RUN(aFailedSendKeepsTheNumbers);
-  RUN(noClassesOutsideTheSemester);
   RUN(courseCodeNamesTheClass);
+  RUN(theSemesterThatCoversTodayCounts);
+  RUN(weeksCountFromTheSemesterStart);
+  RUN(oddEvenWeeksAndClosedDays);
+  RUN(demoRecordsWaitForAPerson);
+  RUN(recoveryOfAClosedRecordIsNotRepeated);
+  RUN(noticeGoesToThatPersonOnly);
+  RUN(noticeWithNoAddressIsSkipped);
   RUN(instanceIsTakenFromAPastedAddress);
-  RUN(confirmedAlarmGoesOutOnceOnBothChannels);
+  RUN(highAlarmGoesOutOnceOnBothChannels);
   RUN(failedChannelIsTriedThreeTimesThenMarkedFailed);
-  RUN(onlyConfirmedRecentAlarmsAreSent);
+  RUN(onlyHighRecentAlarmsAreSent);
   RUN(switchedOffOrNobodyMeansNothingSent);
   RUN(newSensorProblemSendsOneEmail);
   RUN(recipientsAreReadAndChecked);
-  RUN(closingCheckWithoutAnAnswerSavesNothing);
-  RUN(closingCheckInDemoIsMarked);
-  RUN(closingRequestRunsAfterTheLightsSettle);
   RUN(historyIsCreateOnly);
+  RUN(aRecordCarriesEverySecond);
+  RUN(theDayKeepsAPeakBetweenTwoSamples);
   RUN(newAlertIsComplete);
   RUN(alertUpdateTouchesOnlyWhatTheRulesAllow);
   RUN(lostAnswerBecomesAnUpdate);
   RUN(failedAlertIsNotSaved);
   RUN(commandRunsOnce);
+  RUN(keepOnCarriesItsMinutes);
   RUN(oldCommandIsIgnored);
   RUN(oldCommandIsNotReportedAsRefused);
   RUN(incompleteCommandIsRefused);
   RUN(roomCheckIsPassedOn);
+  RUN(raiseHighIsPassedOn);
+  RUN(raiseHighWithoutHowIsRefused);
+  RUN(liveSaysTheLevel);
+  RUN(closedWhileHighSaysWho);
   RUN(damagedAnswersChangeNothing);
   RUN(halfHoursBecomeBookings);
   RUN(aDayOfHalfHourBookingsFits);
-  RUN(attendanceSaysLateOrAbsent);
   RUN(timetableUnderstandsBothClocks);
   RUN(devicesFollowTheRegistry);
   RUN(timesRoundTrip);

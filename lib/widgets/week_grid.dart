@@ -1,30 +1,52 @@
 import 'package:flutter/material.dart';
 
+import '../logic/free_times.dart';
 import '../logic/lab_time.dart';
 import '../logic/timetable_csv.dart';
+import '../models/lab_models.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
+import 'file_actions.dart';
+import 'sideways_page.dart';
 
 /// The week as a school timetable: days across, hours down, classes and
-/// bookings as blocks. Tapping a day shows its details underneath.
+/// bookings as blocks. Tapping a day shows its details underneath; tapping a
+/// block shows everything about it. On a wide screen (a phone held sideways)
+/// the whole week fits; on a narrow one three days do, the rest a swipe away.
 class WeekGrid extends StatefulWidget {
   const WeekGrid({
     super.key,
     required this.selected,
     required this.today,
     required this.onPick,
+    this.onWholeWeek,
+    this.onBookFree,
+    this.allDays = false,
   });
+
+  /// Shows what can still be booked as teal blocks; tapping one books it.
+  /// Null: free times are not shown.
+  final void Function(DateTime day, TimeRange range)? onBookFree;
+
+  /// All seven days side by side, however narrow.
+  final bool allDays;
 
   /// Lab days (UTC midnight of the wall date).
   final DateTime selected;
   final DateTime today;
   final ValueChanged<DateTime> onPick;
 
-  static const double _hourHeight = 60;
+  /// Opens the whole week sideways; null hides the button.
+  final VoidCallback? onWholeWeek;
+
+  static const double _hourHeight = 76;
   static const double _timeWidth = 40;
 
-  /// Days on screen at once; the others are a swipe away.
+  /// Days on screen at once on a narrow screen.
   static const int _daysShown = 3;
+
+  /// From this width every day of the week fits.
+  static const double wideWidth = 560;
 
   @override
   State<WeekGrid> createState() => _WeekGridState();
@@ -95,22 +117,77 @@ class _WeekGridState extends State<WeekGrid> {
         final start = TimetableCsv.minutesOf(e.startTime);
         final end = TimetableCsv.minutesOf(e.endTime);
         if (start == null || end == null || end <= start) continue;
+        final reason = lab.cancelReason(day, e);
+        final code = e.code ?? '';
         list.add(
           _Block(
             start,
             end,
             e.shortName,
-            lab.cancelReason(day, e) == null ? _Kind.lesson : _Kind.cancelled,
+            reason == null ? _Kind.lesson : _Kind.cancelled,
+            day: day,
+            heading: e.subject,
+            name: e.shortName == e.subject ? null : e.subject,
+            lines: [
+              if (code.isNotEmpty && code != e.subject) 'Course code: $code',
+              if (e.lecturer.isNotEmpty) 'Lecturer: ${e.lecturer}',
+              if (e.room.isNotEmpty) 'Room: ${e.room}',
+              if (e.enrolled case final n? when n > 0) '$n students',
+              if (lab.semesterOn(day) case final s?)
+                e.weeks == WeekPattern.every
+                    ? 'Every week in ${s.name}'
+                    : '${e.weeks.label} in ${s.name}: this is week '
+                          '${s.weekOf(day)}',
+              if (reason != null)
+                'Cancelled this day${reason.isEmpty ? '' : ': $reason'}',
+            ],
           ),
         );
       }
       for (final b in lab.bookingsOn(day)) {
-        list.add(_Block(b.startMinute, b.endMinute, 'Booked', _Kind.booking));
+        list.add(
+          _Block(
+            b.startMinute,
+            b.endMinute,
+            b.purpose,
+            _Kind.booking,
+            day: day,
+            heading: b.purpose,
+            lines: ['Booked by ${b.byName}'],
+          ),
+        );
+      }
+      if (widget.onBookFree case final book?) {
+        for (final free in lab.freeTimesOn(day)) {
+          list.add(
+            _Block(
+              free.start,
+              free.end,
+              'Free',
+              _Kind.free,
+              day: day,
+              heading: 'Free',
+              onTap: () => book(day, free),
+            ),
+          );
+        }
       }
       for (final r in lab.requestsOn(day)) {
-        if (!r.isWaiting) continue;
+        // Only while it can still be approved: once its time has started
+        // (or gone to someone else) it is not a booking any more.
+        if (!lab.canApprove(r)) continue;
         final b = r.booking;
-        list.add(_Block(b.startMinute, b.endMinute, 'Asked', _Kind.request));
+        list.add(
+          _Block(
+            b.startMinute,
+            b.endMinute,
+            'Asked',
+            _Kind.request,
+            day: day,
+            heading: b.purpose,
+            lines: ['Asked by ${b.byName}', 'Waiting for an administrator'],
+          ),
+        );
       }
       for (final b in list) {
         if (b.start < first) first = b.start;
@@ -153,6 +230,12 @@ class _WeekGridState extends State<WeekGrid> {
                     icon: const Icon(Icons.today_outlined),
                     tooltip: 'Today',
                   ),
+                if (widget.onWholeWeek != null)
+                  IconButton(
+                    onPressed: widget.onWholeWeek,
+                    icon: const Icon(Icons.screen_rotation_outlined),
+                    tooltip: 'Whole week, sideways',
+                  ),
                 IconButton(
                   onPressed: () =>
                       onPick(selected.add(const Duration(days: 7))),
@@ -163,8 +246,10 @@ class _WeekGridState extends State<WeekGrid> {
             ),
             LayoutBuilder(
               builder: (context, c) {
-                _columnWidth =
-                    (c.maxWidth - WeekGrid._timeWidth) / WeekGrid._daysShown;
+                final shown = widget.allDays || c.maxWidth >= WeekGrid.wideWidth
+                    ? 7
+                    : WeekGrid._daysShown;
+                _columnWidth = (c.maxWidth - WeekGrid._timeWidth) / shown;
                 const headHeight = 54.0;
                 return Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -185,6 +270,39 @@ class _WeekGridState extends State<WeekGrid> {
                                 textAlign: TextAlign.right,
                                 style: AppTheme.label(context)
                                     .copyWith(fontSize: 12),
+                              ),
+                            ),
+                          // "Now" beside the red line, when this week is shown.
+                          if (days.contains(today) &&
+                              nowMinute >= from &&
+                              nowMinute <= from + hours * 60)
+                            Positioned(
+                              top:
+                                  headHeight +
+                                  4 +
+                                  (nowMinute - from) /
+                                      60 *
+                                      WeekGrid._hourHeight -
+                                  9,
+                              left: 0,
+                              right: 2,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFE0533D),
+                                  borderRadius: BorderRadius.circular(99),
+                                ),
+                                child: const Text(
+                                  'Now',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
                               ),
                             ),
                         ],
@@ -226,6 +344,7 @@ class _WeekGridState extends State<WeekGrid> {
                                       SizedBox(
                                         width: _columnWidth,
                                         child: _DayColumn(
+                                          closed: lab.closedReason(days[i]),
                                           blocks: blocks[i]!,
                                           from: from,
                                           hours: hours,
@@ -259,6 +378,8 @@ class _WeekGridState extends State<WeekGrid> {
                 _Key(color: scheme.tertiaryContainer, text: 'Booked'),
                 _Key(color: AppTheme.raised(context), text: 'Cancelled'),
                 _Key(color: scheme.surface, text: 'Waiting', outlined: true),
+                if (widget.onBookFree != null)
+                  const _Key(color: _freeFill, text: 'Free: tap to book'),
               ],
             ),
           ],
@@ -268,14 +389,118 @@ class _WeekGridState extends State<WeekGrid> {
   }
 }
 
-enum _Kind { lesson, booking, request, cancelled }
+enum _Kind { lesson, booking, request, cancelled, free }
+
+/// What can still be booked: teal, so it stands out from everything taken.
+const _freeFill = Color(0xFFD5F2EF);
+const _freeInk = Color(0xFF00695C);
+
+/// Where each block goes across its day: (block, left, width) as parts of
+/// the column. Classes keep the whole width; a booking at the same time as
+/// a class (made before the class was added) sits on top of it, on the
+/// right, so both stay readable. Drawn in this order.
+List<(_Block, double, double)> _layers(List<_Block> blocks) {
+  bool under(_Block b) =>
+      b.kind == _Kind.lesson ||
+      b.kind == _Kind.cancelled ||
+      b.kind == _Kind.free;
+  final classes = [
+    for (final b in blocks)
+      if (b.kind == _Kind.lesson || b.kind == _Kind.cancelled) b,
+  ];
+  return [
+    for (final b in blocks)
+      if (under(b)) (b, 0.0, 1.0),
+    for (final b in blocks)
+      if (!under(b))
+        classes.any((c) => c.start < b.end && b.start < c.end)
+            ? (b, 0.42, 0.58)
+            : (b, 0.0, 1.0),
+  ];
+}
 
 class _Block {
-  const _Block(this.start, this.end, this.title, this.kind);
+  const _Block(
+    this.start,
+    this.end,
+    this.title,
+    this.kind, {
+    required this.day,
+    required this.heading,
+    this.name,
+    this.lines = const [],
+    this.onTap,
+  });
+
+  /// Instead of the details (a free time: book it).
+  final VoidCallback? onTap;
 
   final int start, end;
+
+  /// What fits in the block.
   final String title;
+
+  /// The course name under its code, as much as the block has room for.
+  final String? name;
   final _Kind kind;
+  final DateTime day;
+
+  /// The full name, and the rest, for the details.
+  final String heading;
+  final List<String> lines;
+}
+
+/// Everything about one block, from the bottom of the screen.
+Future<void> _showDetails(BuildContext context, _Block b) {
+  final theme = Theme.of(context);
+  final (IconData icon, String kind) = switch (b.kind) {
+    _Kind.lesson => (Icons.school_outlined, 'Class'),
+    _Kind.cancelled => (Icons.event_busy_outlined, 'Class, cancelled'),
+    _Kind.booking => (Icons.event_available_outlined, 'Booking'),
+    _Kind.request => (Icons.hourglass_empty, 'Booking request'),
+    _Kind.free => (Icons.event_available_outlined, 'Free'),
+  };
+  return showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    builder: (sheetContext) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(icon, color: theme.colorScheme.primary),
+                const SizedBox(width: 8),
+                Text(kind, style: AppTheme.label(sheetContext)),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              b.heading,
+              style: theme.textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '${LabTime.weekdays[b.day.weekday - 1]}, ${LabTime.date(b.day)}, '
+              '${LabTime.span(b.start, b.end)}',
+              style: theme.textTheme.titleMedium,
+            ),
+            const SizedBox(height: 10),
+            for (final line in b.lines)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Text(line, style: theme.textTheme.bodyLarge),
+              ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 class _DayHead extends StatelessWidget {
@@ -337,6 +562,7 @@ class _DayHead extends StatelessWidget {
 
 class _DayColumn extends StatelessWidget {
   const _DayColumn({
+    this.closed,
     required this.blocks,
     required this.from,
     required this.hours,
@@ -351,6 +577,9 @@ class _DayColumn extends StatelessWidget {
   final double hourHeight;
   final bool chosen;
   final int? nowMinute;
+
+  /// Why the lab is closed this day, shown across the column.
+  final String? closed;
   final VoidCallback onTap;
 
   @override
@@ -359,6 +588,9 @@ class _DayColumn extends StatelessWidget {
     final line = AppTheme.line(context);
     double y(int minute) => (minute - from) / 60 * hourHeight;
     final now = nowMinute;
+    // Blocks at the same time (a booking made before a class was added)
+    // sit side by side instead of on top of each other.
+    final placed = _layers(blocks);
 
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
@@ -372,6 +604,23 @@ class _DayColumn extends StatelessWidget {
         child: Stack(
           clipBehavior: Clip.hardEdge,
           children: [
+            if (closed case final why?)
+              Positioned.fill(
+                child: Container(
+                  color: const Color(0xFFB26A00).withValues(alpha: 0.08),
+                  padding: const EdgeInsets.only(top: 8),
+                  alignment: Alignment.topCenter,
+                  child: Text(
+                    why,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: Color(0xFFB26A00),
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ),
             for (var h = 1; h < hours; h++)
               Positioned(
                 top: h * hourHeight,
@@ -379,13 +628,47 @@ class _DayColumn extends StatelessWidget {
                 right: 0,
                 child: Container(height: 1, color: line),
               ),
-            for (final b in blocks)
-              Positioned(
-                top: y(b.start) + 1,
-                left: 1,
-                right: 1,
-                height: (y(b.end) - y(b.start) - 2).clamp(14, double.infinity),
-                child: _BlockView(block: b),
+            for (final (b, left, part) in placed)
+              Positioned.fill(
+                child: LayoutBuilder(
+                  builder: (context, box) {
+                    final w = box.maxWidth - 2;
+                    return Stack(
+                      children: [
+                        Positioned(
+                          top: y(b.start) + 1,
+                          left: 1 + left * w,
+                          width: part * w,
+                          height: (y(b.end) - y(b.start) - 2).clamp(
+                            14,
+                            double.infinity,
+                          ),
+                          child: Semantics(
+                            button: true,
+                            label: '${b.heading}, details',
+                            child: GestureDetector(
+                              onTap: b.onTap ?? () => _showDetails(context, b),
+                              // On top of a class: a white edge sets it apart.
+                              child: left > 0
+                                  ? DecoratedBox(
+                                      position: DecorationPosition.foreground,
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(6),
+                                        border: Border.all(
+                                          color: scheme.surface,
+                                          width: 2,
+                                        ),
+                                      ),
+                                      child: _BlockView(block: b),
+                                    )
+                                  : _BlockView(block: b),
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
               ),
             if (now != null && now >= from && now <= from + hours * 60)
               Positioned(
@@ -430,6 +713,11 @@ class _BlockView extends StatelessWidget {
         AppTheme.muted(context),
         null,
       ),
+      _Kind.free => (
+        _freeFill,
+        _freeInk,
+        Border.all(color: _freeInk.withValues(alpha: 0.5)),
+      ),
     };
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
@@ -439,39 +727,58 @@ class _BlockView extends StatelessWidget {
         borderRadius: BorderRadius.circular(5),
       ),
       // A short block at large text shows what fits and cuts the rest.
-      child: ClipRect(
-        child: SingleChildScrollView(
-          physics: const NeverScrollableScrollPhysics(),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                block.title,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: ink,
-                  fontSize: 13,
-                  height: 1.15,
-                  fontWeight: FontWeight.w700,
-                  decoration: block.kind == _Kind.cancelled
-                      ? TextDecoration.lineThrough
-                      : null,
-                ),
-              ),
-              if (block.end - block.start >= 60)
+      child: LayoutBuilder(
+        builder: (context, box) => ClipRect(
+          child: SingleChildScrollView(
+            physics: const NeverScrollableScrollPhysics(),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
                 Text(
-                  '${LabTime.clock(block.start)}-${LabTime.clock(block.end)}',
-                  maxLines: 1,
-                  overflow: TextOverflow.fade,
-                  softWrap: false,
-                  style: TextStyle(color: ink, fontSize: 11),
+                  block.title,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: ink,
+                    fontSize: 14,
+                    height: 1.15,
+                    fontWeight: FontWeight.w700,
+                    decoration: block.kind == _Kind.cancelled
+                        ? TextDecoration.lineThrough
+                        : null,
+                  ),
                 ),
-            ],
+                if (block.name case final name?)
+                  if (_nameLines(context, box.maxHeight) case final lines
+                      when lines > 0)
+                    Text(
+                      name,
+                      maxLines: lines,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: ink, fontSize: 12, height: 1.2),
+                    ),
+                if (block.end - block.start >= 45)
+                  Text(
+                    LabTime.span(block.start, block.end),
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: ink, fontSize: 11),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
     );
+  }
+
+  /// Lines left for the name once the code and the time have theirs, so a
+  /// short class still shows when it is.
+  int _nameLines(BuildContext context, double height) {
+    final text = MediaQuery.textScalerOf(context);
+    final left = height - text.scale(14) * 1.15 - text.scale(11) * 1.35;
+    return (left / (text.scale(12) * 1.2)).floor().clamp(0, 4);
   }
 }
 
@@ -501,6 +808,97 @@ class _Key extends StatelessWidget {
         const SizedBox(width: 6),
         Flexible(child: Text(text, style: AppTheme.label(context))),
       ],
+    );
+  }
+}
+
+/// The whole week, with the phone sideways. Picking a day goes back to it.
+class WholeWeekPage extends StatefulWidget {
+  const WholeWeekPage({super.key, required this.selected});
+
+  final DateTime selected;
+
+  @override
+  State<WholeWeekPage> createState() => _WholeWeekPageState();
+}
+
+class _WholeWeekPageState extends State<WholeWeekPage> with SidewaysPage {
+  late DateTime _selected = widget.selected;
+  final _picture = GlobalKey();
+
+  /// The week as a picture, sharp enough to print or put on a slide.
+  Future<void> _download() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final monday = _selected.subtract(Duration(days: _selected.weekday - 1));
+    final png = await pictureOf(_picture, sharpness: 2.5);
+    if (png == null) return;
+    await saveFileAs(
+      messenger,
+      title: 'Save timetable',
+      name: 'timetable-week-of-${LabTime.key(monday)}.png',
+      bytes: png,
+      type: 'image/png',
+      failed: 'Could not save the picture.',
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lab = LabScope.of(context);
+    return PopScope<DateTime>(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, result) {
+        if (!didPop) Navigator.of(context).pop(_selected);
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('The whole week'),
+          toolbarHeight: 44,
+          actions: [
+            TextButton.icon(
+              onPressed: _download,
+              icon: const Icon(Icons.download_outlined),
+              label: const Text('Download'),
+            ),
+          ],
+        ),
+        body: SafeArea(
+          top: false,
+          child: ListView(
+            children: [
+              RepaintBoundary(
+                key: _picture,
+                child: ColoredBox(
+                  color: Theme.of(context).colorScheme.surface,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Says whose timetable it is, on the saved picture too.
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                        child: Text(
+                          [
+                            lab.settings.title,
+                            ?lab.semesterOn(_selected)?.name,
+                          ].join(' · '),
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      WeekGrid(
+                        selected: _selected,
+                        today: LabTime.day(lab.labNow),
+                        onPick: (day) => setState(() => _selected = day),
+                        allDays: true,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

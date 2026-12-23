@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-/// Product theme for Smart Lab: the lab read like the phone's weather app.
+/// Product theme for Laboratory System: the lab read like the phone's weather app.
 ///
 /// Home opens on a "sky" panel in university blue that tells the room's
 /// state and temperature at a glance, and turns red only on real danger.
@@ -21,18 +21,6 @@ class AppTheme {
   static const Color accentInk = Color(0xFF1679B3);
   static const Color accentDark = Color(0xFF5BB4EE);
 
-  // --- Sky ----------------------------------------------------------------
-  // The Home panel. Calm is blue; danger is red. Night is the dark theme.
-  static const List<Color> skyCalm = [Color(0xFF1A6FB8), Color(0xFF2585D0)];
-  static const List<Color> skyNight = [Color(0xFF0F3A63), Color(0xFF1B5C92)];
-  static const List<Color> skyDanger = [Color(0xFFB3261E), Color(0xFFC93A2F)];
-
-  // --- Arrival board (Schedule) ---------------------------------------------
-  static const Color boardNavy = Color(0xFF0D2340);
-  static const Color boardLine = Color(0xFF1E3A5F);
-  static const Color boardAmber = Color(0xFFFFC83D);
-  static const Color boardMuted = Color(0xFFB8CCE0);
-
   // --- Neutral layers -----------------------------------------------------
   static const Color groundLight = Color(0xFFF4F6F9);
   static const Color surfaceLight = Color(0xFFFFFFFF);
@@ -52,9 +40,9 @@ class AppTheme {
   // --- Status ---------------------------------------------------------------
   static const Color safeGreen = Color(0xFF1F9D55);
   static const Color dangerRed = Color(0xFFC62828);
-
-  /// The colour of a dashed "something happens here" line on a chart.
-  static const Color thresholdRed = Color(0xFFD9342B);
+  // A Medium gas alarm: serious, not yet everybody's business. Deep enough
+  // for white text.
+  static const Color mediumAmber = Color(0xFF8F5600);
 
   // --- Category hues -----------------------------------------------------
   // Colour that tells kinds of things apart (temperature is orange, humidity
@@ -77,30 +65,11 @@ class AppTheme {
     };
   }
 
-  /// The hue for a sensor, by its label.
-  static Color sensorHue(BuildContext context, String label) {
-    final l = label.toLowerCase();
-    final h = l.contains('temp')
-        ? AppHue.orange
-        : l.contains('humid')
-        ? AppHue.blue
-        : l.contains('smoke')
-        ? AppHue.rose
-        : l.contains('occup')
-        ? AppHue.purple
-        : l.contains('light')
-        ? AppHue.yellow
-        : AppHue.teal;
-    return hue(context, h);
-  }
-
   /// Cards are soft and borderless, so the radius carries the shape.
   static const double radius = 20;
 
   /// Smaller tiles inside a card.
   static const double radiusSmall = 14;
-
-  static const double pagePadding = 16;
 
   static bool _isDark(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark;
@@ -118,9 +87,6 @@ class AppTheme {
   /// A tile nested inside a card, one step further from the ground.
   static Color raised(BuildContext context) =>
       _isDark(context) ? raisedDark : raisedLight;
-
-  /// Kept for callers that still ask for the old chrome layer.
-  static Color chrome(BuildContext context) => raised(context);
 
   /// Label for section headings and control labels. Sentence case at a
   /// readable size: small spaced capitals are hard to read for older eyes.

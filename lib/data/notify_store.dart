@@ -29,13 +29,25 @@ class NotifyList {
     return RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(t) ? t : null;
   }
 
-  /// Digits only, with the country code; null when it cannot be a number.
+  /// A Malaysian mobile number as digits with the country code
+  /// ("60123456789"), however it was typed: +60 12-345 6789, 012-345 6789,
+  /// 60123456789. Null for anything else, a foreign or a landline number
+  /// included: WhatsApp needs a real Malaysian mobile.
   static String? cleanPhone(String text) {
-    final digits = text.replaceAll(RegExp(r'[\s\-()+]'), '');
-    if (!RegExp(r'^\d{8,15}$').hasMatch(digits)) return null;
-    // A Malaysian number typed as 012...: add the country code.
-    return digits.startsWith('0') ? '6$digits' : digits;
+    var digits = text.replaceAll(RegExp(r'[\s\-().+]'), '');
+    if (!RegExp(r'^\d+$').hasMatch(digits)) return null;
+    if (digits.startsWith('0')) digits = '6$digits';
+    // 01X-XXX XXXX has 7 digits after the prefix, 011-XXXX XXXX has 8.
+    return RegExp(r'^601[0-9]\d{7,8}$').hasMatch(digits) ? digits : null;
   }
+
+  /// What is wrong with a typed phone number, or null when it is empty or
+  /// a Malaysian mobile number.
+  static String? phoneProblem(String text) =>
+      text.trim().isEmpty || cleanPhone(text) != null ? null : phoneHint;
+
+  static const phoneHint =
+      'Use a Malaysian mobile number, e.g. 012-345 6789 or +60 12-345 6789.';
 }
 
 DocumentReference<Map<String, dynamic>> _doc(String labId) =>

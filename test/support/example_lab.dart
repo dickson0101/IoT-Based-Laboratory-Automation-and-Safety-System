@@ -4,9 +4,13 @@
 import 'dart:typed_data';
 
 import 'package:lab_monitoring_system/data/lab_backend.dart';
+import 'package:lab_monitoring_system/logic/lab_time.dart';
+import 'package:lab_monitoring_system/logic/report.dart';
 import 'package:lab_monitoring_system/models/booking.dart';
+import 'package:lab_monitoring_system/models/device_reading.dart';
 import 'package:lab_monitoring_system/models/lab_models.dart';
 import 'package:lab_monitoring_system/models/lab_records.dart';
+import 'package:lab_monitoring_system/models/semester.dart';
 import 'package:lab_monitoring_system/models/lab_status.dart';
 import 'package:lab_monitoring_system/state/lab_state.dart';
 
@@ -20,8 +24,8 @@ class FakeBackend implements LabBackend {
   int? lastLimit;
   List<Booking> lastReplacing = const [];
   Booking? lastRemoved;
-  Booking? lastTail;
   String? lastReason;
+  PersonNotice? lastNotice;
   Map<int, List<ScheduleEntry>> storedWeek = {};
 
   Future<void> _write(String what, [Object? value]) async {
@@ -42,20 +46,34 @@ class FakeBackend implements LabBackend {
 
   @override
   Future<void> editTimetable(
+    String semesterId,
     Map<int, List<ScheduleEntry>> Function(Map<int, List<ScheduleEntry>> week)
     change,
   ) async {
-    await _write('timetable');
+    await _write('timetable', semesterId);
     storedWeek = change(storedWeek);
   }
+
+  @override
+  Future<void> saveSemester(Semester semester) => _write('semester', semester);
+
+  @override
+  Future<void> removeSemester(String id) => _write('remove semester', id);
+
+  @override
+  Future<void> saveHoliday(Holiday holiday) => _write('holiday', holiday);
+
+  @override
+  Future<void> removeHoliday(String id) => _write('remove holiday', id);
 
   @override
   Future<void> setClassCancelled(
     String date,
     String entryId,
     String? reason,
-    LabUser by,
-  ) => _write(reason == null ? 'restoreClass' : 'cancelClass', (
+    LabUser by, {
+    String? semesterId,
+  }) => _write(reason == null ? 'restoreClass' : 'cancelClass', (
     date,
     entryId,
     reason,
@@ -94,29 +112,14 @@ class FakeBackend implements LabBackend {
     Booking booking,
     Booking removed,
     LabUser by,
-    String reason,
-  ) {
+    String reason, {
+    PersonNotice? notice,
+  }) {
     lastRemoved = removed;
     lastReason = reason;
+    lastNotice = notice;
     return _write('cancel', booking);
   }
-
-  @override
-  Future<void> giveBooking({
-    required Booking original,
-    required Booking gift,
-    required Booking? tail,
-    required LabUser by,
-    required String reason,
-  }) {
-    lastTail = tail;
-    lastReason = reason;
-    return _write('give', gift);
-  }
-
-  @override
-  Future<void> excuseBooking(BookingRecord record, LabUser by) =>
-      _write('excuse', record);
 
   @override
   Future<void> saveSettings(LabSettings settings) =>
@@ -133,6 +136,18 @@ class FakeBackend implements LabBackend {
   Future<void> saveUser(LabUser user) => _write('user', user);
 
   @override
+  Future<void> saveSeenNotices(String uid, List<String> keys) =>
+      _write('seen', keys);
+
+  @override
+  Future<void> saveMyPhone(String uid, String phone) =>
+      _write('my phone', phone);
+
+  @override
+  Future<void> saveMyPhoto(String uid, Uint8List jpeg) =>
+      _write('my photo', jpeg.length);
+
+  @override
   Future<void> removeUser(String id) => _write('removeUser', id);
 
   @override
@@ -144,10 +159,19 @@ class FakeBackend implements LabBackend {
   }) => _write('problem', note);
 
   @override
-  Future<void> markFixed(String id, LabUser by) => _write('fixed', id);
+  Future<void> markFixed(
+    String id,
+    LabUser by, {
+    String note = '',
+    Uint8List? photoPng,
+  }) => _write('fixed', (id: id, note: note, photo: photoPng != null));
 
   @override
-  Future<Uint8List?> loadProblemPhoto(String id) async => null;
+  Future<void> deleteProblem(String id) => _write('deleteProblem', id);
+
+  @override
+  Future<Uint8List?> loadProblemPhoto(String id, {bool after = false}) async =>
+      null;
 }
 
 LabUser person(UserRole role) => LabUser(
@@ -163,6 +187,9 @@ LabStatus exampleStatus({
   bool warmingUp = false,
   bool fault = false,
   bool canCheck = false,
+  bool canRaise = false,
+  GasLevel? gas,
+  String? pausedBy,
   String eventId = '',
   bool manual = false,
   bool oldProgram = false,
@@ -180,16 +207,27 @@ LabStatus exampleStatus({
             warmingUp: warmingUp,
             fault: fault,
             canCheck: canCheck,
+            canRaise: canRaise,
+            gas:
+                gas ??
+                switch (level) {
+                  SafetyLevel.suspected => GasLevel.low,
+                  SafetyLevel.confirmed || SafetyLevel.clear => GasLevel.high,
+                  _ => GasLevel.none,
+                },
+            pausedBy: pausedBy,
             smoke: level != SafetyLevel.normal,
             eventId: eventId,
           ),
     temperatureC: temperature,
     humidityPercent: 78,
-    lightLux: 342,
-    smokeMilliVolts: level == SafetyLevel.confirmed ? 2410 : 560,
+    smokeMilliVolts: switch (level) {
+      SafetyLevel.confirmed => gas == GasLevel.medium ? 1050 : 2410,
+      SafetyLevel.suspected => 760,
+      _ => 560,
+    },
     occupied: true,
     radarPresent: true,
-    pirMotion: false,
     lastCommands: lastCommands,
     demo: demo,
     slots: oldProgram
@@ -231,7 +269,7 @@ AlertItem exampleAlert({
   final began = at ?? exampleNow.subtract(const Duration(minutes: 2));
   return AlertItem(
     id: id,
-    title: 'Smoke detected',
+    title: 'Gas detected',
     category: AlertCategory.safety,
     stage: stage,
     occurredAt: began,
@@ -300,4 +338,49 @@ LabState exampleLab({
   ]);
   lab.applyUsers([for (final r in UserRole.values) person(r)]);
   return lab;
+}
+
+/// A day of minute records for the report: someone in from 9:00 to 11:00
+/// and 14:00 to 16:00, warmer in the afternoon. [day] is the lab date.
+List<DeviceReading> exampleReadings(DateTime day, {int untilMinute = 1440}) => [
+  for (var m = 7 * 60; m < 19 * 60 && m < untilMinute; m++)
+    DeviceReading(
+      temperatureC: 24 + 4 * ((m - 7 * 60) / (12 * 60)) + (m % 7) * 0.05,
+      humidityPercent: 70 - (m - 7 * 60) / 60,
+      lightLux: null,
+      pirMotion: false,
+      radarPresent: (m >= 540 && m < 660) || (m >= 840 && m < 960),
+      smokeMilliVolts: 540 + m % 13,
+      recordedAt: LabTime.moment(LabTime.key(day), m),
+      outputs: {1: m >= 540 && m < 960, 3: m >= 840 && m < 960},
+    ),
+];
+
+/// The board's daily numbers for the days from [from] up to [until]
+/// ("yyyy-mm-dd"), none after [today]; weekends quiet.
+List<DayStat> exampleDayStats(String from, String until, DateTime today) {
+  final out = <DayStat>[];
+  for (
+    var d = DateTime.parse('${from}T00:00:00Z');
+    d.isBefore(DateTime.parse('${until}T00:00:00Z')) && !d.isAfter(today);
+    d = d.add(const Duration(days: 1))
+  ) {
+    final weekend = d.weekday > 5;
+    final minutes = weekend ? 300 : 720;
+    final temp = 25.5 + (d.day % 5) * 0.6;
+    out.add(
+      DayStat(
+        date: LabTime.key(d),
+        minutes: minutes,
+        occupied: weekend ? 20 : 90 + (d.day % 4) * 40,
+        lights: weekend ? 30 : 300,
+        cooling: weekend ? 0 : 120,
+        alarms: d.day % 9 == 0 ? 1 : 0,
+        tempSum: temp * minutes,
+        tempCount: minutes,
+        tempMax: temp + 2.5,
+      ),
+    );
+  }
+  return out;
 }

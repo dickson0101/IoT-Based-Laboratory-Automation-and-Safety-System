@@ -132,11 +132,6 @@ class _RequestCardState extends State<_RequestCard> {
               'Asking for ${LabTime.hours(length)}. Already has '
               '${already == 0 ? 'none' : LabTime.hours(already)} that day.',
             ),
-            if (lab.approvalNeededUntil(booking.byId) != null)
-              Hint(
-                'Had 3 no-shows in 30 days, so every booking is asked.',
-                color: StatusLevel.warning.color(context),
-              ),
             Wrap(
               spacing: 8,
               children: [

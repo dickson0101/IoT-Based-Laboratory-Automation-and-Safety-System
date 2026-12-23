@@ -250,6 +250,6 @@ class _Row extends StatelessWidget {
 String roleTab(UserRole role) => switch (role) {
   UserRole.administrator => 'Admin',
   UserRole.viewer => 'Lecturer',
-  UserRole.technician => 'Staff',
+  UserRole.technician => 'Technician',
   UserRole.student => 'Student',
 };

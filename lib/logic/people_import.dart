@@ -1,6 +1,6 @@
-import 'dart:convert';
-
+import '../data/notify_store.dart';
 import '../models/lab_models.dart';
+import 'json_answer.dart';
 
 /// One person to add, read from a file or a photo.
 class PersonRow {
@@ -34,6 +34,9 @@ class PersonRow {
     if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email.trim())) {
       return 'No valid email.';
     }
+    if (NotifyList.phoneProblem(phone) != null) {
+      return 'Phone is not a Malaysian mobile number.';
+    }
     return null;
   }
 }
@@ -41,8 +44,9 @@ class PersonRow {
 /// People from a CSV or Excel sheet, or from a photo of a printed list.
 ///
 /// Columns: name, email, role, phone, in any order when there is a header
-/// row; in that order when there is none. Roles: admin, lecturer, staff (a
-/// technician) or student; anything else is a student, the least access.
+/// row; in that order when there is none. Roles: admin, staff (lecturer and
+/// technician mean staff too) or student; anything else is a student, the
+/// least access.
 class PeopleImport {
   const PeopleImport._();
 
@@ -52,16 +56,17 @@ class PeopleImport {
       '$header\n'
       'Nur Aisyah,aisyah@example.edu.my,student,60123456789\n'
       'Dr. Lim,lim@example.edu.my,lecturer,\n'
-      'Encik Faizal,faizal@example.edu.my,staff,60198765432\n';
+      'Encik Faizal,faizal@example.edu.my,technician,60198765432\n';
 
   static UserRole roleFrom(String text) {
     final t = text.trim().toLowerCase();
     if (t.startsWith('admin')) return UserRole.administrator;
-    if (t.startsWith('lect') || t == 'viewer' || t.startsWith('teach')) {
+    if (t.startsWith('tech')) return UserRole.technician;
+    if (t.startsWith('lect') ||
+        t == 'viewer' ||
+        t.startsWith('teach') ||
+        t.startsWith('staff')) {
       return UserRole.viewer;
-    }
-    if (t.startsWith('staff') || t.startsWith('tech')) {
-      return UserRole.technician;
     }
     return UserRole.student;
   }
@@ -148,12 +153,7 @@ Text found:
 $layout''';
 
   static List<PersonRow> fromAnswer(String answer) {
-    final start = answer.indexOf('{');
-    final end = answer.lastIndexOf('}');
-    if (start < 0 || end <= start) {
-      throw const FormatException('The answer had no JSON in it.');
-    }
-    final json = jsonDecode(answer.substring(start, end + 1));
+    final json = jsonInAnswer(answer);
     final people = json is Map ? json['people'] : null;
     String cell(Object? v) => v == null ? '' : '$v'.trim();
     return [

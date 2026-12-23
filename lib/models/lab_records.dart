@@ -1,6 +1,9 @@
 /// The records the lab keeps in the cloud; see docs/data-contract.md.
 library;
 
+import '../logic/booking_policy.dart';
+import 'lab_status.dart' show GasLevel;
+
 import 'package:flutter/foundation.dart';
 
 enum AlertCategory {
@@ -29,11 +32,11 @@ enum AlertStage {
   legacy;
 
   String get label => switch (this) {
-    AlertStage.suspected => 'Possible',
+    AlertStage.suspected => 'Low',
     AlertStage.confirmed => 'Alarm',
-    AlertStage.clear => 'Waiting for room check',
-    AlertStage.dismissed => 'Cleared by itself',
-    AlertStage.checked => 'Room checked',
+    AlertStage.clear => 'Waiting for a technician',
+    AlertStage.dismissed => 'Fixed by itself',
+    AlertStage.checked => 'Closed by a technician',
     AlertStage.fault => 'Not working',
     AlertStage.recovered => 'Working again',
     AlertStage.legacy => 'Old record',
@@ -53,8 +56,8 @@ enum CheckOutcome {
   };
 
   String get label => switch (this) {
-    CheckOutcome.real => 'Real danger',
-    CheckOutcome.falseAlarm => 'False alarm',
+    CheckOutcome.real => 'Real problem, dealt with',
+    CheckOutcome.falseAlarm => 'No problem found',
     CheckOutcome.test => 'Test',
   };
 
@@ -81,6 +84,9 @@ class AlertItem {
     this.temperatureC,
     this.outcome,
     this.checkedBy,
+    this.checkedHow,
+    this.level,
+    this.raisedBy,
     this.acknowledged = false,
     this.acknowledgedBy,
     this.acknowledgedAt,
@@ -88,6 +94,8 @@ class AlertItem {
     this.demo = false,
     this.emailResult,
     this.whatsappResult,
+    this.emailWhy,
+    this.whatsappWhy,
   });
 
   final String id;
@@ -107,6 +115,16 @@ class AlertItem {
   final double? temperatureC;
   final CheckOutcome? outcome;
   final String? checkedBy;
+
+  /// How the technician checked: "camera", or "person" when someone went in.
+  final String? checkedHow;
+
+  /// Low, Medium or High; null for a sensor fault and for old records.
+  final GasLevel? level;
+
+  /// The technician who raised it to High (a real problem or fire); null
+  /// when the board did, or it never was.
+  final String? raisedBy;
   final bool acknowledged;
   final String? acknowledgedBy;
   final DateTime? acknowledgedAt;
@@ -118,6 +136,11 @@ class AlertItem {
   final String? emailResult;
   final String? whatsappResult;
 
+  /// What the service said when it refused, e.g. "404 Your instance has
+  /// been Stopped due to non-payment."; null when it did not.
+  final String? emailWhy;
+  final String? whatsappWhy;
+
   bool get isLegacy => stage == AlertStage.legacy;
 
   /// How long until somebody said they were handling it. Worked out here,
@@ -127,6 +150,41 @@ class AlertItem {
     if (answered == null) return null;
     final wait = answered.difference(confirmedAt ?? occurredAt);
     return wait.isNegative ? null : wait;
+  }
+}
+
+/// Days the lab is closed (a public holiday, a break): labs/{lab}/holidays.
+@immutable
+class Holiday {
+  const Holiday({
+    required this.id,
+    required this.name,
+    required this.from,
+    required this.to,
+  });
+
+  final String id;
+  final String name;
+
+  /// The first and last closed day, "2026-11-08", both included.
+  final String from;
+  final String to;
+
+  static const maxName = 40;
+
+  bool covers(String dayKey) =>
+      dayKey.compareTo(from) >= 0 && dayKey.compareTo(to) <= 0;
+
+  /// "8 Nov 2026" or "8 Nov to 10 Nov 2026".
+  String get dates {
+    String show(String key) {
+      final d = DateTime.parse('${key}T00:00:00Z');
+      return '${d.day} ${const ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.month - 1]}';
+    }
+
+    return from == to
+        ? '${show(from)} ${from.substring(0, 4)}'
+        : '${show(from)} to ${show(to)} ${to.substring(0, 4)}';
   }
 }
 
@@ -142,11 +200,18 @@ class LabSettings {
     this.openFromMinute = 8 * 60,
     this.openToMinute = 18 * 60,
     this.bookingLimitMinutes = 120,
+    this.bookAheadDays = BookingPolicy.daysAhead,
     this.smokeAlarmMv = 1200,
     this.heatAlarmC = 45,
+    this.gasRiseMv = 250,
     this.semesterFrom,
     this.semesterTo,
+    this.closedWeekdays = const {},
   });
+
+  /// Weekdays the lab is always closed, 0 is Monday ... 6 is Sunday: no
+  /// bookings on them.
+  final Set<int> closedWeekdays;
 
   /// The semester, "2026-09-01" to "2026-12-20", both days included. The
   /// timetable repeats every week only between them; null: no dates set,
@@ -154,21 +219,17 @@ class LabSettings {
   final String? semesterFrom;
   final String? semesterTo;
 
-  /// Whether the weekly timetable applies on [dayKey] ("2026-12-02").
-  bool inSemester(String dayKey) {
-    final from = semesterFrom;
-    final to = semesterTo;
-    if (from != null && dayKey.compareTo(from) < 0) return false;
-    if (to != null && dayKey.compareTo(to) > 0) return false;
-    return true;
-  }
-
   /// The limits the board keeps to whatever is saved (lab_safety.h), so no
   /// setting can switch an alarm off.
   static const int smokeAlarmMinMv = 900;
-  static const int smokeAlarmMaxMv = 2000;
+  static const int smokeAlarmMaxMv = 4000;
   static const int heatAlarmMinC = 35;
   static const int heatAlarmMaxC = 50;
+  static const int gasRiseMinMv = 100;
+  static const int gasRiseMaxMv = 1000;
+
+  /// No longer used by the board (2026-12-22); kept as it was saved.
+  final int gasRiseMv;
 
   final String name;
   final String building;
@@ -185,9 +246,17 @@ class LabSettings {
   /// How much one person may book for one day without approval. 0: no limit.
   final int bookingLimitMinutes;
 
-  /// Smoke above this for 5 seconds is "possible smoke"; 30 seconds more,
-  /// or 800 mV higher, is the alarm. Clean again is 200 mV below it.
+  /// How many days ahead students and staff may book (administrators any
+  /// time). 1 to 30.
+  final int bookAheadDays;
+
+  /// Gas above this for 30 seconds is High. Medium and Low lie a fixed step
+  /// below it, as on the board (lab_safety.h).
   final int smokeAlarmMv;
+  static const int mediumBelowHighMv = 300;
+  static const int lowBelowHighMv = 500;
+  int get gasLowMv => smokeAlarmMv - lowBelowHighMv;
+  int get gasMediumMv => smokeAlarmMv - mediumBelowHighMv;
 
   /// A room this hot for 10 seconds is the alarm; it clears 5 degrees lower.
   final int heatAlarmC;
@@ -203,11 +272,14 @@ class LabSettings {
     int? openFromMinute,
     int? openToMinute,
     int? bookingLimitMinutes,
+    int? bookAheadDays,
     int? smokeAlarmMv,
     int? heatAlarmC,
+    int? gasRiseMv,
     String? semesterFrom,
     String? semesterTo,
     bool noSemester = false,
+    Set<int>? closedWeekdays,
   }) => LabSettings(
     name: name ?? this.name,
     building: building ?? this.building,
@@ -217,10 +289,13 @@ class LabSettings {
     openFromMinute: openFromMinute ?? this.openFromMinute,
     openToMinute: openToMinute ?? this.openToMinute,
     bookingLimitMinutes: bookingLimitMinutes ?? this.bookingLimitMinutes,
+    bookAheadDays: bookAheadDays ?? this.bookAheadDays,
     smokeAlarmMv: smokeAlarmMv ?? this.smokeAlarmMv,
     heatAlarmC: heatAlarmC ?? this.heatAlarmC,
+    gasRiseMv: gasRiseMv ?? this.gasRiseMv,
     semesterFrom: noSemester ? null : semesterFrom ?? this.semesterFrom,
     semesterTo: noSemester ? null : semesterTo ?? this.semesterTo,
+    closedWeekdays: closedWeekdays ?? this.closedWeekdays,
   );
 }
 
@@ -236,10 +311,16 @@ class HealthItem {
     this.byName,
     this.fixedBy,
     this.hasPhoto = false,
+    this.fixNote,
+    this.hasFixPhoto = false,
   });
 
   final String id;
   final bool fromBoard;
+
+  /// What was done to fix it, and whether a photo of the fix was added.
+  final String? fixNote;
+  final bool hasFixPhoto;
   final String location;
   final String note;
   final bool open;
@@ -247,40 +328,6 @@ class HealthItem {
   final String? byName;
   final String? fixedBy;
   final bool hasPhoto;
-}
-
-enum AttendanceResult {
-  /// A class nobody came to. Final.
-  noShow,
-
-  /// A booking nobody had come to after 15 minutes.
-  notArrived,
-
-  /// Somebody then came: that booking was late.
-  arrived,
-}
-
-/// Who came to a class or booking, as the board recorded it.
-class AttendanceItem {
-  const AttendanceItem({
-    required this.id,
-    required this.title,
-    required this.date,
-    required this.start,
-    required this.end,
-    this.sessionId = '',
-    this.result = AttendanceResult.noShow,
-    this.demo = false,
-  });
-
-  final String id;
-  final String sessionId;
-  final AttendanceResult result;
-  final String title;
-  final String date;
-  final int start;
-  final int end;
-  final bool demo;
 }
 
 /// The board's latest photo, always shown with the time it was taken.

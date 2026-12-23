@@ -1,4 +1,4 @@
-// Checks firestore.rules on the Firestore emulator (project demo-smartlab:
+// Checks firestore.rules on the Firestore emulator (project demo-laboratory:
 // nothing here reaches the real database). The writes copy what
 // lib/data/lab_cloud.dart and the firmware send, so a rule that blocks the
 // app or lets a trick through shows up here.
@@ -31,6 +31,7 @@ import {
 const LAB = 'labs/lab-b03';
 const people = {
   admin: { name: 'Ada Admin', role: 'administrator' },
+  // Repairs (marks problems fixed); a role of its own again since 2026-12-05.
   tech: { name: 'Tom Tech', role: 'technician' },
   lecturer: { name: 'Lee Lecturer', role: 'viewer' },
   student: { name: 'Sam Student', role: 'student' },
@@ -42,7 +43,7 @@ let env;
 
 before(async () => {
   env = await initializeTestEnvironment({
-    projectId: 'demo-smartlab',
+    projectId: 'demo-laboratory',
     firestore: { rules: readFileSync(process.env.RULES_FILE ?? new URL('../firestore.rules', import.meta.url), 'utf8') },
   });
 });
@@ -163,26 +164,6 @@ async function cancelBooking(db, b, removed, byName, { batch = 8 } = {}) {
   }
 }
 
-/** giveBooking: part of a booking goes to a lecturer, the rest gets a new id. */
-function giveBooking(db, { original, gift, tail, byName }) {
-  return runTransaction(db, async (tx) => {
-    for (const slot of [...gift.slots, ...(tail?.slots ?? [])]) {
-      await tx.get(doc(db, `${LAB}/bookings/${original.date}_${slot}`));
-    }
-    const counted = (await tx.get(usageRef(db, original))).exists();
-    writeBooking(db, tx, gift, byName);
-    if (tail) writeBooking(db, tx, tail, byName);
-    tx.update(doc(db, `${LAB}/bookingRecords/${original.id}`), {
-      changes: arrayUnion(
-        { kind: 'moved', start: gift.start, end: gift.end, byName, reason: 'Urgent class', toName: gift.byName },
-        ...(tail ? [{ kind: 'split', start: tail.start, end: tail.end, byName, reason: '', toName: '' }] : []),
-      ),
-    });
-    if (counted) tx.update(usageRef(db, original), { slots: arrayRemove(...gift.slots) });
-    tx.set(usageRef(db, gift), { date: gift.date, byId: gift.byId, slots: arrayUnion(...gift.slots) }, { merge: true });
-  });
-}
-
 /** Puts a booking in place without the rules (for example one in the past). */
 function seedBooking(b, { usage = true } = {}) {
   return seed(async (db) => {
@@ -211,6 +192,8 @@ describe('people and roles', () => {
     await assertFails(setDoc(doc(as('tech'), 'users/new2'), profile));
     await assertFails(updateDoc(doc(as('student'), 'users/student'), { role: 'administrator' }));
     await assertFails(setDoc(doc(as('admin'), 'users/new3'), { ...profile, role: 'Administrator' }));
+    // Technician is a role of its own again (2026-12-05).
+    await assertSucceeds(setDoc(doc(as('admin'), 'users/new4'), { ...profile, role: 'technician' }));
   });
 
   test('the app saves a profile with a merge, as saveUser does', async () => {
@@ -223,19 +206,22 @@ describe('people and roles', () => {
     await assertSucceeds(deleteDoc(doc(as('admin'), 'users/other')));
   });
 
-  test('students and lecturers cannot list everybody', async () => {
-    await assertSucceeds(getDoc(doc(as('tech'), 'users/student')));
+  test('only an administrator reads other people', async () => {
+    await assertSucceeds(getDoc(doc(as('admin'), 'users/student')));
+    await assertFails(getDoc(doc(as('tech'), 'users/student')));
+    await assertFails(getDoc(doc(as('lecturer'), 'users/student')));
     await assertFails(getDoc(doc(as('student'), 'users/admin')));
   });
 });
 
 describe('the board', () => {
-  test('writes status, readings, camera and attendance with server time', async () => {
+  test('writes status, readings and camera with server time', async () => {
     const db = as('board');
     await assertSucceeds(setDoc(doc(db, `${LAB}/status/live`), { schema: 2, updatedAt: serverTimestamp() }));
     await assertSucceeds(setDoc(doc(db, `${LAB}/readings/r1`), { smokeMilliVolts: 550, receivedAt: serverTimestamp() }));
     await assertSucceeds(setDoc(doc(db, `${LAB}/camera/latest`), { jpeg: 'x' }));
-    await assertSucceeds(setDoc(doc(db, `${LAB}/attendance/a1`), { result: 'noShow', receivedAt: serverTimestamp() }));
+    // Attendance is no longer kept (2026-12-02).
+    await assertFails(setDoc(doc(db, `${LAB}/attendance/a1`), { result: 'noShow', receivedAt: serverTimestamp() }));
   });
 
   test('cannot backdate, and readings cannot be changed or deleted', async () => {
@@ -269,8 +255,9 @@ describe('commands from the app', () => {
   const send = (uid, key, fields) => setDoc(doc(as(uid), `${LAB}/control/commands`),
     { [key]: { ...fields, by: uid, at: serverTimestamp() } }, { mergeFields: [key] });
 
-  test('staff switch a light; lecturers and students cannot', async () => {
-    await assertSucceeds(send('tech', 'slot1', { id: 'a', mode: 'manual', on: true }));
+  test('an administrator switches a light; staff and students cannot', async () => {
+    await assertSucceeds(send('admin', 'slot1', { id: 'a', mode: 'manual', on: true }));
+    await assertFails(send('tech', 'slot1', { id: 'a2', mode: 'manual', on: true }));
     await assertSucceeds(send('admin', 'allAuto', { id: 'b' }));
     await assertFails(send('lecturer', 'slot1', { id: 'c', mode: 'manual', on: true }));
     await assertFails(send('student', 'slot2', { id: 'd', mode: 'manual', on: false }));
@@ -281,9 +268,38 @@ describe('commands from the app', () => {
       { slot1: { id: 'e', mode: 'manual', on: true, by: 'admin', at: serverTimestamp() } }, { mergeFields: ['slot1'] }));
   });
 
-  test('a room check carries the real name', async () => {
-    await assertSucceeds(send('tech', 'roomCheck', { id: 'f', eventId: 'ev', outcome: 'false', byName: 'Tom Tech' }));
-    await assertFails(send('tech', 'roomCheck', { id: 'g', eventId: 'ev', outcome: 'false', byName: 'Ada Admin' }));
+  // Supervisor's review, 2026-12-19: only a technician answers an alarm.
+  test('a technician closes an alarm, with the real name and how it was checked', async () => {
+    const check = (more) => ({ eventId: 'ev', outcome: 'false', how: 'camera', byName: 'Tom Tech', ...more });
+    await assertSucceeds(send('tech', 'roomCheck', check({ id: 'f' })));
+    await assertSucceeds(send('tech', 'roomCheck', check({ id: 'f2', outcome: 'real', how: 'person' })));
+    await assertFails(send('tech', 'roomCheck', check({ id: 'g', byName: 'Ada Admin' })));
+    await assertFails(send('tech', 'roomCheck', check({ id: 'g2', how: 'guess' })));
+    await assertFails(send('tech', 'roomCheck', check({ id: 'g3', outcome: 'maybe' })));
+    // 2026-12-21: how it was checked is no longer asked.
+    await assertSucceeds(send('tech', 'roomCheck', { id: 'f3', eventId: 'ev', outcome: 'test', byName: 'Tom Tech' }));
+  });
+
+  test('administrators, lecturers and students cannot close an alarm', async () => {
+    await assertFails(send('admin', 'roomCheck', { id: 'k1', eventId: 'ev', outcome: 'false', how: 'camera', byName: 'Ada Admin' }));
+    await assertFails(send('lecturer', 'roomCheck', { id: 'k2', eventId: 'ev', outcome: 'real', how: 'camera', byName: 'Lee Lecturer' }));
+    await assertFails(send('student', 'roomCheck', { id: 'k3', eventId: 'ev', outcome: 'false', how: 'camera', byName: 'Sam Student' }));
+  });
+
+  test('only a technician raises an alarm to High', async () => {
+    const raise = (more) => ({ eventId: 'ev', how: 'camera', ...more });
+    await assertSucceeds(send('tech', 'raiseHigh', raise({ id: 'r1', byName: 'Tom Tech' })));
+    await assertFails(send('tech', 'raiseHigh', raise({ id: 'r2', byName: 'Ada Admin' })));
+    // 2026-12-21: no "how" needed; a wrong one is still refused.
+    await assertSucceeds(send('tech', 'raiseHigh', { id: 'r3', eventId: 'ev', byName: 'Tom Tech' }));
+    await assertFails(send('tech', 'raiseHigh', raise({ id: 'r3b', how: 'guess', byName: 'Tom Tech' })));
+    await assertFails(send('admin', 'raiseHigh', raise({ id: 'r4', byName: 'Ada Admin' })));
+    await assertFails(send('lecturer', 'raiseHigh', raise({ id: 'r5', byName: 'Lee Lecturer' })));
+    await assertFails(send('student', 'raiseHigh', raise({ id: 'r6', byName: 'Sam Student' })));
+  });
+
+  test('the old pause request is closed', async () => {
+    await assertFails(send('tech', 'pauseAlarm', { id: 'p', eventId: 'ev', minutes: 60, how: 'camera', byName: 'Tom Tech' }));
   });
 
   test('only an administrator starts demo mode', async () => {
@@ -314,16 +330,26 @@ describe('alerts', () => {
       { schema: 2, category: 'safety', stage: 'suspected', receivedAt: serverTimestamp() }));
     await assertSucceeds(updateDoc(doc(as('board'), alertPath), { stage: 'confirmed' }));
     await assertFails(updateDoc(doc(as('board'), alertPath), { title: 'Changed' }));
+    // Raised to High by a technician, then closed by one.
+    await assertSucceeds(updateDoc(doc(as('board'), alertPath), { level: 'high', raisedBy: 'Tom Tech' }));
+    await assertSucceeds(updateDoc(doc(as('board'), alertPath), {
+      stage: 'checked', outcome: 'false', checkedBy: 'Tom Tech', checkedHow: 'camera',
+    }));
+    await assertFails(updateDoc(doc(as('board'), alertPath), { pausedUntil: Timestamp.now() }));
+    await assertFails(updateDoc(doc(as('tech'), alertPath), { checkedHow: 'person' }));
   });
 
-  test('staff take it once; a lecturer cannot', async () => {
+  test('only a technician takes it, once', async () => {
+    await assertFails(acknowledge('student'));
     await assertFails(acknowledge('lecturer'));
-    await assertSucceeds(acknowledge('tech'));
     await assertFails(acknowledge('admin'));
+    await assertSucceeds(acknowledge('tech'));
+    await assertFails(acknowledge('tech'));
   });
 
-  test('staff write the report; nobody deletes', async () => {
-    await assertSucceeds(updateDoc(doc(as('tech'), alertPath), { report: 'Burnt toast' }));
+  test('staff and administrators write the report; nobody deletes', async () => {
+    await assertSucceeds(updateDoc(doc(as('admin'), alertPath), { report: 'Burnt toast' }));
+    await assertSucceeds(updateDoc(doc(as('tech'), alertPath), { report: 'x' }));
     await assertFails(updateDoc(doc(as('student'), alertPath), { report: 'x' }));
     await assertFails(deleteDoc(doc(as('admin'), alertPath)));
   });
@@ -342,6 +368,8 @@ describe('lab set-up', () => {
     const ref = (uid) => doc(as(uid), `${LAB}/settings/lab`);
     await assertSucceeds(setDoc(ref('admin'), { smokeAlarmMv: 1500, heatAlarmC: 40 }, { merge: true }));
     await assertSucceeds(setDoc(ref('admin'), { smokeAlarmMv: 900, heatAlarmC: 50 }, { merge: true }));
+    await assertSucceeds(setDoc(ref('admin'), { smokeAlarmMv: 4000 }, { merge: true }));
+    await assertFails(setDoc(ref('admin'), { smokeAlarmMv: 4050 }, { merge: true }));
     await assertFails(setDoc(ref('admin'), { smokeAlarmMv: 5000 }, { merge: true }));
     await assertFails(setDoc(ref('admin'), { smokeAlarmMv: 800 }, { merge: true }));
     await assertFails(setDoc(ref('admin'), { heatAlarmC: 60 }, { merge: true }));
@@ -356,14 +384,15 @@ describe('lab set-up', () => {
     await assertFails(setDoc(doc(as('tech'), `${LAB}/devices/x`), { name: 'X', kind: 'light', zone: '', slot: 5 }));
   });
 
-  test('staff edit the timetable; lecturers cannot', async () => {
-    await assertSucceeds(setDoc(doc(as('tech'), `${LAB}/timetable/week`), { entries: [], updatedAt: serverTimestamp() }));
+  test('an administrator edits the timetable; staff cannot', async () => {
+    await assertSucceeds(setDoc(doc(as('admin'), `${LAB}/timetable/week`), { entries: [], updatedAt: serverTimestamp() }));
+    await assertFails(setDoc(doc(as('tech'), `${LAB}/timetable/week`), { entries: [] }));
     await assertFails(setDoc(doc(as('lecturer'), `${LAB}/timetable/week`), { entries: [] }));
   });
 });
 
 describe('problem reports', () => {
-  test('a person reports with a photo; staff mark it fixed', async () => {
+  test('a person reports with a photo; a technician marks it fixed', async () => {
     const db = as('student');
     const w = writeBatch(db);
     const ref = doc(db, `${LAB}/health/h1`);
@@ -374,7 +403,10 @@ describe('problem reports', () => {
     w.set(doc(db, `${LAB}/health/h1/photo/main`), { png: Bytes.fromUint8Array(new Uint8Array([1, 2, 3])), byId: 'student' });
     await assertSucceeds(w.commit());
     await assertFails(updateDoc(doc(as('student'), `${LAB}/health/h1`), { status: 'fixed', fixedBy: 'Sam Student', fixedAt: serverTimestamp() }));
+    // Lecturers only report (2026-12-05); technicians repair.
+    await assertFails(updateDoc(doc(as('lecturer'), `${LAB}/health/h1`), { status: 'fixed', fixedBy: 'Lee Lecturer', fixedAt: serverTimestamp() }));
     await assertSucceeds(updateDoc(doc(as('tech'), `${LAB}/health/h1`), { status: 'fixed', fixedBy: 'Tom Tech', fixedAt: serverTimestamp() }));
+    await assertSucceeds(updateDoc(doc(as('admin'), `${LAB}/health/h1`), { status: 'fixed', fixedBy: 'Ada Admin', fixedAt: serverTimestamp() }));
   });
 
   test('the board closes its own record when the sensor works again', async () => {
@@ -441,7 +473,7 @@ describe('bookings within the daily limit (O5)', () => {
     }));
   });
 
-  test('a lecturer and a technician have the same limit', async () => {
+  test('staff, old name or new, have the same limit', async () => {
     await assertFails(createBooking(as('lecturer'), booking('b-l', 'lecturer', tomorrow, 480, 690)));
     await assertFails(createBooking(as('tech'), booking('b-t', 'tech', tomorrow, 480, 690)));
   });
@@ -480,6 +512,28 @@ describe('bookings within the daily limit (O5)', () => {
   test('at most 14 days ahead', async () => {
     await assertSucceeds(createBooking(as('student'), booking('b-13d', 'student', labDate(13), 600, 660)));
     await assertFails(createBooking(as('student'), booking('b-15d', 'student', labDate(15), 600, 660)));
+  });
+
+  test('the administrator chooses how far ahead (3 days here)', async () => {
+    await seed((db) => setDoc(doc(db, `${LAB}/settings/lab`), { bookAheadDays: 3 }));
+    await assertSucceeds(createBooking(as('student'), booking('b-2d', 'student', labDate(2), 600, 660)));
+    await assertFails(createBooking(as('student'), booking('b-5d', 'student', labDate(5), 600, 660)));
+  });
+
+  test('the gas rise above normal is 100 to 1000 mV', async () => {
+    const ref = doc(as('admin'), `${LAB}/settings/lab`);
+    await assertSucceeds(setDoc(ref, { gasRiseMv: 250 }, { merge: true }));
+    await assertFails(setDoc(ref, { gasRiseMv: 50 }, { merge: true }));
+    await assertFails(setDoc(ref, { gasRiseMv: 1500 }, { merge: true }));
+    await assertFails(setDoc(doc(as('lecturer'), `${LAB}/settings/lab`), { gasRiseMv: 250 }, { merge: true }));
+  });
+
+  test('how far ahead is 1 to 30 days', async () => {
+    const ref = doc(as('admin'), `${LAB}/settings/lab`);
+    await assertSucceeds(setDoc(ref, { bookAheadDays: 3 }, { merge: true }));
+    await assertFails(setDoc(ref, { bookAheadDays: 0 }, { merge: true }));
+    await assertFails(setDoc(ref, { bookAheadDays: 31 }, { merge: true }));
+    await assertFails(setDoc(ref, { bookAheadDays: '3' }, { merge: true }));
   });
 
   test('a half hour that has started cannot be booked new', async () => {
@@ -590,145 +644,35 @@ describe('cancelling (O6: cannot come)', () => {
   });
 });
 
-describe('no-show and late (O6)', () => {
-  // A booking that began over 30 minutes ago and is still running.
-  function running(id, by) {
-    const slot = Math.floor(labMinuteNow() / 30);
-    return booking(id, by, labDate(0), (slot - 1) * 30, (slot + 2) * 30);
-  }
-  const takeNow = (by) => {
-    const slot = Math.floor(labMinuteNow() / 30);
-    return booking(`t-${by}`, by, labDate(0), slot * 30, (slot + 1) * 30);
-  };
-  /** createBooking writing over a released half hour (replacing). */
-  const takeOver = (db, b) => runTransaction(db, async (tx) => {
-    await tx.get(usageRef(db, b));
-    for (const slot of b.slots) await tx.get(doc(db, `${LAB}/bookings/${b.date}_${slot}`));
-    tx.set(usageRef(db, b), { date: b.date, byId: b.byId, slots: b.slots });
-    writeBooking(db, tx, b);
-  });
-  const attendance = (key, result, start) => seed((db) => setDoc(doc(db, `${LAB}/attendance/${key}`), {
-    date: labDate(0), result, start, receivedAt: Timestamp.now(),
-  }));
-
-  test('after 30 minutes with nobody, someone else takes the rest', async (t) => {
+describe('no take-over (removed 2026-12-01)', () => {
+  test('a booking nobody came to stays theirs, and nobody excuses', async (t) => {
     const minute = labMinuteNow();
     if (minute < 30 || minute > 1380) return t.skip('too close to midnight');
-    const b = running('n-gone', 'student');
-    await seedBooking(b);
-    await attendance(`${b.date}_${b.id}`, 'notArrived', b.start);
-    await assertSucceeds(takeOver(as('other'), takeNow('other')));
-  });
-
-  test('not before the 30 minutes are over', async (t) => {
-    const minute = labMinuteNow();
-    if (minute > 1380) return t.skip('too close to midnight');
     const slot = Math.floor(minute / 30);
-    const b = booking('n-early', 'student', labDate(0), slot * 30, (slot + 2) * 30);
+    const b = booking('n-gone', 'student', labDate(0), (slot - 1) * 30, (slot + 2) * 30);
     await seedBooking(b);
-    await attendance(`${b.date}_${b.id}`, 'notArrived', b.start);
-    await assertFails(takeOver(as('other'), takeNow('other')));
-  });
-
-  test('late is not a no-show: once they arrived the time stays theirs', async (t) => {
-    const minute = labMinuteNow();
-    if (minute < 30 || minute > 1380) return t.skip('too close to midnight');
-    const b = running('n-late', 'student');
-    await seedBooking(b);
-    await attendance(`${b.date}_${b.id}`, 'notArrived', b.start);
-    await attendance(`${b.date}_${b.id}_arrived`, 'arrived', b.start);
-    await assertFails(takeOver(as('other'), takeNow('other')));
-  });
-
-  test('without the board\'s record nobody can take it', async (t) => {
-    const minute = labMinuteNow();
-    if (minute < 30 || minute > 1380) return t.skip('too close to midnight');
-    const b = running('n-none', 'student');
-    await seedBooking(b);
-    await assertFails(takeOver(as('other'), takeNow('other')));
-  });
-
-  test('the no-show\'s hours are not given back after it was taken', async (t) => {
-    const minute = labMinuteNow();
-    if (minute < 30 || minute > 1380) return t.skip('too close to midnight');
-    const b = running('n-keep', 'student');
-    await seedBooking(b);
-    await attendance(`${b.date}_${b.id}`, 'notArrived', b.start);
-    await assertSucceeds(takeOver(as('other'), takeNow('other')));
-    const slot = Math.floor(minute / 30);
-    await assertFails(updateDoc(usageRef(as('student'), b), { slots: arrayRemove(slot) }));
-  });
-
-  test('only an administrator excuses a no-show', async () => {
-    const b = booking('n-excuse', 'student', labDate(-1), 600, 660);
-    await seedBooking(b);
-    const excuse = (uid) => updateDoc(doc(as(uid), `${LAB}/bookingRecords/${b.id}`),
-      { excusedBy: people[uid].name, excusedAt: serverTimestamp() });
-    await assertFails(excuse('tech'));
-    await assertFails(excuse('student'));
-    await assertSucceeds(excuse('admin'));
-  });
-});
-
-describe('urgent lecturer (give to a lecturer)', () => {
-  test('an administrator gives the middle hour to a lecturer; the rest gets a new id', async () => {
-    const day = labDate(1);
-    const original = booking('g-orig', 'student', day, 600, 720);
-    await seedBooking(original);
-    const gift = booking('g-gift', 'lecturer', day, 630, 690, 'Urgent class');
-    const tail = booking('g-tail', 'student', day, 690, 720);
-    await assertFails(giveBooking(as('tech'), { original, gift, tail, byName: 'Tom Tech' }));
-    await assertSucceeds(giveBooking(as('admin'), { original, gift, tail, byName: 'Ada Admin' }));
-    const half = await getDoc(doc(as('student'), `${LAB}/bookings/${day}_${21}`));
-    if (half.data().byId !== 'lecturer') throw new Error('gift not written');
-  });
-
-  test('the student sees the reason on their own record', async () => {
-    const day = labDate(1);
-    const original = booking('g-see', 'student', day, 600, 660);
-    await seedBooking(original);
-    await giveBooking(as('admin'), { original, gift: booking('g-see2', 'lecturer', day, 600, 660), tail: null, byName: 'Ada Admin' });
-    const record = await assertSucceeds(getDoc(doc(as('student'), `${LAB}/bookingRecords/g-see`)));
-    if (record.data().changes[0].reason !== 'Urgent class') throw new Error('reason missing');
-    await assertFails(getDoc(doc(as('other'), `${LAB}/bookingRecords/g-see`)));
-  });
-});
-
-describe("today's note (A3)", () => {
-  const note = (uid, extra = {}) => ({
-    text: 'Quiet day yesterday. Two classes today.',
-    stats: { classesToday: 2, alarmsYesterday: 0 },
-    createdAt: serverTimestamp(), byId: uid, model: 'openai/gpt-oss-120b', ...extra,
-  });
-  const day = labDate();
-
-  test('staff write it once, as saveInsightOnce does; everyone reads it', async () => {
-    const db = as('tech');
-    await assertSucceeds(runTransaction(db, async (tx) => {
-      const ref = doc(db, `${LAB}/insights/${day}`);
-      await tx.get(ref);
-      tx.set(ref, note('tech'));
+    await seed((db) => setDoc(doc(db, `${LAB}/attendance/${b.date}_${b.id}`), {
+      date: labDate(0), result: 'notArrived', start: b.start, receivedAt: Timestamp.now(),
     }));
-    await assertFails(setDoc(doc(as('admin'), `${LAB}/insights/${day}`), note('admin')));
-    await assertFails(updateDoc(doc(as('tech'), `${LAB}/insights/${day}`), { text: 'Changed' }));
-    await assertFails(deleteDoc(doc(as('admin'), `${LAB}/insights/${day}`)));
-    await assertSucceeds(getDoc(doc(as('student'), `${LAB}/insights/${day}`)));
+    const take = booking('t-other', 'other', labDate(0), slot * 30, (slot + 1) * 30);
+    const db = as('other');
+    await assertFails(runTransaction(db, async (tx) => {
+      await tx.get(usageRef(db, take));
+      for (const s of take.slots) await tx.get(doc(db, `${LAB}/bookings/${take.date}_${s}`));
+      tx.set(usageRef(db, take), { date: take.date, byId: take.byId, slots: take.slots });
+      writeBooking(db, tx, take);
+    }));
+    await assertFails(updateDoc(doc(as('admin'), `${LAB}/bookingRecords/${b.id}`),
+      { excusedBy: 'Ada Admin', excusedAt: serverTimestamp() }));
   });
+});
 
-  test('students, lecturers and the board cannot write it', async () => {
-    for (const uid of ['student', 'lecturer', 'board']) {
-      await assertFails(setDoc(doc(as(uid), `${LAB}/insights/${day}`), note(uid)));
-    }
-  });
-
-  test('no other name, extra fields, empty or huge text, or a set time', async () => {
-    const ref = (d = day) => doc(as('tech'), `${LAB}/insights/${d}`);
-    await assertFails(setDoc(ref(), note('admin')));
-    await assertFails(setDoc(ref(), note('tech', { score: 5 })));
-    await assertFails(setDoc(ref(), note('tech', { text: '' })));
-    await assertFails(setDoc(ref(), note('tech', { text: 'x'.repeat(1201) })));
-    await assertFails(setDoc(ref(), note('tech', { createdAt: Timestamp.now() })));
-    await assertFails(setDoc(ref('today'), note('tech')));
+describe("daily notes (removed 2026-12-03)", () => {
+  test('nobody writes them any more', async () => {
+    const day = labDate(0);
+    await assertFails(setDoc(doc(as('admin'), `${LAB}/insights/${day}`), {
+      text: 'A quiet day.', model: 'x', byId: 'admin', createdAt: serverTimestamp(),
+    }));
   });
 });
 
@@ -784,10 +728,46 @@ describe('semester dates', () => {
     await assertFails(setDoc(ref('tech'), { semesterFrom: '2026-09-01' }));
   });
 
-  test('staff cancel one class on one day in the timetable', async () => {
-    const cancel = { date: '2026-12-02', ids: ['class-1'], classes: { 'class-1': { reason: 'Leave', by: 'Tom Tech' } } };
-    await assertSucceeds(setDoc(doc(as('tech'), `${LAB}/timetable/cancel-2026-12-02`), cancel));
-    await assertFails(setDoc(doc(as('lecturer'), `${LAB}/timetable/cancel-2026-12-03`), cancel));
+  test('an administrator cancels any class; a lecturer only their own', async () => {
+    // The semester as stored: one class each for Lee and for someone else.
+    const mine = { day: 0, id: 'class-1', subject: 'Circuits', start: '09:00', end: '11:00',
+      lecturer: 'Lee Lecturer', room: 'B-03', group: null, enrolled: null, code: null, weeks: 'every' };
+    const theirs = { ...mine, id: 'class-2', lecturer: 'Dr. Other' };
+    await seed((db) => setDoc(doc(db, `${LAB}/semesters/s1`),
+      { name: 'S1', from: '2026-09-01', to: '2026-12-31', entries: [mine, theirs] }));
+    const cancel = (entry, by, extra = {}) => ({
+      date: '2026-12-02', ids: [entry.id],
+      classes: { [entry.id]: { reason: 'Leave', by } },
+      proof: { semester: 's1', entry }, ...extra,
+    });
+    await assertSucceeds(setDoc(doc(as('admin'), `${LAB}/timetable/cancel-2026-12-02`),
+      { date: '2026-12-02', ids: ['class-2'], classes: { 'class-2': { reason: 'Leave', by: 'Ada Admin' } } }));
+    // Lee cancels their own class, signed with their name.
+    await assertSucceeds(setDoc(doc(as('lecturer'), `${LAB}/timetable/cancel-2026-12-05`),
+      cancel(mine, 'Lee Lecturer', { date: '2026-12-05' })));
+    // Not someone else's, even with a made-up lecturer on the proof.
+    await assertFails(setDoc(doc(as('lecturer'), `${LAB}/timetable/cancel-2026-12-06`),
+      cancel(theirs, 'Lee Lecturer')));
+    await assertFails(setDoc(doc(as('lecturer'), `${LAB}/timetable/cancel-2026-12-06`),
+      cancel({ ...theirs, lecturer: 'Lee Lecturer' }, 'Lee Lecturer')));
+    // Not by slipping another class into the list the board reads.
+    await assertFails(setDoc(doc(as('lecturer'), `${LAB}/timetable/cancel-2026-12-07`),
+      cancel(mine, 'Lee Lecturer', { ids: ['class-1', 'class-2'] })));
+    // Not signed as somebody else.
+    await assertFails(setDoc(doc(as('lecturer'), `${LAB}/timetable/cancel-2026-12-08`),
+      cancel(mine, 'Ada Admin')));
+    // Technicians and students cancel no classes; nobody else's week.
+    await assertFails(setDoc(doc(as('tech'), `${LAB}/timetable/cancel-2026-12-04`),
+      cancel(mine, 'Tom Tech')));
+    await assertFails(setDoc(doc(as('student'), `${LAB}/timetable/cancel-2026-12-06`),
+      cancel(mine, 'Sam Student')));
+    await assertFails(setDoc(doc(as('lecturer'), `${LAB}/timetable/week`), { entries: [] }));
+    // Lee puts their class back on.
+    await assertSucceeds(setDoc(doc(as('lecturer'), `${LAB}/timetable/cancel-2026-12-05`),
+      { date: '2026-12-05', ids: [], classes: {}, proof: { semester: 's1', entry: mine } }));
+    // Lee cannot put back someone else's on a day the administrator cancelled.
+    await assertFails(setDoc(doc(as('lecturer'), `${LAB}/timetable/cancel-2026-12-02`),
+      { date: '2026-12-02', ids: [], classes: {}, proof: { semester: 's1', entry: theirs } }));
     await assertSucceeds(getDoc(doc(as('board'), `${LAB}/timetable/cancel-2026-12-02`)));
   });
 });
@@ -813,5 +793,202 @@ describe('the day in numbers', () => {
     await assertSucceeds(getDoc(doc(as('tech'), path)));
     await assertSucceeds(getDoc(doc(as('lecturer'), path)));
     await assertFails(getDoc(doc(as('student'), path)));
+  });
+});
+
+describe('messages to one person (booking cancelled)', () => {
+  const path = `${LAB}/outbox/c-b123-660`;
+  const message = (uid, extra = {}) => ({
+    kind: 'bookingCancelled', toEmail: 'sam@example.test', toPhone: '60123456789',
+    subject: 'Booking cancelled: B03', text: 'Your booking was cancelled. Reason: Repairs.',
+    byId: uid, status: 'waiting', createdAt: serverTimestamp(), ...extra,
+  });
+
+  test('only an administrator writes one; only they and the board read it', async () => {
+    for (const uid of ['tech', 'lecturer', 'student', 'board']) {
+      await assertFails(setDoc(doc(as(uid), path), message(uid)));
+    }
+    await assertSucceeds(setDoc(doc(as('admin'), path), message('admin')));
+    await assertSucceeds(getDoc(doc(as('board'), path)));
+    for (const uid of ['tech', 'lecturer', 'student']) {
+      await assertFails(getDoc(doc(as(uid), path)));
+    }
+    await assertFails(deleteDoc(doc(as('admin'), path)));
+  });
+
+  test('what the board can hold, and someone to send it to', async () => {
+    const ref = doc(as('admin'), `${LAB}/outbox/c-x`);
+    await assertFails(setDoc(ref, message('admin', { text: 'x'.repeat(301) })));
+    await assertFails(setDoc(ref, message('admin', { toEmail: '', toPhone: '' })));
+    await assertFails(setDoc(ref, message('admin', { toPhone: '+60 12' })));
+    await assertFails(setDoc(ref, message('admin', { kind: 'other' })));
+    await assertFails(setDoc(ref, message('admin', { status: 'sent' })));
+    await assertFails(setDoc(ref, message('admin', { byId: 'student' })));
+    await assertFails(setDoc(ref, message('admin', { extra: 1 })));
+  });
+
+  test('the board says how it went, and nothing else', async () => {
+    await seed((db) => setDoc(doc(db, path), { ...message('admin'), createdAt: Timestamp.now() }));
+    await assertSucceeds(updateDoc(doc(as('board'), path),
+      { status: 'sent', email: 'accepted', whatsapp: 'failed', sentAt: serverTimestamp() }));
+    await assertFails(updateDoc(doc(as('board'), path), { text: 'Changed' }));
+    await assertFails(updateDoc(doc(as('board'), path), { status: 'waiting' }));
+    await assertFails(updateDoc(doc(as('admin'), path), { status: 'sent' }));
+  });
+});
+
+describe('semesters, each with its own timetable', () => {
+  const sem = (extra = {}) => ({
+    name: 'Semester 2, 2026/27', from: '2027-01-04', to: '2027-05-01',
+    entries: [{ day: 0, id: 'c1', subject: 'Robotics', start: '9:00 AM', end: '11:00 AM' }],
+    updatedAt: serverTimestamp(), ...extra,
+  });
+
+  test('an administrator adds and deletes one; everyone reads them', async () => {
+    await assertSucceeds(setDoc(doc(as('admin'), `${LAB}/semesters/s2`), sem()));
+    for (const uid of ['tech', 'lecturer', 'student', 'board']) {
+      await assertSucceeds(getDoc(doc(as(uid), `${LAB}/semesters/s2`)));
+      await assertFails(setDoc(doc(as(uid), `${LAB}/semesters/s3`), sem()));
+    }
+    await assertFails(deleteDoc(doc(as('tech'), `${LAB}/semesters/s2`)));
+    await assertSucceeds(deleteDoc(doc(as('admin'), `${LAB}/semesters/s2`)));
+  });
+
+  test('real days in order, a name, nothing else', async () => {
+    const ref = doc(as('admin'), `${LAB}/semesters/s4`);
+    await assertFails(setDoc(ref, sem({ from: '2027-05-02' })));
+    await assertFails(setDoc(ref, sem({ to: 'May' })));
+    await assertFails(setDoc(ref, sem({ name: '' })));
+    await assertFails(setDoc(ref, sem({ note: 'x' })));
+    await assertFails(setDoc(ref, sem({ updatedAt: Timestamp.now() })));
+  });
+});
+
+describe('every alarm keeps its photo', () => {
+  const path = `${LAB}/alarmPhotos/evt-1`;
+  const photo = (extra = {}) => ({ jpeg: 'x', width: 640, height: 480, capturedAt: serverTimestamp(), eventId: 'evt-1', ...extra });
+
+  test('only the board writes it, under its own event', async () => {
+    await assertSucceeds(setDoc(doc(as('board'), path), photo()));
+    await assertFails(setDoc(doc(as('board'), `${LAB}/alarmPhotos/evt-2`), photo()));
+    await assertFails(setDoc(doc(as('board'), path), photo({ note: 'x' })));
+    await assertFails(setDoc(doc(as('admin'), `${LAB}/alarmPhotos/evt-3`), photo({ eventId: 'evt-3' })));
+  });
+
+  test('administrators and staff see it; students do not', async () => {
+    await seed((db) => setDoc(doc(db, path), { ...photo(), capturedAt: Timestamp.now() }));
+    await assertSucceeds(getDoc(doc(as('admin'), path)));
+    await assertSucceeds(getDoc(doc(as('lecturer'), path)));
+    await assertFails(getDoc(doc(as('student'), path)));
+  });
+});
+
+describe('closed days', () => {
+  const holiday = (extra = {}) => ({
+    name: 'Deepavali', from: '2026-11-08', to: '2026-11-09',
+    updatedAt: serverTimestamp(), ...extra,
+  });
+
+  test('an administrator adds and deletes them; everyone, the board too, reads them', async () => {
+    await assertSucceeds(setDoc(doc(as('admin'), `${LAB}/holidays/h1`), holiday()));
+    for (const uid of ['tech', 'lecturer', 'student', 'board']) {
+      await assertSucceeds(getDoc(doc(as(uid), `${LAB}/holidays/h1`)));
+      await assertFails(setDoc(doc(as(uid), `${LAB}/holidays/h2`), holiday()));
+    }
+    await assertFails(deleteDoc(doc(as('lecturer'), `${LAB}/holidays/h1`)));
+    await assertSucceeds(deleteDoc(doc(as('admin'), `${LAB}/holidays/h1`)));
+  });
+
+  test('real days in order, a short name, nothing else', async () => {
+    const ref = doc(as('admin'), `${LAB}/holidays/h3`);
+    await assertFails(setDoc(ref, holiday({ from: '2026-11-10' })));
+    await assertFails(setDoc(ref, holiday({ to: 'Monday' })));
+    await assertFails(setDoc(ref, holiday({ name: '' })));
+    await assertFails(setDoc(ref, holiday({ name: 'x'.repeat(41) })));
+    await assertFails(setDoc(ref, holiday({ note: 'x' })));
+  });
+
+  test('weekdays always closed are a short list in the settings', async () => {
+    const ref = doc(as('admin'), `${LAB}/settings/lab`);
+    await assertSucceeds(setDoc(ref, { closedWeekdays: [5, 6] }, { merge: true }));
+    await assertFails(setDoc(ref, { closedWeekdays: 'weekend' }, { merge: true }));
+    await assertFails(setDoc(ref, { closedWeekdays: [0, 1, 2, 3, 4, 5, 6, 0] }, { merge: true }));
+    await assertFails(setDoc(doc(as('lecturer'), `${LAB}/settings/lab`), { closedWeekdays: [6] }, { merge: true }));
+  });
+});
+
+describe('a problem fixed, with what was done and a photo', () => {
+  beforeEach(() => seed((db) => setDoc(doc(db, `${LAB}/health/h9`), {
+    status: 'open', source: 'user', note: 'Lamp out', byId: 'student', byName: 'Sam Student', createdAt: Timestamp.now(),
+  })));
+  const png = () => Bytes.fromUint8Array(new Uint8Array([1, 2, 3]));
+
+  test('the administrator adds a note and an after photo', async () => {
+    const db = as('admin');
+    const w = writeBatch(db);
+    w.update(doc(db, `${LAB}/health/h9`), {
+      status: 'fixed', fixedBy: 'Ada Admin', fixedAt: serverTimestamp(),
+      fixNote: 'Replaced the bulb', hasFixPhoto: true,
+    });
+    w.set(doc(db, `${LAB}/health/h9/photo/after`), { png: png(), byId: 'admin' });
+    await assertSucceeds(w.commit());
+    await assertSucceeds(getDoc(doc(as('student'), `${LAB}/health/h9/photo/after`)));
+  });
+
+  test('only who repairs adds an after photo, and the note stays short', async () => {
+    await assertFails(setDoc(doc(as('student'), `${LAB}/health/h9/photo/after`), { png: png(), byId: 'student' }));
+    await assertFails(setDoc(doc(as('lecturer'), `${LAB}/health/h9/photo/after`), { png: png(), byId: 'lecturer' }));
+    await assertSucceeds(setDoc(doc(as('tech'), `${LAB}/health/h9/photo/after`), { png: png(), byId: 'tech' }));
+    await assertFails(updateDoc(doc(as('admin'), `${LAB}/health/h9`), {
+      status: 'fixed', fixedBy: 'Ada Admin', fixedAt: serverTimestamp(), fixNote: 'x'.repeat(301),
+    }));
+  });
+
+  // 2026-12-21: wrong records (a false report from the board) can go.
+  test('only an administrator deletes a record, with its photos', async () => {
+    await seed((db) => setDoc(doc(db, `${LAB}/health/h9/photo/main`), { png: png(), byId: 'student' }));
+    for (const who of ['student', 'lecturer', 'tech', 'board']) {
+      await assertFails(deleteDoc(doc(as(who), `${LAB}/health/h9`)));
+      await assertFails(deleteDoc(doc(as(who), `${LAB}/health/h9/photo/main`)));
+    }
+    const db = as('admin');
+    const w = writeBatch(db);
+    w.delete(doc(db, `${LAB}/health/h9/photo/main`));
+    w.delete(doc(db, `${LAB}/health/h9/photo/after`));
+    w.delete(doc(db, `${LAB}/health/h9`));
+    await assertSucceeds(w.commit());
+  });
+});
+
+describe('own profile', () => {
+  test('anyone changes their own phone to a Malaysian mobile, or none', async () => {
+    await assertSucceeds(updateDoc(doc(as('student'), 'users/student'), { phone: '60123456789' }));
+    await assertSucceeds(updateDoc(doc(as('lecturer'), 'users/lecturer'), { phone: '601123456789' }));
+    await assertSucceeds(updateDoc(doc(as('student'), 'users/student'), { phone: '' }));
+    await assertFails(updateDoc(doc(as('student'), 'users/student'), { phone: '6531234567' }));
+    await assertFails(updateDoc(doc(as('student'), 'users/student'), { phone: '0123456789' }));
+  });
+
+  test('anyone keeps the list of cancellations they were told about', async () => {
+    await assertSucceeds(updateDoc(doc(as('student'), 'users/student'), { seenNotices: ['b1/600'] }));
+    await assertFails(updateDoc(doc(as('student'), 'users/student'), { seenNotices: Array(51).fill('x') }));
+    await assertFails(updateDoc(doc(as('student'), 'users/other'), { seenNotices: ['b1/600'] }));
+  });
+
+  test('nobody changes their own role, name or email, or anyone else', async () => {
+    await assertFails(updateDoc(doc(as('student'), 'users/student'), { role: 'administrator' }));
+    await assertFails(updateDoc(doc(as('student'), 'users/student'), { email: 'new@example.test' }));
+    await assertFails(updateDoc(doc(as('student'), 'users/student'), { name: 'Someone' }));
+    await assertFails(updateDoc(doc(as('student'), 'users/other'), { phone: '60123456789' }));
+  });
+
+  test('a profile photo: own, small, seen by people signed in', async () => {
+    const jpeg = (n) => Bytes.fromUint8Array(new Uint8Array(n));
+    await assertSucceeds(setDoc(doc(as('student'), 'avatars/student'), { jpeg: jpeg(1000), updatedAt: serverTimestamp() }));
+    await assertSucceeds(getDoc(doc(as('lecturer'), 'avatars/student')));
+    await assertFails(setDoc(doc(as('student'), 'avatars/other'), { jpeg: jpeg(1000), updatedAt: serverTimestamp() }));
+    await assertFails(setDoc(doc(as('student'), 'avatars/student'), { jpeg: jpeg(160000), updatedAt: serverTimestamp() }));
+    await assertFails(setDoc(doc(as('student'), 'avatars/student'), { jpeg: jpeg(10), updatedAt: serverTimestamp(), note: 'x' }));
+    await assertFails(getDoc(doc(as('stranger'), 'avatars/student')));
   });
 });

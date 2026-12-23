@@ -17,8 +17,9 @@ void main() {
   test('roles in plain words; unknown is the least access', () {
     expect(PeopleImport.roleFrom('Admin'), UserRole.administrator);
     expect(PeopleImport.roleFrom('lecturer'), UserRole.viewer);
-    expect(PeopleImport.roleFrom('Staff'), UserRole.technician);
+    expect(PeopleImport.roleFrom('Staff'), UserRole.viewer);
     expect(PeopleImport.roleFrom('technician'), UserRole.technician);
+    expect(PeopleImport.roleFrom('Tech'), UserRole.technician);
     expect(PeopleImport.roleFrom(''), UserRole.student);
     expect(PeopleImport.roleFrom('boss'), UserRole.student);
   });
@@ -46,7 +47,7 @@ void main() {
       ['', 'x@example.edu', '', ''],
       ['Bob', 'not-an-email', '', ''],
     ]);
-    expect(rows[0].role, UserRole.technician);
+    expect(rows[0].role, UserRole.viewer);
     expect(rows[1].problem, 'No name.');
     expect(rows[2].problem, 'No valid email.');
   });
@@ -97,7 +98,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Admin 1'), findsOneWidget);
     expect(find.text('Lecturer 1'), findsOneWidget);
-    expect(find.text('Staff 1'), findsOneWidget);
+    expect(find.text('Technician 1'), findsOneWidget);
     expect(find.text('Student 1'), findsOneWidget);
     expect(find.text('CSV / Excel'), findsOneWidget);
     expect(find.text('From a photo'), findsOneWidget);

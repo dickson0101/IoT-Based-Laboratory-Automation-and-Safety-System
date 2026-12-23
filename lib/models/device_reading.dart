@@ -14,7 +14,38 @@ class DeviceReading {
     required this.recordedAt,
     this.outputs = const {},
     this.demo = false,
+    this.temperatureMaxC,
+    this.smokeMaxMilliVolts,
+    this.secondsFrom,
+    this.temperatureSeconds,
+    this.humiditySeconds,
+    this.smokeSeconds,
+    this.presentSeconds,
   });
+
+  /// Every second since the record before, as the board packs them into one
+  /// record: the first one in UTC seconds, then a value for each second
+  /// (docs/data-contract.md). Kept as text and read only when shown.
+  final int? secondsFrom;
+  final String? temperatureSeconds;
+  final String? humiditySeconds;
+  final String? smokeSeconds;
+  final String? presentSeconds;
+
+  /// The highest since the record before, which the board looks at every
+  /// second or two; null on records from before 2026-12-22.
+  final double? temperatureMaxC;
+  final int? smokeMaxMilliVolts;
+
+  double? get hottestC => switch ((temperatureC, temperatureMaxC)) {
+    (final now?, final top?) => top > now ? top : now,
+    (final now, final top) => now ?? top,
+  };
+
+  int get highestGasMv => switch (smokeMaxMilliVolts) {
+    final top? when top > smokeMilliVolts => top,
+    _ => smokeMilliVolts,
+  };
 
   /// Made in demo mode, so it is not counted.
   final bool demo;
@@ -54,6 +85,13 @@ class DeviceReading {
       smokeMilliVolts: (data['smokeMilliVolts'] as num?)?.toInt() ?? 0,
       recordedAt: recordedAt,
       demo: data['demo'] == true,
+      temperatureMaxC: number('temperatureMaxC'),
+      smokeMaxMilliVolts: (data['smokeMaxMilliVolts'] as num?)?.toInt(),
+      secondsFrom: (data['secondsFrom'] as num?)?.toInt(),
+      temperatureSeconds: data['temperatureSeconds'] as String?,
+      humiditySeconds: data['humiditySeconds'] as String?,
+      smokeSeconds: data['smokeSeconds'] as String?,
+      presentSeconds: data['presentSeconds'] as String?,
       outputs: {
         if (data['outputs'] case final Map<dynamic, dynamic> raw)
           for (final entry in raw.entries)

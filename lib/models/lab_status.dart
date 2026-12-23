@@ -4,7 +4,30 @@
 /// The shape is in docs/data-contract.md.
 library;
 
-enum SafetyLevel { normal, suspected, confirmed, clear }
+/// [paused]: an alarm a technician closed while the reading was still high.
+/// Not an alarm; it ends once the air is normal again (more
+/// heat, or gas reaching High, raises a new alarm before that).
+enum SafetyLevel { normal, suspected, confirmed, clear, paused }
+
+/// How serious the gas is, as people are told it.
+///
+/// Told apart by how strong the reading is. Low: shown, nobody is told.
+/// Medium: technicians are told in the app. High: above the High level for
+/// 30 seconds, too hot, raised by a technician, or a Medium nobody dealt with
+/// for 10 minutes; everybody is told by app, email and WhatsApp.
+enum GasLevel {
+  none,
+  low,
+  medium,
+  high;
+
+  String get label => switch (this) {
+    GasLevel.none => 'None',
+    GasLevel.low => 'Low',
+    GasLevel.medium => 'Medium',
+    GasLevel.high => 'High',
+  };
+}
 
 /// Why an output is on or off, in the board's words.
 enum SlotReason {
@@ -37,11 +60,15 @@ class SlotStatus {
     required this.manual,
     required this.reason,
     required this.kind,
+    this.heldUntil,
   });
 
   final bool on;
   final bool manual;
   final SlotReason reason;
+
+  /// "Keep on": the board holds it as set until then, room empty or not.
+  final DateTime? heldUntil;
 
   /// `light`, `cooling` or `none`.
   final String kind;
@@ -56,13 +83,16 @@ class SafetyStatus {
     this.smoke = false,
     this.heat = false,
     this.eventId = '',
+    this.gas = GasLevel.none,
+    this.canRaise = false,
+    this.pausedBy,
   });
 
   final SafetyLevel level;
   final bool warmingUp;
   final bool fault;
 
-  /// The board will accept a room check right now.
+  /// The board will let a technician close the alarm right now.
   final bool canCheck;
   final bool smoke;
   final bool heat;
@@ -70,9 +100,20 @@ class SafetyStatus {
   /// The alert this state belongs to; empty when there is none.
   final String eventId;
 
-  /// The alarm holds until somebody checks the room, so clear still counts.
+  /// Low, Medium or High.
+  final GasLevel gas;
+
+  /// The board will let a technician raise the alarm to High.
+  final bool canRaise;
+
+  /// While [SafetyLevel.paused]: the technician who closed it.
+  final String? pausedBy;
+
+  /// The alarm holds until a technician closes it, so clear still counts.
   bool get isAlarm =>
       level == SafetyLevel.confirmed || level == SafetyLevel.clear;
+
+  bool get isHigh => isAlarm && gas == GasLevel.high;
 }
 
 class DemoStatus {
@@ -98,11 +139,9 @@ class LabStatus {
     this.safety,
     this.temperatureC,
     this.humidityPercent,
-    this.lightLux,
     this.smokeMilliVolts,
     this.occupied,
     this.radarPresent,
-    this.pirMotion,
     this.slots = const {},
     this.demo = const DemoStatus(active: false),
     this.lastCommands = const {},
@@ -119,15 +158,11 @@ class LabStatus {
 
   final double? temperatureC;
   final double? humidityPercent;
-  final double? lightLux;
   final int? smokeMilliVolts;
   final bool? occupied;
 
-  /// The two halves of [occupied], shown apart so each sensor can be seen
-  /// working: the radar sees people even sitting still, the PIR only
-  /// movement.
+  /// The radar's own answer: it sees people even when they sit still.
   final bool? radarPresent;
-  final bool? pirMotion;
   final Map<int, SlotStatus> slots;
   final DemoStatus demo;
   final Map<String, CommandResult> lastCommands;
@@ -145,10 +180,9 @@ class LabStatus {
       updatedAt: schema2
           ? toDate(data['updatedAt'])
           : toDate(data['recordedAt']),
-      safety: schema2 ? _safety(data['safety']) : null,
+      safety: schema2 ? _safety(data['safety'], toDate) : null,
       temperatureC: _number(data['temperatureC'])?.toDouble(),
       humidityPercent: _number(data['humidityPercent'])?.toDouble(),
-      lightLux: _number(data['lightLux'])?.toDouble(),
       smokeMilliVolts: _number(data['smokeMilliVolts'])?.toInt(),
       occupied: switch (data['occupied']) {
         final bool value => value,
@@ -158,14 +192,10 @@ class LabStatus {
         final bool value => value,
         _ => null,
       },
-      pirMotion: switch (data['pirMotion']) {
-        final bool value => value,
-        _ => null,
-      },
       slots: {
         if (data['slots'] case final Map<dynamic, dynamic> raw)
           for (final entry in raw.entries)
-            ?int.tryParse('${entry.key}'): ?_slot(entry.value),
+            ?int.tryParse('${entry.key}'): ?_slot(entry.value, toDate),
       },
       demo: switch (data['demo']) {
         {'active': true} && final Map<dynamic, dynamic> raw => DemoStatus(
@@ -194,7 +224,10 @@ class LabStatus {
   static num? _number(Object? value) => value is num ? value : null;
 
   /// Null for anything unreadable: an unknown state must not look safe.
-  static SafetyStatus? _safety(Object? raw) {
+  static SafetyStatus? _safety(
+    Object? raw,
+    DateTime? Function(Object?) toDate,
+  ) {
     if (raw is! Map) return null;
     final level = SafetyLevel.values.asNameMap()[raw['state']];
     if (level == null) return null;
@@ -207,16 +240,30 @@ class LabStatus {
       smoke: causes.contains('smoke'),
       heat: causes.contains('heat'),
       eventId: raw['eventId'] is String ? raw['eventId'] as String : '',
+      gas: GasLevel.values.asNameMap()[raw['level']] ?? _oldLevel(level),
+      canRaise: raw['canRaise'] == true,
+      pausedBy: switch (raw['pausedBy']) {
+        final String name when name.isNotEmpty => name,
+        _ => null,
+      },
     );
   }
 
-  static SlotStatus? _slot(Object? raw) {
+  /// A board from before the three levels: every alarm was told to everyone.
+  static GasLevel _oldLevel(SafetyLevel level) => switch (level) {
+    SafetyLevel.suspected => GasLevel.low,
+    SafetyLevel.confirmed || SafetyLevel.clear => GasLevel.high,
+    _ => GasLevel.none,
+  };
+
+  static SlotStatus? _slot(Object? raw, DateTime? Function(Object?) toDate) {
     if (raw is! Map || raw['on'] is! bool) return null;
     return SlotStatus(
       on: raw['on'] as bool,
       manual: raw['mode'] == 'manual',
       reason: SlotReason.values.asNameMap()[raw['reason']] ?? SlotReason.unused,
       kind: '${raw['kind']}',
+      heldUntil: toDate(raw['heldUntil']),
     );
   }
 }

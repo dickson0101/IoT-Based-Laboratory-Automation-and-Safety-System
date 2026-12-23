@@ -29,9 +29,7 @@ class LabTime {
 
   /// The moment it is [minute] on [date] in the lab.
   static DateTime moment(String date, int minute) =>
-      DateTime.parse('${date}T00:00:00Z')
-          .add(Duration(minutes: minute))
-          .subtract(_offset);
+      dayOf(date).add(Duration(minutes: minute)).subtract(_offset);
 
   static int minuteOf(DateTime wallTime) =>
       wallTime.hour * 60 + wallTime.minute;
@@ -40,14 +38,23 @@ class LabTime {
   static String key(DateTime wallTime) =>
       '${wallTime.year}-${two(wallTime.month)}-${two(wallTime.day)}';
 
+  /// Midnight of the day a [key] names, as [day] gives it.
+  static DateTime dayOf(String key) => DateTime.parse('${key}T00:00:00Z');
+
   static String two(int n) => n.toString().padLeft(2, '0');
 
-  /// "3:42 pm".
-  static String clock(int minute) {
-    final hour = (minute ~/ 60) % 24;
-    final hour12 = hour % 12 == 0 ? 12 : hour % 12;
-    return '$hour12:${two(minute % 60)} ${hour < 12 ? 'am' : 'pm'}';
-  }
+  /// "15:42": the 24-hour clock everywhere, so a time on one screen reads
+  /// the same as on the timetable (the user's review, 2026-12-21).
+  static String clock(int minute) => hm(minute);
+
+  /// The lab's clock at [moment]: "15:42".
+  static String clockAt(DateTime moment) => clock(minuteOf(wall(moment)));
+
+  /// "9:00", "15:42": the 24-hour clock, as the timetable's hour lines are.
+  static String hm(int minute) => '${(minute ~/ 60) % 24}:${two(minute % 60)}';
+
+  /// "9:00–11:00".
+  static String span(int start, int end) => '${hm(start)}–${hm(end)}';
 
   /// "2 h", "1 h 30 min", "30 min".
   static String hours(int minutes) {
@@ -59,7 +66,7 @@ class LabTime {
   static String date(DateTime wallTime) =>
       '${wallTime.day} ${months[wallTime.month - 1]}';
 
-  /// "3:42 pm" today; "20 Nov, 3:42 pm" on any other day, so old data can
+  /// "15:42" today; "20 Nov, 15:42" on any other day, so old data can
   /// never pass for new.
   static String stamp(DateTime moment, DateTime now) {
     final at = wall(moment);

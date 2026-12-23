@@ -34,6 +34,25 @@ class FakeAuth implements AppAuth {
   @override
   Future<String> createAccount(String email, String password) async =>
       'account-$email';
+
+  /// What the profile and sign-in screens asked for.
+  final List<String> asked = [];
+
+  @override
+  Future<void> changePassword(String current, String next) async {
+    if (current != 'old-password') {
+      throw const SignInFailure('The current password is not right.');
+    }
+    asked.add('password');
+  }
+
+  @override
+  Future<void> changeEmail(String password, String newEmail) async =>
+      asked.add('email $newEmail');
+
+  @override
+  Future<void> sendPasswordReset(String email) async =>
+      asked.add('reset $email');
 }
 
 /// The sign-in form starts empty, so tests type a valid-looking account.

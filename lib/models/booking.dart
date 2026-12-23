@@ -183,3 +183,31 @@ class BookingRecord {
         m ~/ Booking.slotMinutes,
   };
 }
+
+/// A message for one person, sent by the lab board by email and WhatsApp:
+/// for now, that an administrator cancelled their booking. The app writes
+/// it to labs/{lab}/outbox/{id}; the board sends it and records how it went.
+class PersonNotice {
+  const PersonNotice({
+    required this.id,
+    required this.email,
+    required this.phone,
+    required this.subject,
+    required this.text,
+  });
+
+  /// Short, so it fits the board's 48-character key.
+  final String id;
+
+  /// Empty when there is none.
+  final String email;
+
+  /// Digits with the country code, or empty.
+  final String phone;
+  final String subject;
+
+  /// At most [maxText] characters, what the board can hold.
+  final String text;
+
+  static const maxText = 300;
+}

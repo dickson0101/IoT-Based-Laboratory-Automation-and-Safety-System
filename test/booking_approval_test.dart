@@ -3,6 +3,8 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lab_monitoring_system/logic/lab_time.dart';
+import 'package:lab_monitoring_system/data/phone_alerts.dart';
 import 'package:lab_monitoring_system/main.dart';
 import 'package:lab_monitoring_system/models/booking.dart';
 import 'package:lab_monitoring_system/models/lab_models.dart';
@@ -10,6 +12,9 @@ import 'package:lab_monitoring_system/models/lab_records.dart';
 import 'package:lab_monitoring_system/state/lab_state.dart';
 
 import 'fake_auth.dart';
+
+import 'package:lab_monitoring_system/widgets/agenda_row.dart';
+
 import 'support/example_lab.dart';
 
 final monday = DateTime.utc(2026, 11, 23);
@@ -47,7 +52,7 @@ Future<void> open(WidgetTester tester, LabState lab) async {
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
-    SmartLabApp(auth: FakeAuth(savedSession: true), state: lab),
+    LaboratoryApp(auth: FakeAuth(savedSession: true), state: lab),
   );
   await tester.pump(const Duration(milliseconds: 2000));
   await settle(tester);
@@ -70,8 +75,9 @@ void main() {
     });
 
     test('up to the limit is approved at once', () async {
-      // The student already has 12 to 1.
-      final lab = exampleLab(role: UserRole.student, backend: backend);
+      // One booking at a time: the student's 12 to 1 is let go first.
+      final lab = exampleLab(role: UserRole.student, backend: backend)
+        ..applyBookings(const []);
       final error = await lab.book(
         day: monday,
         start: 660,
@@ -87,10 +93,11 @@ void main() {
       final lab = exampleLab(role: UserRole.student, backend: backend);
       expect(lab.needsApproval(monday, 780, 840), isFalse);
       expect(lab.needsApproval(monday, 960, 1050), isTrue);
+      lab.applyBookings(const []);
       final error = await lab.book(
         day: monday,
-        start: 960,
-        end: 1050,
+        start: 660,
+        end: 810,
         purpose: 'Study',
       );
       expect(error, isNull);
@@ -109,8 +116,8 @@ void main() {
       expect(lab.needsApproval(monday, 960, 1080), isFalse);
     });
 
-    test('technicians and lecturers have the same limit', () {
-      for (final role in [UserRole.technician, UserRole.viewer]) {
+    test('staff and students have the same limit', () {
+      for (final role in [UserRole.viewer, UserRole.student]) {
         final lab = exampleLab(role: role);
         expect(lab.needsApproval(monday, 600, 750), isTrue, reason: role.name);
       }
@@ -343,7 +350,7 @@ void main() {
       expect(find.textContaining('2 waiting behind'), findsOneWidget);
       expect(find.textContaining('Number 2 in line'), findsOneWidget);
       expect(find.textContaining('Number 3 in line'), findsOneWidget);
-      expect(find.textContaining('Asked 9:00 am'), findsOneWidget);
+      expect(find.textContaining('Asked 9:00'), findsOneWidget);
       expect(find.widgetWithText(TextButton, 'Approve'), findsOneWidget);
       await tapText(tester, 'Approve');
       expect((backend.writes.single.$2! as BookingRequest).booking.id, 'first');
@@ -361,22 +368,32 @@ void main() {
       expect(find.textContaining('29 waiting behind'), findsOneWidget);
     });
 
-    testWidgets('students are told the rule', (tester) async {
+    testWidgets('a student sees their request, short', (tester) async {
       final lab = exampleLab(role: UserRole.student)
         ..applyBookingRequests([request()]);
       await open(tester, lab);
       await tapText(tester, 'Schedule');
-      expect(find.textContaining('asked first goes first'), findsOneWidget);
+      // The label says "Waiting"; the line only says when it was asked.
+      expect(
+        find.descendant(
+          of: find.byType(AgendaRow),
+          matching: find.text('Waiting'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining(RegExp(r'^Asked \d')), findsOneWidget);
+      expect(find.textContaining('asked first goes first'), findsNothing);
     });
   });
 
   group('In the app', () {
     testWidgets('over the limit asks instead of booking', (tester) async {
       final lab = exampleLab(role: UserRole.student, backend: backend)
-        ..applySettings(const LabSettings(bookingLimitMinutes: 60));
+        ..applyBookings(const [])
+        ..applySettings(const LabSettings(bookingLimitMinutes: 30));
       await open(tester, lab);
       await tapText(tester, 'Schedule');
-      await tester.tap(find.widgetWithText(TextButton, 'Book').first);
+      await tester.tap(find.widgetWithText(FilledButton, 'Book').last);
       await settle(tester);
       expect(find.textContaining('administrator must approve'), findsOneWidget);
       await tester.enterText(find.byType(TextField).last, 'Study');
@@ -426,7 +443,13 @@ void main() {
       await open(tester, lab);
       expect(find.text('1 booking to approve'), findsNothing);
       await tapText(tester, 'Schedule');
-      expect(find.textContaining('Waiting for approval'), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(AgendaRow),
+          matching: find.text('Waiting'),
+        ),
+        findsOneWidget,
+      );
       expect(find.textContaining('Not approved'), findsOneWidget);
     });
 
@@ -439,6 +462,123 @@ void main() {
       await tapText(tester, 'Save changes');
       final saved = backend.writes.single.$2! as LabSettings;
       expect(saved.bookingLimitMinutes, 240);
+    });
+  });
+
+  group('One booking at a time', () {
+    final wednesday = DateTime.utc(2026, 11, 25);
+
+    test(
+      'a second booking waits until the first is over or cancelled',
+      () async {
+        // The student has 12 to 1 today.
+        final lab = exampleLab(role: UserRole.student, backend: backend);
+        final error = await lab.book(
+          day: wednesday,
+          start: 600,
+          end: 660,
+          purpose: 'Study',
+        );
+        expect(error, contains('One at a time'));
+        expect(error, contains('12:00 to 13:00'));
+        expect(backend.writes, isEmpty);
+      },
+    );
+
+    test('a request still waiting counts as well', () async {
+      final lab = exampleLab(role: UserRole.viewer, backend: backend)
+        ..applyBookingRequests([request(by: UserRole.viewer)]);
+      expect(lab.openBookingOf(person(UserRole.viewer).id), isNotNull);
+      final error = await lab.book(
+        day: wednesday,
+        start: 600,
+        end: 660,
+        purpose: 'Study',
+      );
+      expect(error, contains('One at a time'));
+    });
+
+    test('once it has ended, the next one can be booked', () async {
+      final lab = exampleLab(role: UserRole.student, backend: backend)
+        ..applyBookings(const [
+          Booking(
+            id: 'early',
+            date: '2026-11-23',
+            startMinute: 8 * 60,
+            endMinute: 9 * 60,
+            purpose: 'Done',
+            byId: 'uid-student',
+            byName: 'Example Student',
+          ),
+        ]);
+      expect(lab.openBookingOf('uid-student'), isNull);
+      final error = await lab.book(
+        day: wednesday,
+        start: 600,
+        end: 660,
+        purpose: 'Study',
+      );
+      expect(error, isNull);
+    });
+
+    test('an administrator is not limited', () async {
+      final lab = exampleLab(backend: backend)
+        ..applyBookings(const [
+          Booking(
+            id: 'mine',
+            date: '2026-11-23',
+            startMinute: 12 * 60,
+            endMinute: 13 * 60,
+            purpose: 'Set-up',
+            byId: 'uid-administrator',
+            byName: 'Example Administrator',
+          ),
+        ]);
+      final error = await lab.book(
+        day: wednesday,
+        start: 600,
+        end: 660,
+        purpose: 'Study',
+      );
+      expect(error, isNull);
+    });
+
+    testWidgets('Book says why instead of opening the form', (tester) async {
+      final lab = exampleLab(role: UserRole.student, backend: backend);
+      await open(tester, lab);
+      await tapText(tester, 'Schedule');
+      await tester.tap(find.widgetWithText(FilledButton, 'Book').last);
+      await settle(tester);
+      expect(find.text('One booking at a time'), findsOneWidget);
+      expect(backend.writes, isEmpty);
+    });
+  });
+
+  group('A request nobody answered in time', () {
+    testWidgets('leaves the week and says it was not booked', (tester) async {
+      // 8:00 to 9:00 on the example day, which is already 9:30.
+      final lab = exampleLab(role: UserRole.student)
+        ..applyBookingRequests([request(start: 8 * 60, end: 9 * 60)]);
+      await open(tester, lab);
+      await tapText(tester, 'Schedule');
+      expect(find.text('Asked'), findsNothing);
+      // Over, so folded with the rest of the morning.
+      await tapText(tester, 'Earlier today (1)');
+      expect(
+        find.textContaining('Not answered in time, so not booked'),
+        findsOneWidget,
+      );
+    });
+
+    test('the phone says so too', () {
+      final d = {'date': '2026-12-05', 'start': 540, 'end': 870};
+      expect(requestStart(d), LabTime.moment('2026-12-05', 540));
+      expect(lapsedNotice(d), (
+        'Booking request not answered',
+        'Sat 5 Dec, 9:00 to 14:30 · Not approved in time, so it was not '
+            'booked.',
+      ));
+      expect(requestStart({'date': 'soon'}), isNull);
     });
   });
 }

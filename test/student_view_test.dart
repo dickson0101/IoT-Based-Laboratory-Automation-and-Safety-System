@@ -19,7 +19,7 @@ void main() {
   });
 
   testWidgets('staff still get all five', (tester) async {
-    await open(tester, exampleLab(role: UserRole.technician));
+    await open(tester, exampleLab(role: UserRole.administrator));
     for (final tab in ['Home', 'Camera', 'Alerts', 'Schedule', 'Settings']) {
       expect(find.text(tab), findsWidgets);
     }
@@ -31,9 +31,11 @@ void main() {
     await open(tester, exampleLab(role: UserRole.student));
     tester.view.physicalSize = const Size(412, 2600);
     await tapText(tester, 'Settings');
-    expect(find.text('My lab'), findsOneWidget);
-    expect(find.text('bookings coming'), findsOneWidget);
-    expect(find.text('Lab rules'), findsOneWidget);
+    expect(find.text('My booking'), findsOneWidget);
+    expect(find.text('Mon 23 Nov, 12:00 to 13:00'), findsOneWidget);
+    // Only their booking: no counts, no rules to read.
+    expect(find.text('Booked today'), findsNothing);
+    expect(find.text('Lab rules'), findsNothing);
     expect(find.text('Report a problem'), findsOneWidget);
   });
 }

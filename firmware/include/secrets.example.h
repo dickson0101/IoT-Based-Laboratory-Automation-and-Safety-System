@@ -11,9 +11,8 @@
 #define DEVICE_EMAIL "PUT_DEVICE_EMAIL_HERE"
 #define DEVICE_PASSWORD "PUT_DEVICE_PASSWORD_HERE"
 
-// A Groq key for the board only (console.groq.com), for the AI closing
-// check. Leave the line out, or as it is, and the check is skipped.
-#define GROQ_API_KEY "PUT_GROQ_KEY_HERE"
+// The board no longer uses a Groq key (the AI closing check was removed);
+// a GROQ_API_KEY line left here does nothing.
 
 // Alarm messages, sent by the board (item 14). Who receives them is set in
 // the app. Leave any of these as they are and that channel is skipped.

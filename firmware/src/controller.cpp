@@ -1,6 +1,6 @@
 #include "controller.h"
 
-#include <DHT.h>
+#include <lab_dht11.h>
 #include <Preferences.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
@@ -16,7 +16,7 @@ static_assert(sizeof(OUTPUT_PINS) / sizeof(OUTPUT_PINS[0]) == lab::kSlots,
 namespace {
 
 // What must survive a power cut. The magic number changes with the layout.
-const uint32_t STORE_MAGIC = 0x4C414235;  // 5: alarm levels in the settings
+const uint32_t STORE_MAGIC = 0x4C414238;  // 8: Low, Medium and High
 
 struct Saved {
   uint32_t magic;
@@ -27,6 +27,8 @@ struct Saved {
   uint8_t lightsManual;
   char eventId[32];
   char faultId[32];
+  // Closed by a technician while the reading was still high: who did it.
+  char pausedBy[40];
 };
 
 // Separate records: NVS is 20 KB and needs room for a second copy of whatever
@@ -46,7 +48,8 @@ struct Bookings {
 
 SemaphoreHandle_t stateLock;  // held only for moments, never across I/O
 Preferences store;
-DHT dht(PIN_DHT, DHT11);
+// Read with a time limit, so a loose wire cannot restart the board.
+Dht11 dht(PIN_DHT);
 
 lab::Safety safety;
 lab::Automation automation;
@@ -54,8 +57,6 @@ lab::Median5 smokeMedian;
 lab::Monitor monitor;
 uint8_t problems = 0;
 uint8_t recoveries = 0;
-lab::ClosingCheck closing;
-bool closingPhotoWanted = false;
 uint32_t demoUntil = 0;  // in uptime seconds; 0: off
 uint32_t demoFrom = 0;
 int16_t demoStart = -1;
@@ -68,7 +69,6 @@ WeekEntry week[MAX_WEEK];
 int weekCount = 0;
 Bookings booked;
 LabEvent events[MAX_EVENTS];
-AbsenceRecord absences[MAX_ABSENCES];
 
 lab::Session today[lab::kMaxSessions];
 int todayCount = 0;
@@ -86,10 +86,13 @@ bool cancelledToday(int32_t day, const char *id) {
 int32_t todayDay = -1;
 bool todayStale = true;
 
-bool eventsChanged = false, absencesChanged = false;
+bool eventsChanged = false;
 bool setupChanged = false, weekChanged = false, bookedChanged = false;
 bool photoWanted = false;
 bool motionSinceTick = false;
+Peak peak = {NAN, -1};
+Second seconds[SECONDS_KEPT];  // a ring; the newest is before secondsNext
+int secondsNext = 0;
 bool tickWanted = true;
 uint32_t bootedAt = 0;
 // Events that began before the clock was set, with when that was.
@@ -105,12 +108,8 @@ uint32_t uptimeSeconds() { return static_cast<uint32_t>(esp_timer_get_time() / 1
 using lab::copyText;
 
 void writeOutputs() {
-  // A5: the lights stay on for the closing photo, never during an event.
-  const bool hold = closing.holdingLights(uptimeSeconds()) &&
-                    safety.state() == lab::SafetyState::Normal;
   for (int i = 0; i < lab::kSlots; i++) {
-    const bool on = automation.on(i) || (hold && automation.kind(i) == lab::Kind::Light);
-    digitalWrite(OUTPUT_PINS[i], on ? HIGH : LOW);
+    digitalWrite(OUTPUT_PINS[i], automation.on(i) ? HIGH : LOW);
   }
 }
 
@@ -183,7 +182,8 @@ void handleEvents(uint16_t changes) {
     LabEvent *event = currentEvent(Stage::Confirmed);
     event->stage = Stage::Confirmed;
     event->causes = safety.causes();
-    if (event->confirmedAt == 0) event->confirmedAt = now;
+    // 1: before the clock was set; fillEventTimes() puts the real time in.
+    if (event->confirmedAt == 0) event->confirmedAt = now ? now : 1;
     event->clearedAt = 0;
     touchEvent(event);
     photoWanted = true;
@@ -192,6 +192,13 @@ void handleEvents(uint16_t changes) {
     LabEvent *event = currentEvent(Stage::Confirmed);
     event->causes = safety.causes();
     touchEvent(event);
+  }
+  if (changes & lab::kEventEscalated) {
+    LabEvent *event = currentEvent(Stage::Confirmed);
+    event->high = true;
+    event->causes = safety.causes();
+    touchEvent(event);
+    photoWanted = true;
   }
   if (changes & lab::kEventCleared) {
     LabEvent *event = currentEvent(Stage::Clear);
@@ -239,9 +246,10 @@ void fillEventTimes() {
     if (e.id[0] == '\0') continue;
     if (e.occurredAt == 0) {
       e.occurredAt = eventUptime[i] ? now - (uptimeSeconds() - eventUptime[i]) : now;
-      if (e.confirmedAt == 0 && (e.stage == Stage::Confirmed || e.stage == Stage::Clear)) {
-        e.confirmedAt = e.occurredAt;
-      }
+      touchEvent(&e);
+    }
+    if (e.confirmedAt == 1) {
+      e.confirmedAt = e.occurredAt;
       touchEvent(&e);
     }
     const bool closed = e.stage == Stage::Dismissed || e.stage == Stage::Checked ||
@@ -296,6 +304,7 @@ void decide() {
   status.demoMinute = -1;
   if (status.demo) {
     input.waitSeconds = DEMO_WAIT_S;
+    input.vacancySeconds = DEMO_VACANCY_S;
     if (demoStart >= 0 && input.minute >= 0) {
       const uint32_t minute = demoStart + (input.nowSeconds - demoFrom) / 60;
       input.minute = static_cast<int16_t>(minute > 1439 ? 1439 : minute);
@@ -304,49 +313,31 @@ void decide() {
   }
   if (todayStale || input.day != todayDay) buildToday(input.day);
   input.occupied = status.occupied;
-  input.suspected = safety.state() == lab::SafetyState::Suspected;
-  input.alarm = safety.alarmActive();
+  // Cooling goes off at High only.
+  input.alarm = safety.high();
   input.sessions = today;
   input.sessionCount = todayCount;
 
-  const lab::Absence absence = automation.tick(input);
-  if (absence.happened) {
-    int chosen = 0;
-    for (int i = 0; i < MAX_ABSENCES; i++) {
-      if (!absences[i].used) {
-        chosen = i;
-        break;
-      }
-      if (absences[i].day < absences[chosen].day) chosen = i;
-    }
-    absences[chosen].used = true;
-    absences[chosen].day = input.day;
-    absences[chosen].demo = status.demo;
-    absences[chosen].arrived = absence.arrived;
-    absences[chosen].session = absence.session;
-    absencesChanged = true;
-  }
-  lab::ClosingCheck::Input closingIn;
-  closingIn.day = input.day;
-  closingIn.minute = input.minute;
-  closingIn.nowSeconds = input.nowSeconds;
-  closingIn.occupied = status.occupied;
-  closingIn.alarm = safety.state() != lab::SafetyState::Normal;
-  closingIn.sessions = today;
-  closingIn.sessionCount = todayCount;
-  closingIn.emptyWaitSeconds = status.demo ? CLOSING_DEMO_WAIT_S : CLOSING_WAIT_S;
-  if (closing.tick(closingIn)) closingPhotoWanted = true;
+  // Cooling goes off when nobody comes; who came is no longer recorded.
+  automation.tick(input);
   writeOutputs();
 
+  if (safety.state() != lab::SafetyState::Paused) saved.pausedBy[0] = '\0';
   bool changed = status.safety != safety.state() || status.causes != safety.causes() ||
                  status.fault != safety.fault() || status.warmingUp != safety.warmingUp() ||
+                 status.level != safety.level() ||
                  status.canCheck != safety.canCheckRoom() ||
+                 status.canRaise != safety.canEscalate() ||
+                 strcmp(status.pausedBy, saved.pausedBy) != 0 ||
                  strcmp(status.eventId, saved.eventId) != 0;
   status.safety = safety.state();
   status.causes = safety.causes();
   status.fault = safety.fault();
   status.warmingUp = safety.warmingUp();
+  status.level = safety.level();
   status.canCheck = safety.canCheckRoom();
+  status.canRaise = safety.canEscalate();
+  copyText(status.pausedBy, saved.pausedBy, sizeof(status.pausedBy));
   copyText(status.eventId, saved.eventId, sizeof(status.eventId));
 
   saved.lightsOn = saved.lightsManual = 0;
@@ -421,10 +412,6 @@ void load() {
   }
   memset(events, 0, sizeof(events));
   if (store.getBytesLength("events") == sizeof(events)) store.getBytes("events", events, sizeof(events));
-  memset(absences, 0, sizeof(absences));
-  if (store.getBytesLength("absent") == sizeof(absences)) {
-    store.getBytes("absent", absences, sizeof(absences));
-  }
 
   automation.setSettings(setup_.settings);
   safety.setLevels({setup_.settings.smokeAlarmMv, setup_.settings.heatAlarmC});
@@ -440,7 +427,7 @@ void load() {
       if (!(saved.lightsManual & (1 << i))) automation.setAutomatic(i);
     }
   }
-  if (safety.alarmActive()) {
+  if (safety.high()) {
     automation.setAlarm(true);
     Serial.println("An alarm from before the restart is still active");
   }
@@ -452,20 +439,18 @@ void load() {
 void persist() {
   static Saved savedCopy;
   static LabEvent eventsCopy[MAX_EVENTS];
-  static AbsenceRecord absencesCopy[MAX_ABSENCES];
   static Setup setupCopy;
   static WeekEntry weekCopy[MAX_WEEK];
   static Bookings bookedCopy;
   static uint32_t failedAt = 0;
 
   const bool waiting = failedAt != 0 && millis() - failedAt < 60000;
-  bool doSaved, doEvents, doAbsences, doSetup, doWeek, doBooked;
+  bool doSaved, doEvents, doSetup, doWeek, doBooked;
   int weekCopyCount;
   {
     Guard guard;
     doSaved = memcmp(&saved, &savedOnFlash, sizeof(saved)) != 0;
     doEvents = !waiting && eventsChanged;
-    doAbsences = !waiting && absencesChanged;
     doSetup = !waiting && setupChanged;
     doWeek = !waiting && weekChanged;
     doBooked = !waiting && bookedChanged;
@@ -474,18 +459,16 @@ void persist() {
       memcpy(&savedOnFlash, &saved, sizeof(saved));
     }
     if (doEvents) memcpy(eventsCopy, events, sizeof(events));
-    if (doAbsences) memcpy(absencesCopy, absences, sizeof(absences));
     if (doSetup) memcpy(&setupCopy, &setup_, sizeof(setup_));
     if (doWeek) memcpy(weekCopy, week, sizeof(week));
     weekCopyCount = weekCount;
     if (doBooked) memcpy(&bookedCopy, &booked, sizeof(booked));
-    if (!waiting) eventsChanged = absencesChanged = setupChanged = weekChanged = bookedChanged = false;
+    if (!waiting) eventsChanged = setupChanged = weekChanged = bookedChanged = false;
   }
-  if (!(doSaved || doEvents || doAbsences || doSetup || doWeek || doBooked)) return;
+  if (!(doSaved || doEvents || doSetup || doWeek || doBooked)) return;
 
   if (doSaved) doSaved = store.putBytes("safety", &savedCopy, sizeof(savedCopy)) == 0;
   if (doEvents) doEvents = store.putBytes("events", eventsCopy, sizeof(eventsCopy)) == 0;
-  if (doAbsences) doAbsences = store.putBytes("absent", absencesCopy, sizeof(absencesCopy)) == 0;
   if (doSetup) doSetup = store.putBytes("setup", &setupCopy, sizeof(setupCopy)) == 0;
   if (doWeek) {
     const size_t bytes = weekCopyCount * sizeof(WeekEntry);
@@ -499,14 +482,13 @@ void persist() {
   if (doBooked) doBooked = store.putBytes("booked", &bookedCopy, sizeof(bookedCopy)) == 0;
 
   // What is still true failed.
-  if (!(doSaved || doEvents || doAbsences || doSetup || doWeek || doBooked)) {
+  if (!(doSaved || doEvents || doSetup || doWeek || doBooked)) {
     if (!waiting) failedAt = 0;
     return;
   }
   Guard guard;
   if (doSaved) memset(&savedOnFlash, 0xFF, sizeof(savedOnFlash));
   eventsChanged |= doEvents;
-  absencesChanged |= doAbsences;
   setupChanged |= doSetup;
   weekChanged |= doWeek;
   bookedChanged |= doBooked;
@@ -543,15 +525,62 @@ void pollButtons() {
   }
 }
 
-// One line on the serial port whenever the PIR or the radar changes, so each
-// can be checked on its own (the app only shows the two together).
+// One line on the serial port whenever the radar changes.
 void logPresence(bool motion, bool present) {
   static bool lastMotion = false, lastPresent = false, first = true;
-  if (first || motion != lastMotion) Serial.println(motion ? "PIR: motion" : "PIR: quiet");
   if (first || present != lastPresent) Serial.println(present ? "Radar: someone" : "Radar: nobody");
   lastMotion = motion;
   lastPresent = present;
   first = false;
+}
+
+// One line whenever a light or the cooling switches, or its reason changes.
+void logOutputs() {
+  static int8_t last[lab::kSlots];
+  static bool first = true;
+  for (int i = 0; i < lab::kSlots; i++) {
+    if (status.kind[i] == lab::Kind::None) continue;
+    const int8_t now = static_cast<int8_t>(static_cast<int>(status.reason[i]) * 2 + (status.on[i] ? 1 : 0));
+    if (!first && now == last[i]) continue;
+    last[i] = now;
+    Serial.printf("Output %d: %s, %s\n", i + 1, status.on[i] ? "on" : "off",
+                  lab::reasonName(status.reason[i]));
+  }
+  first = false;
+}
+
+// One line a second for gas tests, ready for a spreadsheet:
+// Gas,<seconds since start>,<this reading>,<median used>,<state>
+void logGas(uint32_t now, int raw) {
+  static const char *const names[] = {"normal", "suspected", "confirmed", "clear", "paused"};
+  const uint8_t state = static_cast<uint8_t>(status.safety);
+  Serial.printf("Gas,%lu,%d,%d,%s\n", static_cast<unsigned long>(now / 1000), raw,
+                status.smokeMv,
+                safety.warmingUp() ? "warming" : (state < 5 ? names[state] : "?"));
+}
+
+// This second's readings, for the history and the day's highest.
+void keepSecond() {
+  if (!(peak.temperature >= status.temperature) && !isnan(status.temperature)) {
+    peak.temperature = status.temperature;
+  }
+  // A cold gas sensor reads high; that is not gas.
+  const bool warm = !safety.warmingUp();
+  if (warm && status.smokeMv > peak.smokeMv) peak.smokeMv = status.smokeMv;
+
+  if (!clockIsSet()) return;
+  const uint32_t at = static_cast<uint32_t>(time(nullptr));
+  const Second &newest = seconds[(secondsNext + SECONDS_KEPT - 1) % SECONDS_KEPT];
+  if (newest.at == at) return;
+  if (newest.at > at) memset(seconds, 0, sizeof(seconds));  // the clock went back
+  Second &s = seconds[secondsNext];
+  secondsNext = (secondsNext + 1) % SECONDS_KEPT;
+  s.at = at;
+  s.temperature = isnan(status.temperature) ? NO_READING
+                                            : static_cast<int16_t>(lroundf(status.temperature * 10));
+  s.humidity = isnan(status.humidity) ? NO_READING : static_cast<int16_t>(lroundf(status.humidity));
+  s.smokeMv = warm ? static_cast<int16_t>(status.smokeMv) : NO_READING;
+  s.present = status.present;
 }
 
 void controlTask(void *) {
@@ -563,17 +592,20 @@ void controlTask(void *) {
   for (;;) {
     esp_task_wdt_reset();
     pollButtons();
-    if (digitalRead(PIN_PIR) == HIGH) motionSinceTick = true;
 
     const uint32_t now = millis();
     if (now - lastSecond >= SAFETY_EVERY_MS) {
-      lastSecond = now;
+      // On the beat, so 60 seconds give 60 readings; after a long wait, afresh.
+      lastSecond = now - lastSecond < 2 * SAFETY_EVERY_MS ? lastSecond + SAFETY_EVERY_MS : now;
       float temperature = NAN, humidity = NAN;
       const bool readDht = now - lastDht >= DHT_EVERY_MS;
       if (readDht) {
         lastDht = now;
-        temperature = dht.readTemperature();
-        humidity = dht.readHumidity();
+        float t, h;
+        if (dht.read(t, h)) {
+          temperature = t;
+          humidity = h;
+        }
       }
       const int raw = readSmokeMv();
       const bool present = digitalRead(PIN_RADAR) == HIGH;
@@ -586,11 +618,13 @@ void controlTask(void *) {
         }
         status.motion = motionSinceTick;
         status.present = present;
-        status.occupied = present || motionSinceTick;
+        keepSecond();
+        status.occupied = present;
         motionSinceTick = false;
-        handleEvents(safety.update(now, status.smokeMv, status.temperature));
+        handleEvents(safety.update(now, status.smokeMv, status.temperature,
+                                   demoUntil != 0 ? DEMO_HIGH_MS : lab::kHighAfterMs));
         closeStaleFault();
-        problems |= monitor.update(now, status.temperature, status.lux, status.smokeMv, safety,
+        problems |= monitor.update(now, status.temperature, status.smokeMv, safety,
                                    demoUntil != 0 ? DEMO_SILENT_MS : lab::kSilentMs);
         recoveries |= monitor.ended();
         fillEventTimes();
@@ -598,6 +632,8 @@ void controlTask(void *) {
         decide();
       }
       logPresence(status.motion, present);
+      logOutputs();
+      logGas(now, raw);
       persist();
     } else {
       bool changed = false;
@@ -647,10 +683,8 @@ void controllerBegin() {
   memset(&status, 0, sizeof(status));
   memset(eventUptime, 0, sizeof(eventUptime));
   status.temperature = status.humidity = NAN;
-  status.lux = -1;
   bootedAt = uptimeSeconds();
 
-  pinMode(PIN_PIR, INPUT_PULLDOWN);    // a loose wire reads "nobody"
   pinMode(PIN_RADAR, INPUT_PULLDOWN);
   for (int pin : BUTTON_PINS) pinMode(pin, INPUT_PULLDOWN);
   analogSetPinAttenuation(PIN_MQ2, ADC_11db);
@@ -667,14 +701,33 @@ void controllerBegin() {
 
 Status controllerSnapshot() {
   Guard guard;
-  return status;
+  Status copy = status;
+  for (int i = 0; i < lab::kSlots; i++) copy.holdLeft[i] = automation.holdLeft(i, uptimeSeconds());
+  return copy;
 }
 
-bool requestSlot(int slot, bool manual, bool on) {
+Peak controllerTakePeak() {
+  Guard guard;
+  const Peak taken = peak;
+  peak = {NAN, -1};
+  return taken;
+}
+
+int controllerSecondsAfter(uint32_t after, Second out[SECONDS_KEPT]) {
+  Guard guard;
+  int count = 0;
+  for (int i = 0; i < SECONDS_KEPT; i++) {
+    const Second &s = seconds[(secondsNext + i) % SECONDS_KEPT];
+    if (s.at > after) out[count++] = s;
+  }
+  return count;
+}
+
+bool requestSlot(int slot, bool manual, bool on, uint32_t holdSeconds) {
   Guard guard;
   if (automation.kind(slot) == lab::Kind::None) return false;
   if (manual) {
-    if (!automation.setManual(slot, on, uptimeSeconds())) return false;
+    if (!automation.setManual(slot, on, uptimeSeconds(), holdSeconds)) return false;
   } else {
     automation.setAutomatic(slot);
   }
@@ -696,8 +749,6 @@ bool requestDemo(bool on, int16_t minute) {
   demoUntil = on ? uptimeSeconds() + DEMO_LASTS_S : 0;
   demoFrom = uptimeSeconds();
   demoStart = on ? minute : -1;
-  // So the closing check can be shown again in a demo.
-  if (on) closing.allowAgain();
   tickWanted = true;
   status.revision++;
   return true;
@@ -738,21 +789,43 @@ bool requestToggleCooling() {
   return true;
 }
 
-bool requestRoomCheck(const char *eventId, Outcome outcome, const char *by) {
+bool requestRoomCheck(const char *eventId, Outcome outcome, const char *by, CheckedHow how) {
   Guard guard;
+  // How it was checked is no longer asked (simpler flow, 2026-12-21).
   if (outcome == Outcome::None || eventId[0] == '\0' || strcmp(eventId, saved.eventId) != 0) {
     return false;
   }
-  if (safety.checkRoom() != lab::kEventChecked) return false;  // still too high
+  const uint16_t changes = safety.checkRoom();
+  if (!(changes & lab::kEventChecked)) return false;  // no alarm
   LabEvent *event = findEvent(saved.eventId);
   if (event != nullptr) {
     event->stage = Stage::Checked;
     event->outcome = outcome;
+    event->how = how;
     event->closedAt = epochNow();
     copyText(event->checkedBy, by, sizeof(event->checkedBy));
     touchEvent(event);
   }
   saved.eventId[0] = '\0';
+  // Still high: watched quietly; the app says who closed it.
+  if (changes & lab::kEventPaused) copyText(saved.pausedBy, by, sizeof(saved.pausedBy));
+  tickWanted = true;
+  status.revision++;
+  return true;
+}
+
+bool requestRaiseHigh(const char *eventId, const char *by, CheckedHow how) {
+  Guard guard;
+  if (eventId[0] == '\0' || strcmp(eventId, saved.eventId) != 0) {
+    return false;
+  }
+  if (safety.escalate() != lab::kEventEscalated) return false;  // no alarm, or High already
+  LabEvent *event = currentEvent(Stage::Confirmed);
+  event->high = true;
+  event->how = how;
+  copyText(event->raisedBy, by, sizeof(event->raisedBy));
+  touchEvent(event);
+  photoWanted = true;
   tickWanted = true;
   status.revision++;
   return true;
@@ -840,49 +913,9 @@ void controllerEventSaved(const LabEvent &sent) {
   eventsChanged = true;
 }
 
-bool controllerNextAbsence(AbsenceRecord *out) {
-  Guard guard;
-  for (const AbsenceRecord &a : absences) {
-    if (a.used) {
-      *out = a;
-      return true;
-    }
-  }
-  return false;
-}
-
-void controllerAbsenceSaved(const AbsenceRecord &sent) {
-  Guard guard;
-  for (AbsenceRecord &a : absences) {
-    if (a.used && a.demo == sent.demo && a.arrived == sent.arrived && a.day == sent.day &&
-        strcmp(a.session.id, sent.session.id) == 0) {
-      a.used = false;
-      absencesChanged = true;
-    }
-  }
-}
-
 bool controllerTakePhotoRequest() {
   Guard guard;
   const bool wanted = photoWanted;
   photoWanted = false;
   return wanted;
-}
-
-bool controllerClosingPhotoRequest() {
-  Guard guard;
-  const bool wanted = closingPhotoWanted;
-  closingPhotoWanted = false;
-  return wanted;
-}
-
-void controllerClosingPhotoTaken() {
-  Guard guard;
-  closing.photoTaken();
-  tickWanted = true;  // the lights go back at the next step
-}
-
-void controllerSetLux(float lux) {
-  Guard guard;
-  status.lux = lux;
 }

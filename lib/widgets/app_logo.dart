@@ -14,7 +14,7 @@ class AppLogo extends StatelessWidget {
   Widget build(BuildContext context) {
     final primary = Theme.of(context).colorScheme.primary;
     return Semantics(
-      label: 'Lab Monitoring System logo',
+      label: 'Laboratory System logo',
       image: true,
       child: SizedBox(
         width: size,

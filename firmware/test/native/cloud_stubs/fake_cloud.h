@@ -12,6 +12,11 @@ class String {
   String(const std::string &v) : s_(v) {}
   explicit String(int v) : s_(std::to_string(v)) {}
   explicit String(long v) : s_(std::to_string(v)) {}
+  String(float v, int places) {
+    char text[32];
+    snprintf(text, sizeof(text), "%.*f", places, v);
+    s_ = text;
+  }
   explicit String(unsigned long v) : s_(std::to_string(v)) {}
   const char *c_str() const { return s_.c_str(); }
   size_t length() const { return s_.size(); }
@@ -27,6 +32,10 @@ class String {
   char &operator[](size_t i) { return s_[i]; }
   String &operator+=(const String &v) {
     s_ += v.s_;
+    return *this;
+  }
+  String &operator+=(char v) {
+    s_ += v;
     return *this;
   }
   String &operator+=(const char *v) {

@@ -1,6 +1,6 @@
 {
-    "name": "Smart Lab",
-    "short_name": "Smart Lab",
+    "name": "Laboratory System",
+    "short_name": "Laboratory System",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#12395C",

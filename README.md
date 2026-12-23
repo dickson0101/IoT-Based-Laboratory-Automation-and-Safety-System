@@ -1,4 +1,4 @@
-# Lab Monitoring System
+# Laboratory System
 
 **IoT-Based Laboratory Automation and Safety System**: a Flutter app and an
 ESP32-S3 board that monitor and automate one university teaching laboratory.
@@ -24,8 +24,15 @@ Automation, first match wins: safety, manual, nobody came, class or booking,
 someone is in, the room is empty. Before a class only the cooling starts
 early; lights wait for someone to come in.
 
-**Roles:** Administrator, Technician, Lecturer, Student. Only an administrator
-creates profiles.
+**Roles:** Administrator, Staff (lecturers and lab staff), Student. Only an
+administrator creates profiles and operates the lab (devices, alarms,
+timetable, semesters); Staff see everything and book; students see the lab
+but not the camera or alerts. Everyone but an administrator has one booking
+at a time. When an administrator cancels a booking, the board emails and
+WhatsApps that person, and the app tells them once.
+
+**Semesters:** each semester has its own dates and its own weekly classes;
+the day decides which semester's classes count, on the board too.
 
 ## Not built yet
 
@@ -49,7 +56,7 @@ flutter run -d chrome -t tool/preview_main.dart
 
 ## On a new computer
 
-Two files are not in the repository, on purpose:
+Three files are not in the repository, on purpose:
 
 - `lib/firebase_options.dart`: run `flutterfire configure` and choose the
   project.
@@ -62,9 +69,8 @@ Two files are not in the repository, on purpose:
   up inside the APK, so keep it on the free plan and replace it if it leaks.
 
 AI with Groq (`openai/gpt-oss-120b`): import a timetable from a photo (A6),
-"Draft with AI" on a checked alarm's report (A2), and today's note on Home
-(A3). The board's closing check (A5) uses Groq's vision model
-(`qwen/qwen3.8-27b`) with its own key in `secrets.h` (`GROQ_API_KEY`). The program works out every time and number; AI only puts them into
+"Draft with AI" on a checked alarm's report (A2), and closed days from a
+photo. The program works out every time and number; AI only puts them into
 words, and people see and can change what it wrote.
 
 Import from photo: the phone reads the text (Google ML Kit, offline), and
@@ -72,12 +78,13 @@ only that text goes to Groq, which arranges it into classes. The picture
 itself never leaves the phone. It works in the Android app, not on the web.
 
 The board's program is in `firmware/` (PlatformIO, board
-`freenove_esp32_s3_wroom`). Its tests run on Windows with Visual Studio:
+`freenove_esp32_s3_wroom`). Open that folder in VS Code to build and upload
+it, or run `pio run` and `pio run -t upload` inside it. Its tests run on Windows with Visual Studio:
 `firmware\test\native\run_tests.bat`, after one `pio run` has downloaded
 the libraries.
 
 The database rules have their own tests in `rules-test/`, run on the
-Firestore emulator (project `demo-smartlab`, never the real database). They
+Firestore emulator (project `demo-laboratory`, never the real database). They
 need Node and Java 21: `cd rules-test`, `npm install` once, then `npm test`.
 
 ## Structure

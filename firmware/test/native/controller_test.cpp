@@ -58,7 +58,7 @@ static void boot() {
   weekCount = todayCount = 0;
   todayDay = -1;
   todayStale = tickWanted = true;
-  eventsChanged = absencesChanged = setupChanged = weekChanged = bookedChanged = false;
+  eventsChanged = setupChanged = weekChanged = bookedChanged = false;
   photoWanted = motionSinceTick = false;
   cancelledDay = -1;
   cancelledCount = 0;
@@ -96,7 +96,7 @@ static void startAlarm() {
   someoneIn(true);
   run(185);
   fake::mq2Mv = 2600;
-  run(10);
+  run(40);  // Medium after 5 s, High after 30 s
 }
 
 static int pending() {
@@ -120,7 +120,7 @@ static void occupancySwitchesOn() {
 static void smokeCutsCoolingAndKeepsLights() {
   startAlarm();
   const Status s = controllerSnapshot();
-  CHECK(s.safety == lab::SafetyState::Confirmed);
+  CHECK(s.safety == lab::SafetyState::Confirmed && s.level == lab::GasLevel::High);
   CHECK(mainLight() && !relay());
   CHECK(controllerTakePhotoRequest());
   CHECK(!requestSlot(3, true, true));
@@ -144,22 +144,23 @@ static void alarmSurvivesPowerCut() {
   CHECK(pending() == 1);
 }
 
-static void roomCheckOnlyWhenClean() {
+static void startMedium() {
+  someoneIn(true);
+  run(185);
+  fake::mq2Mv = 1000;
+  run(40);
+}
+
+static void technicianClosesWhenTheAirIsBack() {
   startAlarm();
   const Status s = controllerSnapshot();
-  CHECK(!requestRoomCheck(s.eventId, Outcome::Test, "Aina"));
   fake::mq2Mv = 600;
   run(70);
   CHECK(controllerSnapshot().canCheck);
   CHECK(!relay());
-  CHECK(!requestRoomCheck("evt-other", Outcome::Test, "Aina"));
-  CHECK(!requestRoomCheck(s.eventId, Outcome::None, "Aina"));
-  fake::mq2Mv = 1100;  // up again, not yet an alarm
-  run(5);
-  CHECK(!requestRoomCheck(s.eventId, Outcome::Test, "Aina"));
-  fake::mq2Mv = 600;
-  run(6);
-  CHECK(requestRoomCheck(s.eventId, Outcome::Test, "Aina"));
+  CHECK(!requestRoomCheck("evt-other", Outcome::Test, "Aina", CheckedHow::Person));
+  CHECK(!requestRoomCheck(s.eventId, Outcome::None, "Aina", CheckedHow::Person));
+  CHECK(requestRoomCheck(s.eventId, Outcome::Test, "Aina", CheckedHow::Person));
   run(2);
   CHECK(controllerSnapshot().safety == lab::SafetyState::Normal);
   CHECK(controllerSnapshot().eventId[0] == '\0');
@@ -167,6 +168,42 @@ static void roomCheckOnlyWhenClean() {
   LabEvent e;
   CHECK(controllerNextEvent(&e));
   CHECK(e.stage == Stage::Checked && e.outcome == Outcome::Test && e.closedAt != 0);
+  CHECK(e.how == CheckedHow::Person);
+}
+
+// 2026-12-19: no waiting for the gas to fall.
+static void technicianClosesWhileStillHigh() {
+  startAlarm();  // 2600 mV
+  char first[32];
+  lab::copyText(first, controllerSnapshot().eventId, sizeof(first));
+  CHECK(controllerSnapshot().canCheck);
+  CHECK(requestRoomCheck(first, Outcome::False, "Aina", CheckedHow::Camera));
+  run(2);
+  const Status s = controllerSnapshot();
+  CHECK(s.safety == lab::SafetyState::Paused);
+  CHECK(s.level == lab::GasLevel::None);
+  CHECK(s.eventId[0] == '\0');
+  CHECK(strcmp(s.pausedBy, "Aina") == 0);
+  const LabEvent *e = findEvent(first);
+  CHECK(e != nullptr && e->stage == Stage::Checked && e->outcome == Outcome::False);
+  CHECK(e->how == CheckedHow::Camera && strcmp(e->checkedBy, "Aina") == 0);
+  // The cooling may be used again.
+  CHECK(requestSlot(3, true, true));
+  run(2);
+  CHECK(relay());
+  // Still high, even higher, an hour later: the same gas stays quiet.
+  fake::mq2Mv = 3000;
+  run(3600);
+  CHECK(controllerSnapshot().safety == lab::SafetyState::Paused);
+  // Normal air first, then gas again: a new alarm with a new record.
+  fake::mq2Mv = 600;
+  run(70);
+  CHECK(controllerSnapshot().safety == lab::SafetyState::Normal);
+  fake::mq2Mv = 2600;
+  run(40);
+  CHECK(controllerSnapshot().safety == lab::SafetyState::Confirmed);
+  CHECK(strcmp(controllerSnapshot().eventId, first) != 0);
+  CHECK(controllerSnapshot().pausedBy[0] == '\0');
 }
 
 static void nextAlarmIsANewEvent() {
@@ -175,13 +212,72 @@ static void nextAlarmIsANewEvent() {
   lab::copyText(first, controllerSnapshot().eventId, sizeof(first));
   fake::mq2Mv = 600;
   run(70);
-  CHECK(requestRoomCheck(first, Outcome::False, "Aina"));
+  CHECK(requestRoomCheck(first, Outcome::False, "Aina", CheckedHow::Person));
   run(3);
   fake::mq2Mv = 2600;
   run(10);
   CHECK(controllerSnapshot().eventId[0] != '\0');
   CHECK(strcmp(controllerSnapshot().eventId, first) != 0);
   CHECK(pending() == 2);
+}
+
+// Medium: shown and told to technicians in the app, the cooling stays as it was.
+static void mediumKeepsTheCooling() {
+  CHECK(requestSlot(3, true, true));
+  startMedium();
+  const Status s = controllerSnapshot();
+  CHECK(s.safety == lab::SafetyState::Confirmed);
+  CHECK(s.level == lab::GasLevel::Medium);
+  CHECK(s.canRaise);
+  CHECK(relay());
+  const LabEvent *e = findEvent(s.eventId);
+  CHECK(e != nullptr && !e->high);
+}
+
+static void mediumBecomesHighAfterTenMinutes() {
+  startMedium();
+  run(9 * 60);
+  CHECK(controllerSnapshot().level == lab::GasLevel::Medium);
+  controllerTakePhotoRequest();
+  run(70);
+  const Status s = controllerSnapshot();
+  CHECK(s.level == lab::GasLevel::High);
+  CHECK(!s.canRaise);
+  CHECK(!relay());
+  CHECK(controllerTakePhotoRequest());
+  const LabEvent *e = findEvent(s.eventId);
+  CHECK(e != nullptr && e->high && e->raisedBy[0] == '\0');
+}
+
+// Fire, or a real problem, seen by a technician: High at once.
+static void technicianRaisesToHigh() {
+  CHECK(requestSlot(3, true, true));
+  startMedium();
+  const Status s = controllerSnapshot();
+  CHECK(!requestRaiseHigh("evt-other", "Aina", CheckedHow::Camera));
+  controllerTakePhotoRequest();
+  CHECK(requestRaiseHigh(s.eventId, "Aina", CheckedHow::Camera));
+  CHECK(!requestRaiseHigh(s.eventId, "Aina", CheckedHow::Camera));  // once
+  run(2);
+  CHECK(controllerSnapshot().level == lab::GasLevel::High);
+  CHECK(!relay());
+  CHECK(controllerTakePhotoRequest());
+  const LabEvent *e = findEvent(s.eventId);
+  CHECK(e != nullptr && e->high && strcmp(e->raisedBy, "Aina") == 0);
+  CHECK(e->how == CheckedHow::Camera);
+  // Closed later as a real problem.
+  CHECK(requestRoomCheck(s.eventId, Outcome::Real, "Aina", CheckedHow::Person));
+  CHECK(e->stage == Stage::Checked && e->outcome == Outcome::Real);
+}
+
+static void closedAlarmSurvivesRestart() {
+  startAlarm();
+  CHECK(requestRoomCheck(controllerSnapshot().eventId, Outcome::False, "Aina", CheckedHow::Person));
+  run(2);
+  boot();
+  run(5);
+  CHECK(controllerSnapshot().safety == lab::SafetyState::Paused);
+  CHECK(strcmp(controllerSnapshot().pausedBy, "Aina") == 0);
 }
 
 static void changeDuringUploadIsNotLost() {
@@ -216,12 +312,45 @@ static void offlineEventWaitsForTheClock() {
   CHECK(e.clearedAt != 0);
 }
 
+static const LabEvent *eventById(const std::string &id) {
+  for (const LabEvent &e : events) {
+    if (!id.empty() && id == e.id) return &e;
+  }
+  return nullptr;
+}
+
+static void mediumClosesItselfInTheRecord() {
+  startMedium();
+  const std::string id = controllerSnapshot().eventId;
+  fake::mq2Mv = 600;
+  run(70);
+  CHECK(controllerSnapshot().safety == lab::SafetyState::Normal && !controllerSnapshot().canCheck);
+  const LabEvent *e = eventById(id);
+  CHECK(e != nullptr && e->stage == Stage::Dismissed && !e->high);
+  CHECK(e != nullptr && e->confirmedAt > 1 && e->closedAt >= e->confirmedAt);
+}
+
+static void offlineMediumIsStillMediumInTheRecord() {
+  fake::wallBase = 0;
+  boot();
+  startMedium();
+  const std::string id = controllerSnapshot().eventId;
+  fake::mq2Mv = 600;
+  run(70);
+  fake::wallBase = kMondayNine;
+  run(2);
+  const LabEvent *e = eventById(id);
+  CHECK(e != nullptr && e->stage == Stage::Dismissed);
+  CHECK(e != nullptr && e->occurredAt > 1 && e->confirmedAt == e->occurredAt);
+}
+
 static void deadSensorIsNeverSafe() {
   startAlarm();
   fake::mq2Mv = 0;
   run(120);
   const Status s = controllerSnapshot();
-  CHECK(s.fault && s.safety == lab::SafetyState::Confirmed && !s.canCheck);
+  // Never cleared by a dead sensor; a technician may still close it.
+  CHECK(s.fault && s.safety == lab::SafetyState::Confirmed && s.canCheck);
 }
 
 static void faultClosesOnceAcrossRestart() {
@@ -267,20 +396,6 @@ static void classComesFromFlashWhenOffline() {
   someoneIn(true);
   run(2);
   CHECK(mainLight() && relay());
-}
-
-static void absenceIsQueued() {
-  lab::Session booking;
-  memset(&booking, 0, sizeof(booking));
-  booking.start = 9 * 60;
-  booking.end = 10 * 60;
-  lab::copyText(booking.id, "b1", sizeof(booking.id));
-  controllerSetBookings(labDay(kMondayNine), &booking, 1);
-  run(16 * 60);
-  AbsenceRecord a;
-  CHECK(controllerNextAbsence(&a) && strcmp(a.session.id, "b1") == 0);
-  controllerAbsenceSaved(a);
-  CHECK(!controllerNextAbsence(&a));
 }
 
 static void buttonPressCountsOnce() {
@@ -335,8 +450,28 @@ static void demoShortensOnlyAutomation() {
   fake::mq2Mv = 2600;
   run(10);
   CHECK(controllerSnapshot().safety == lab::SafetyState::Normal);  // warm-up is still 180 s
-  run(150);
+  run(200);
   CHECK(controllerSnapshot().safety == lab::SafetyState::Confirmed);
+}
+
+// Strong gas is High after 5 seconds in demo mode, 30 otherwise.
+static void demoShortensHighToFiveSeconds() {
+  run(185);
+  CHECK(requestDemo(true, -1));
+  fake::mq2Mv = 2600;
+  run(12);  // the median of five readings first
+  CHECK(controllerSnapshot().level == lab::GasLevel::High);
+  const LabEvent *e = findEvent(controllerSnapshot().eventId);
+  CHECK(e != nullptr && e->high && e->demo);
+}
+
+static void withoutDemoHighTakesThirtySeconds() {
+  run(185);
+  fake::mq2Mv = 2600;
+  run(25);
+  CHECK(controllerSnapshot().level == lab::GasLevel::Medium);
+  run(12);
+  CHECK(controllerSnapshot().level == lab::GasLevel::High);
 }
 
 static void demoJumpsTheClock() {
@@ -354,8 +489,6 @@ static void demoJumpsTheClock() {
   CHECK(!mainLight() && relay());
   run(25);  // nobody comes
   CHECK(!relay());
-  AbsenceRecord a;
-  CHECK(controllerNextAbsence(&a) && a.demo);
 }
 
 static void demoEndsByItself() {
@@ -372,16 +505,21 @@ static void noDemoDuringAnAlarm() {
 }
 
 static void brokenDividerIsReported() {
-  fake::mq2Mv = 1100;  // double the clean-air level, under the alarm level
-  controllerSetLux(200);
+  // Low is 1500 here: 1100 is ordinary air, 1470 is almost Low.
+  lab::AutomationSettings s = lab::defaultSettings();
+  s.smokeAlarmMv = 2000;
+  controllerSetSettings(s);
+  fake::mq2Mv = 1100;
   run(180 + 1800 + 10);
+  CHECK(!(controllerProblems() & (1 << static_cast<int>(lab::Problem::SmokeHigh))));
+  fake::mq2Mv = 1470;
+  run(1800 + 10);
   CHECK(controllerProblems() & (1 << static_cast<int>(lab::Problem::SmokeHigh)));
   CHECK(controllerSnapshot().safety == lab::SafetyState::Normal);
 }
 
 static void silentSensorIsReported() {
   fake::tempC = NAN;
-  controllerSetLux(200);
   run(130);
   CHECK(controllerProblems() == 1 << static_cast<int>(lab::Problem::TemperatureSilent));
   controllerProblemSaved(0);
@@ -393,7 +531,6 @@ static void silentSensorIsReported() {
 static void silentSensorIsQuickInDemo() {
   CHECK(requestDemo(true, -1));
   fake::tempC = NAN;
-  controllerSetLux(200);
   run(5);
   CHECK(controllerProblems() == 0);
   run(6);
@@ -412,7 +549,7 @@ static void silentSensorIsQuickInDemo() {
 static void lightsStayAcrossRestartWhileSuspected() {
   someoneIn(true);
   run(185);
-  fake::mq2Mv = 1500;
+  fake::mq2Mv = 800;
   run(12);
   CHECK(controllerSnapshot().safety == lab::SafetyState::Suspected);
   CHECK(mainLight());
@@ -420,7 +557,7 @@ static void lightsStayAcrossRestartWhileSuspected() {
   CHECK(mainLight());
   CHECK(!relay());  // cooling is never switched back on by a restart
   fake::mq2Mv = 2600;
-  run(200);
+  run(230);
   CHECK(controllerSnapshot().safety == lab::SafetyState::Confirmed);
   CHECK(mainLight() && !relay());
 }
@@ -432,7 +569,7 @@ static void restartDoesNotMakeLightsManual() {
   CHECK(mainLight() && !controllerSnapshot().manual[0]);
   fake::mq2Mv = 600;
   run(260);
-  CHECK(requestRoomCheck(controllerSnapshot().eventId, Outcome::Test, "Aina"));
+  CHECK(requestRoomCheck(controllerSnapshot().eventId, Outcome::Test, "Aina", CheckedHow::Person));
   run(2);
   CHECK(!controllerSnapshot().manual[0]);
 }
@@ -462,7 +599,7 @@ static void panelButtonSwitchesLightsInAnAlarm() {
   CHECK(!requestToggleCooling());
 }
 
-static void lateArrivalSurvivesARestart() {
+static void lateArrivalAfterARestart() {
   lab::Session booking;
   memset(&booking, 0, sizeof(booking));
   booking.start = 9 * 60;
@@ -475,17 +612,11 @@ static void lateArrivalSurvivesARestart() {
   someoneIn(true);
   run(2);
   CHECK(mainLight() && relay());
-  AbsenceRecord first, second;
-  CHECK(controllerNextAbsence(&first) && !first.arrived && first.session.booking);
-  controllerAbsenceSaved(first);
-  CHECK(controllerNextAbsence(&second) && second.arrived);
-  controllerAbsenceSaved(second);
-  CHECK(!controllerNextAbsence(&second));
 }
 
 static void fitsInNvs() {
   // 20 KB NVS: four usable pages, less about 4 KB for Wi-Fi and radio data.
-  const size_t all = sizeof(Saved) + sizeof(events) + sizeof(absences) + sizeof(Setup) +
+  const size_t all = sizeof(Saved) + sizeof(events) + sizeof(Setup) +
                      sizeof(week) + sizeof(Bookings);
   size_t largest = sizeof(week);
   if (sizeof(events) > largest) largest = sizeof(events);
@@ -518,26 +649,76 @@ static void cancelledClassIsLeftOutOfThatDayOnly() {
   CHECK(todayCount == 1);
 }
 
+static void aShortPeakIsKept() {
+  fresh();
+  run(200);
+  controllerTakePeak();
+  const float usual = fake::tempC;
+  fake::tempC = 35.4f;
+  run(4);
+  fake::tempC = usual;
+  run(20);
+  CHECK(controllerSnapshot().temperature < 35.0f);
+  CHECK(controllerTakePeak().temperature > 35.0f);
+}
+
+static void everySecondIsKept() {
+  fresh();
+  run(400);
+  static Second list[SECONDS_KEPT];
+  CHECK(controllerSecondsAfter(0, list) == SECONDS_KEPT);  // the newest ones only
+  const uint32_t from = list[SECONDS_KEPT - 1].at;
+  run(60);
+  const int count = controllerSecondsAfter(from, list);
+  CHECK(count >= 59 && count <= 61);
+  bool inARow = true;
+  for (int i = 1; i < count; i++) inARow = inARow && list[i].at == list[i - 1].at + 1;
+  CHECK(inARow);
+  CHECK(list[0].at == from + 1);
+  CHECK(list[0].smokeMv > 0 && list[0].humidity == 60);
+}
+
+static void noSecondsBeforeTheClockIsSet() {
+  fresh();
+  fake::wallBase = 0;
+  boot();
+  memset(seconds, 0, sizeof(seconds));
+  run(30);
+  static Second list[SECONDS_KEPT];
+  CHECK(controllerSecondsAfter(0, list) == 0);
+}
+
 int main() {
   RUN(startsWithEverythingOff);
+  RUN(aShortPeakIsKept);
+  RUN(everySecondIsKept);
+  RUN(noSecondsBeforeTheClockIsSet);
   RUN(cancelledClassIsLeftOutOfThatDayOnly);
   RUN(occupancySwitchesOn);
   RUN(smokeCutsCoolingAndKeepsLights);
   RUN(alarmSurvivesPowerCut);
-  RUN(roomCheckOnlyWhenClean);
+  RUN(technicianClosesWhenTheAirIsBack);
+  RUN(technicianClosesWhileStillHigh);
   RUN(nextAlarmIsANewEvent);
+  RUN(mediumKeepsTheCooling);
+  RUN(mediumBecomesHighAfterTenMinutes);
+  RUN(technicianRaisesToHigh);
+  RUN(closedAlarmSurvivesRestart);
   RUN(changeDuringUploadIsNotLost);
   RUN(offlineEventWaitsForTheClock);
+  RUN(mediumClosesItselfInTheRecord);
+  RUN(offlineMediumIsStillMediumInTheRecord);
   RUN(deadSensorIsNeverSafe);
   RUN(faultClosesOnceAcrossRestart);
   RUN(heatWorksWhileWarmingUp);
   RUN(classComesFromFlashWhenOffline);
-  RUN(absenceIsQueued);
   RUN(buttonPressCountsOnce);
   RUN(heldAtBootIsNotAPress);
   RUN(failedFlashWriteIsRetried);
   RUN(longNamesAreCutBetweenCharacters);
   RUN(demoShortensOnlyAutomation);
+  RUN(demoShortensHighToFiveSeconds);
+  RUN(withoutDemoHighTakesThirtySeconds);
   RUN(demoJumpsTheClock);
   RUN(demoEndsByItself);
   RUN(noDemoDuringAnAlarm);
@@ -548,7 +729,7 @@ int main() {
   RUN(restartDoesNotMakeLightsManual);
   RUN(handSwitchedLightsHoldAcrossRestart);
   RUN(panelButtonSwitchesLightsInAnAlarm);
-  RUN(lateArrivalSurvivesARestart);
+  RUN(lateArrivalAfterARestart);
   RUN(fitsInNvs);
   printf("%d controller tests, %d checks, %d failures\n", tests, checks, failures);
   return failures == 0 ? 0 : 1;

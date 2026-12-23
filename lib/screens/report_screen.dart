@@ -1,37 +1,58 @@
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart';
 
 import '../data/day_stats_store.dart';
 import '../data/reading_history.dart';
 import '../logic/lab_time.dart';
 import '../logic/report.dart';
+import '../models/device_reading.dart';
 import '../models/lab_models.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/action_feedback.dart';
+import '../widgets/bar_chart.dart';
+import '../widgets/file_actions.dart';
+import '../widgets/sideways_page.dart';
 import '../widgets/ui_kit.dart';
+import 'readings_section.dart';
 
-/// The lab over an hour, a day, a week, a month or a year, next to the one
-/// before: big numbers, "hours in use" side by side, a ring and bars. The
-/// slide view is 16:9 and saves as a picture for a presentation.
+/// The lab over a day, a week, a month or a year, next to the one before:
+/// four numbers, then "room in use" side by side with the period before and
+/// the temperature. A day also shows every reading the board kept (once the
+/// History page). The slide view is 16:9 and saves as a picture.
 class ReportScreen extends StatefulWidget {
-  const ReportScreen({super.key, this.preview});
+  const ReportScreen({super.key, this.preview, this.previewReadings});
 
   /// A fixed report, for tests.
   final ReportData? preview;
+
+  /// The day's minute records to go with [preview].
+  final List<DeviceReading>? previewReadings;
+
+  /// Where the numbers come from: the database, or example data in the
+  /// local preview.
+  static Future<List<DayStat>> Function(String from, String until) loadDays =
+      loadDayStats;
+  static Future<List<DeviceReading>> Function({
+    required DateTime since,
+    DateTime? until,
+  })
+  loadMinutes = loadReadings;
 
   @override
   State<ReportScreen> createState() => _ReportScreenState();
 }
 
+typedef _Loaded = ({ReportData report, List<DeviceReading> readings});
+
 class _ReportScreenState extends State<ReportScreen> {
-  ReportPeriod _period = ReportPeriod.week;
+  late ReportPeriod _period = widget.preview?.period ?? ReportPeriod.week;
+
+  /// The day chosen (lab date); null: today.
   DateTime? _anchor;
-  Future<ReportData>? _data;
+
+  Future<_Loaded>? _data;
 
   DateTime _today(LabState lab) => LabTime.day(lab.labNow);
 
@@ -41,9 +62,11 @@ class _ReportScreenState extends State<ReportScreen> {
     _data ??= _load();
   }
 
-  Future<ReportData> _load() async {
+  Future<_Loaded> _load() async {
     final preview = widget.preview;
-    if (preview != null) return preview;
+    if (preview != null) {
+      return (report: preview, readings: widget.previewReadings ?? const []);
+    }
     final lab = LabScope.of(context);
     final today = _today(lab);
     final anchor = _anchor ?? today;
@@ -56,45 +79,28 @@ class _ReportScreenState extends State<ReportScreen> {
         for (final d in lab.devices)
           if (d.kind == DeviceKind.cooling) d.slot,
       };
-      if (_period == ReportPeriod.hour) {
-        final now = DateTime.now();
-        final hourAgo = now.subtract(const Duration(hours: 1));
-        final cur = await loadReadings(since: hourAgo);
-        final prev = await loadReadings(
-          since: hourAgo.subtract(const Duration(hours: 1)),
-          until: hourAgo,
-        );
-        return reportFromReadings(
-          _period,
-          periodTitle(_period, anchor),
-          [
-            for (final r in cur)
-              if (!r.demo) r,
-          ],
-          [
-            for (final r in prev)
-              if (!r.demo) r,
-          ],
-          lightSlots: lights,
-          coolingSlots: cooling,
-          spanMinutes: 60,
-        );
-      }
       final start = LabTime.moment(LabTime.key(anchor), 0);
       final prevStart = start.subtract(const Duration(days: 1));
-      final cur = await loadReadings(
+      final all = await ReportScreen.loadMinutes(
         since: start,
         until: start.add(const Duration(days: 1)),
       );
-      final prev = await loadReadings(since: prevStart, until: start);
+      final cur = [
+        for (final r in all)
+          if (!r.demo) r,
+      ];
+      final prev = await ReportScreen.loadMinutes(
+        since: prevStart,
+        until: start,
+      );
       final span = anchor == today ? LabTime.minuteOf(lab.labNow) + 1 : 1440;
-      return reportFromReadings(
+      final (nowName, beforeName) = periodNames(_period, anchor);
+      final report = reportFromReadings(
         _period,
         periodTitle(_period, anchor),
-        [
-          for (final r in cur)
-            if (!r.demo) r,
-        ],
+        nowName: nowName,
+        beforeName: beforeName,
+        cur,
         [
           for (final r in prev)
             if (!r.demo) r,
@@ -103,18 +109,36 @@ class _ReportScreenState extends State<ReportScreen> {
         coolingSlots: cooling,
         spanMinutes: span,
       );
+      return (report: report, readings: all);
     }
     final (start, end) = periodDays(_period, anchor);
     final (prevStart, prevEnd) = periodDays(
       _period,
       previousPeriod(_period, anchor),
     );
-    final now = await loadDayStats(LabTime.key(start), LabTime.key(end));
-    final before = await loadDayStats(
+    final now = await ReportScreen.loadDays(
+      LabTime.key(start),
+      LabTime.key(end),
+    );
+    final before = await ReportScreen.loadDays(
       LabTime.key(prevStart),
       LabTime.key(prevEnd),
     );
-    return reportFromDays(_period, anchor, now, before, today);
+    return (
+      report: reportFromDays(_period, anchor, now, before, today),
+      readings: const <DeviceReading>[],
+    );
+  }
+
+  /// One day of the week chosen: its report, with every reading.
+  void _openDay(int index) {
+    final lab = LabScope.of(context);
+    final (first, _) = periodDays(_period, _anchor ?? _today(lab));
+    final day = first.add(Duration(days: index));
+    if (day.isAfter(_today(lab))) return;
+    _period = ReportPeriod.day;
+    _anchor = day;
+    _reload();
   }
 
   void _reload() => setState(() => _data = _load());
@@ -133,6 +157,24 @@ class _ReportScreenState extends State<ReportScreen> {
     _reload();
   }
 
+  /// Any day for the report.
+  Future<void> _pickDate() async {
+    final lab = LabScope.of(context);
+    final today = _today(lab);
+    final current = _anchor ?? today;
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: DateTime(current.year, current.month, current.day),
+      firstDate: DateTime(today.year - 2),
+      lastDate: DateTime(today.year, today.month, today.day),
+      helpText: 'Report for',
+    );
+    if (picked == null || !mounted) return;
+    final day = DateTime.utc(picked.year, picked.month, picked.day);
+    _anchor = day;
+    _reload();
+  }
+
   void _openSlide(ReportData data) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -145,46 +187,67 @@ class _ReportScreenState extends State<ReportScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Report')),
+      appBar: AppBar(
+        title: const Text('Report'),
+        actions: [
+          IconButton(
+            onPressed: _reload,
+            tooltip: 'Refresh',
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
       body: SafeArea(
         top: false,
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
           children: [
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: SegmentedButton<ReportPeriod>(
-                segments: [
-                  for (final p in ReportPeriod.values)
-                    ButtonSegment(value: p, label: Text(p.label)),
-                ],
-                selected: {_period},
-                showSelectedIcon: false,
-                onSelectionChanged: (s) {
-                  _period = s.first;
-                  _anchor = null;
-                  _reload();
-                },
-              ),
+            // Every period fits across, so none is cut off.
+            Row(
+              children: [
+                for (final p in ReportPeriod.values)
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                      child: PillTab(
+                        label: p.label,
+                        color: _now,
+                        ink: Colors.white,
+                        chosen: p == _period,
+                        onTap: () {
+                          _period = p;
+                          _anchor = null;
+                          _reload();
+                        },
+                      ),
+                    ),
+                  ),
+              ],
             ),
-            if (_period != ReportPeriod.hour)
-              Row(
-                children: [
-                  IconButton(
-                    tooltip: 'Earlier',
-                    onPressed: () => _step(-1),
-                    icon: const Icon(Icons.chevron_left),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                IconButton(
+                  tooltip: 'Earlier',
+                  onPressed: () => _step(-1),
+                  icon: const Icon(Icons.chevron_left),
+                ),
+                Expanded(
+                  child: TextButton.icon(
+                    onPressed: _pickDate,
+                    icon: const Icon(Icons.calendar_month_outlined),
+                    label: const Text('Pick a date'),
                   ),
-                  const Spacer(),
-                  IconButton(
-                    tooltip: 'Later',
-                    onPressed: () => _step(1),
-                    icon: const Icon(Icons.chevron_right),
-                  ),
-                ],
-              ),
+                ),
+                IconButton(
+                  tooltip: 'Later',
+                  onPressed: () => _step(1),
+                  icon: const Icon(Icons.chevron_right),
+                ),
+              ],
+            ),
             const SizedBox(height: 4),
-            FutureBuilder<ReportData>(
+            FutureBuilder<_Loaded>(
               future: _data,
               builder: (context, snap) {
                 if (snap.connectionState != ConnectionState.done) {
@@ -193,23 +256,38 @@ class _ReportScreenState extends State<ReportScreen> {
                     child: Center(child: CircularProgressIndicator()),
                   );
                 }
-                final data = snap.data;
-                if (data == null) {
+                final loaded = snap.data;
+                if (loaded == null) {
                   return const Padding(
                     padding: EdgeInsets.all(24),
-                    child: Text('The report could not be loaded.'),
+                    child: Text(
+                      'The report could not be loaded. Check the '
+                      'connection and tap refresh.',
+                    ),
                   );
                 }
+                final data = loaded.report;
+                final lab = LabScope.of(context);
+                final day = _anchor ?? _today(lab);
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    ReportBody(data: data),
+                    ReportBody(
+                      data: data,
+                      onPickBucket: _period == ReportPeriod.week
+                          ? _openDay
+                          : null,
+                    ),
                     const SizedBox(height: 16),
                     FilledButton.icon(
                       onPressed: () => _openSlide(data),
                       icon: const Icon(Icons.slideshow_outlined),
                       label: const Text('Slide view and save picture'),
                     ),
+                    if (_period == ReportPeriod.day) ...[
+                      const SizedBox(height: 28),
+                      ReadingsSection(readings: loaded.readings, day: day),
+                    ],
                   ],
                 );
               },
@@ -226,17 +304,38 @@ const _before = Color(0xFFD5DBFB);
 const _teal = Color(0xFF2BD9C2);
 const _rose = Color(0xFFF2707A);
 
-/// The report itself; side by side when wide (the slide), stacked on a phone.
+/// Whole percent of a share, 0 to 100.
+String _pct(double share) => '${(share * 100).clamp(0, 100).round()}%';
+
+/// A white box with a thin line round it: the numbers and the charts.
+BoxDecoration _boxLook(BuildContext context) => BoxDecoration(
+  color: Theme.of(context).colorScheme.surface,
+  borderRadius: BorderRadius.circular(14),
+  border: Border.all(color: AppTheme.line(context)),
+);
+
+/// The report itself: four numbers, then two charts. On the slide the
+/// numbers are in one row and the charts side by side; on a phone the
+/// numbers are two by two and the charts one under the other.
 class ReportBody extends StatelessWidget {
-  const ReportBody({super.key, required this.data, this.wide = false});
+  const ReportBody({
+    super.key,
+    required this.data,
+    this.wide = false,
+    this.onPickBucket,
+  });
 
   final ReportData data;
   final bool wide;
+
+  /// Tapping a temperature bar (a day of the week) opens that day.
+  final ValueChanged<int>? onPickBucket;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final n = data.now, b = data.before;
+    final span = math.max(data.spanMinutes, 1);
     String hours(int minutes) => minutes < 60
         ? '$minutes min'
         : '${(minutes / 60).toStringAsFixed(1)} h';
@@ -244,16 +343,15 @@ class ReportBody extends StatelessWidget {
     final kpis = [
       _Kpi(
         icon: Icons.groups_outlined,
-        value: hours(n.occupied),
         label: 'Room in use',
+        value: hours(n.occupied),
+        note: '${_pct(n.occupied / span)} of the time',
         change: ReportData.change(n.occupied, b.occupied),
       ),
       _Kpi(
         icon: Icons.thermostat,
+        label: 'Avg temp',
         value: n.avgTemp == null ? '--' : '${n.avgTemp!.toStringAsFixed(1)} °C',
-        label: n.maxTemp == null
-            ? 'Average temperature'
-            : 'Average, highest ${n.maxTemp!.toStringAsFixed(1)} °C',
         change: n.avgTemp == null || b.avgTemp == null
             ? null
             : ReportData.change(n.avgTemp!, b.avgTemp!),
@@ -261,28 +359,87 @@ class ReportBody extends StatelessWidget {
       ),
       _Kpi(
         icon: Icons.local_fire_department_outlined,
-        value: '${n.alarms}',
         label: 'Alarms',
+        value: '${n.alarms}',
         change: ReportData.change(n.alarms, b.alarms),
         goodWhenDown: true,
       ),
+      _Kpi(
+        icon: Icons.lightbulb_outline,
+        label: 'Lights on',
+        value: _pct(n.lights / span),
+        note: 'Cooling on ${_pct(n.cooling / span)}',
+      ),
     ];
 
-    final span = math.max(data.spanMinutes, 1);
-    final inUse = n.occupied / span;
-    final empty = (n.boardMinutes - n.occupied).clamp(0, span) / span;
-    final ring = _RingPanel(
-      inUse: inUse,
-      empty: empty,
-      bars: [
-        ('Board online', n.boardMinutes / span, _now),
-        ('Lights on', n.lights / span, _teal),
-        ('Cooling on', n.cooling / span, _rose),
+    // Cards in a row, all as tall as the tallest.
+    Widget row(List<Widget> cards) => IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final (i, k) in cards.indexed) ...[
+            if (i > 0) const SizedBox(width: 10),
+            Expanded(child: k),
+          ],
+        ],
+      ),
+    );
+    final numbers = wide
+        ? row(kpis)
+        : Column(
+            children: [
+              row(kpis.sublist(0, 2)),
+              const SizedBox(height: 10),
+              row(kpis.sublist(2)),
+            ],
+          );
+
+    final use = _Panel(
+      title: data.unit == 'min' ? 'Minutes in use' : 'Hours in use',
+      subtitle: data.busiest == null
+          ? null
+          : Text(data.busiest!, style: AppTheme.label(context)),
+      children: [
+        SizedBox(
+          height: wide ? 190 : 214,
+          child: _CompareBars(
+            labels: data.labels,
+            current: data.current,
+            previous: data.previous,
+            unit: data.unit,
+            nowName: data.nowName,
+            beforeName: data.beforeName,
+            still: wide,
+          ),
+        ),
+        const SizedBox(height: 6),
+        _Legend(
+          still: wide,
+          title: 'What the bars mean',
+          items: [
+            (
+              _now,
+              data.nowName,
+              '${data.barMeaning} Dark blue is the period you chose.',
+            ),
+            (
+              _before,
+              data.beforeName,
+              'The period just before it, in light blue beside each dark '
+                  'bar, so you can compare. No light bar means nobody was in '
+                  'the room then.',
+            ),
+          ],
+        ),
       ],
     );
+    // A day's temperature is in "Every reading" below it on the phone.
+    final temperature = wide || data.period != ReportPeriod.day
+        ? _TempChart(data: data, still: wide, onPick: onPickBucket)
+        : null;
 
-    final left = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
           data.title,
@@ -291,103 +448,149 @@ class ReportBody extends StatelessWidget {
             fontWeight: FontWeight.w800,
           ),
         ),
-        const SizedBox(height: 14),
-        Wrap(spacing: 10, runSpacing: 10, children: kpis),
-        const SizedBox(height: 18),
+        const SizedBox(height: 2),
         Text(
-          'Room in use (${data.unit}): this ${data.period.noun} and the one before',
-          style: theme.textTheme.titleSmall,
+          'Compared with ${data.beforeName} · board online '
+          '${_pct(n.boardMinutes / span)} of the time',
+          style: AppTheme.label(context),
         ),
-        const SizedBox(height: 10),
-        SizedBox(
-          height: 180,
-          child: _CompareBars(
-            labels: data.labels,
-            current: data.current,
-            previous: data.previous,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 16,
-          children: [
-            _Dot(color: _now, text: 'This ${data.period.noun}'),
-            _Dot(color: _before, text: 'The one before'),
-          ],
-        ),
-      ],
-    );
-
-    if (wide) {
-      return Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(flex: 3, child: left),
-          const SizedBox(width: 28),
-          Expanded(flex: 2, child: ring),
+        const SizedBox(height: 14),
+        numbers,
+        const SizedBox(height: 16),
+        if (wide)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: use),
+              const SizedBox(width: 16),
+              Expanded(child: temperature!),
+            ],
+          )
+        else ...[
+          use,
+          if (temperature != null) ...[const SizedBox(height: 16), temperature],
         ],
-      );
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [left, const SizedBox(height: 20), ring],
+      ],
     );
   }
 }
 
+/// One number: what it is, the number, and how it moved since before.
 class _Kpi extends StatelessWidget {
   const _Kpi({
     required this.icon,
-    required this.value,
     required this.label,
-    required this.change,
+    required this.value,
+    this.note,
+    this.change,
     this.goodWhenDown = false,
   });
 
   final IconData icon;
-  final String value, label;
+  final String label, value;
+  final String? note;
   final int? change;
   final bool goodWhenDown;
 
   @override
   Widget build(BuildContext context) {
     final c = change;
-    final up = (c ?? 0) > 0;
-    final good = c == null || c == 0 || (up != goodWhenDown);
+    final good = c == null || c == 0 || ((c > 0) != goodWhenDown);
+    final tone = good ? const Color(0xFF1B8A5A) : const Color(0xFFC0392B);
     return Container(
-      width: 150,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppTheme.line(context)),
-      ),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: _boxLook(context),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, color: _teal, size: 26),
-          const SizedBox(height: 6),
-          Text(
-            value,
-            style: const TextStyle(
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
-              color: _now,
-            ),
+          Row(
+            children: [
+              Icon(icon, color: _teal, size: 18),
+              const SizedBox(width: 6),
+              Expanded(child: Text(label, style: AppTheme.label(context))),
+            ],
           ),
-          Text(label, style: AppTheme.label(context)),
-          if (c != null)
-            Text(
-              '${up
-                  ? '▲'
-                  : c < 0
-                  ? '▼'
-                  : '='} ${c.abs()}%',
-              style: TextStyle(
-                fontWeight: FontWeight.w700,
-                color: good ? const Color(0xFF1B8A5A) : const Color(0xFFC0392B),
+          const SizedBox(height: 6),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              style: const TextStyle(
+                fontSize: 26,
+                fontWeight: FontWeight.w800,
+                color: _now,
               ),
             ),
+          ),
+          if (c != null || note != null) ...[
+            const SizedBox(height: 2),
+            Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (c != null)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        c > 0
+                            ? Icons.arrow_upward
+                            : c < 0
+                            ? Icons.arrow_downward
+                            : Icons.remove,
+                        size: 14,
+                        color: tone,
+                        semanticLabel: c > 0
+                            ? 'up'
+                            : c < 0
+                            ? 'down'
+                            : 'same',
+                      ),
+                      Text(
+                        '${c.abs()}%',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          color: tone,
+                        ),
+                      ),
+                    ],
+                  ),
+                if (note case final text?)
+                  Text(text, style: AppTheme.label(context)),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// A chart in a box: its name, one line about it, then the chart.
+class _Panel extends StatelessWidget {
+  const _Panel({required this.title, this.subtitle, required this.children});
+
+  final String title;
+  final Widget? subtitle;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+      decoration: _boxLook(context),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            title,
+            style: Theme.of(context).textTheme.titleMedium
+                ?.copyWith(fontWeight: FontWeight.w800),
+          ),
+          if (subtitle case final line?) ...[const SizedBox(height: 2), line],
+          const SizedBox(height: 12),
+          ...children,
         ],
       ),
     );
@@ -410,35 +613,243 @@ class _Dot extends StatelessWidget {
         decoration: BoxDecoration(color: color, shape: BoxShape.circle),
       ),
       const SizedBox(width: 6),
-      Text(text, style: AppTheme.label(context)),
+      Flexible(child: Text(text, style: AppTheme.label(context))),
     ],
   );
 }
 
-/// Two bars per bucket: now and before.
-class _CompareBars extends StatelessWidget {
+/// Two bars per bucket: now and before. Tapping a pair shows its numbers.
+class _CompareBars extends StatefulWidget {
   const _CompareBars({
     required this.labels,
     required this.current,
     required this.previous,
+    required this.unit,
+    required this.nowName,
+    required this.beforeName,
+    this.still = false,
   });
 
   final List<String> labels;
   final List<double> current, previous;
 
+  /// On the slide (a picture): nothing to tap, so no "Tap a bar" line.
+  final bool still;
+
+  /// "min" or "h", written above the side numbers.
+  final String unit;
+  final String nowName, beforeName;
+
+  @override
+  State<_CompareBars> createState() => _CompareBarsState();
+}
+
+class _CompareBarsState extends State<_CompareBars> {
+  int? _picked;
+
+  String _amount(List<double> values, int i) {
+    final v = i < values.length ? values[i] : 0.0;
+    if (widget.unit == 'min' || v < 1) {
+      final minutes = widget.unit == 'min' ? v : v * 60;
+      return '${minutes.round()} min';
+    }
+    return '${v.toStringAsFixed(1)} h';
+  }
+
   @override
   Widget build(BuildContext context) {
-    return CustomPaint(
-      size: Size.infinite,
-      painter: _BarsPainter(
-        labels: labels,
-        current: current,
-        previous: previous,
-        line: AppTheme.line(context),
-        text: AppTheme.muted(context),
+    final picked = _picked;
+    final n = widget.labels.length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (!widget.still) ...[
+          Container(
+            height: 34,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            alignment: Alignment.centerLeft,
+            decoration: BoxDecoration(
+              color: AppTheme.raised(context),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: picked == null
+                ? Text(
+                    'Tap a bar to see its numbers',
+                    style: AppTheme.label(context),
+                  )
+                : FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text.rich(
+                      TextSpan(
+                        children: [
+                          TextSpan(
+                            text: '${widget.labels[picked]}   ',
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                          TextSpan(
+                            text: _amount(widget.current, picked),
+                            style: const TextStyle(
+                              color: _now,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const TextSpan(text: ' now   '),
+                          TextSpan(
+                            text: _amount(widget.previous, picked),
+                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          const TextSpan(text: ' before'),
+                        ],
+                      ),
+                    ),
+                  ),
+          ),
+          const SizedBox(height: 6),
+        ],
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, box) => GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapDown: (d) {
+                const axis = 30.0;
+                if (n == 0 || d.localPosition.dx < axis) return;
+                final i =
+                    ((d.localPosition.dx - axis) / ((box.maxWidth - axis) / n))
+                        .floor()
+                        .clamp(0, n - 1);
+                setState(() => _picked = _picked == i ? null : i);
+              },
+              child: CustomPaint(
+                size: Size.infinite,
+                painter: _BarsPainter(
+                  labels: widget.labels,
+                  current: widget.current,
+                  previous: widget.previous,
+                  unit: widget.unit,
+                  picked: picked,
+                  line: AppTheme.line(context),
+                  text: AppTheme.muted(context),
+                  band: _now.withValues(alpha: 0.07),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Coloured dots that say what each colour is; tapping one explains them all.
+class _Legend extends StatelessWidget {
+  const _Legend({required this.title, required this.items, this.still = false});
+
+  final String title;
+
+  /// On the slide: the colours only, no link to tap.
+  final bool still;
+
+  /// Colour, name, what it means.
+  final List<(Color, String, String)> items;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: () => _explain(context, title, items),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Wrap(
+          spacing: 14,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            for (final (color, name, _) in items)
+              _Dot(color: color, text: name),
+            // Wraps rather than overflowing when the text is large.
+            if (!still)
+              const Text.rich(
+                TextSpan(
+                  children: [
+                    WidgetSpan(
+                      alignment: PlaceholderAlignment.middle,
+                      child: Padding(
+                        padding: EdgeInsets.only(right: 4),
+                        child: Icon(Icons.info_outline, size: 16, color: _now),
+                      ),
+                    ),
+                    TextSpan(
+                      text: 'What do the colours mean?',
+                      style: TextStyle(
+                        color: _now,
+                        fontWeight: FontWeight.w700,
+                        decoration: TextDecoration.underline,
+                        decorationColor: _now,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
+}
+
+/// A sheet listing each colour and what it means.
+void _explain(
+  BuildContext context,
+  String title,
+  List<(Color, String, String)> items,
+) {
+  showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (sheetContext) => SheetBody(
+      title: title,
+      children: [
+        for (final (color, name, meaning) in items)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 22,
+                  height: 22,
+                  margin: const EdgeInsets.only(top: 2),
+                  decoration: BoxDecoration(
+                    color: color,
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: AppTheme.line(sheetContext)),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        name,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 16,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(meaning),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    ),
+  );
 }
 
 class _BarsPainter extends CustomPainter {
@@ -446,25 +857,31 @@ class _BarsPainter extends CustomPainter {
     required this.labels,
     required this.current,
     required this.previous,
+    required this.unit,
     required this.line,
     required this.text,
+    required this.band,
+    this.picked,
   });
 
   final List<String> labels;
   final List<double> current, previous;
-  final Color line, text;
+  final String unit;
+  final Color line, text, band;
+  final int? picked;
 
   @override
   void paint(Canvas canvas, Size size) {
-    const labelRow = 20.0, axis = 30.0;
+    const labelRow = 20.0, axis = 30.0, unitRow = 16.0;
     final plot = Rect.fromLTWH(
       axis,
-      4,
+      unitRow + 4,
       size.width - axis,
-      size.height - labelRow - 4,
+      size.height - labelRow - unitRow - 4,
     );
     final top = [...current, ...previous, 0.001].reduce(math.max);
-    final nice = top <= 1 ? 1.0 : (top <= 5 ? 5.0 : (top / 5).ceil() * 5.0);
+    final step = niceStep(top);
+    final nice = step * 4;
     void label(String s, Offset at, {TextAlign align = TextAlign.center}) {
       final p = TextPainter(
         text: TextSpan(
@@ -480,6 +897,15 @@ class _BarsPainter extends CustomPainter {
       );
     }
 
+    // The unit in words, above the numbers on the side.
+    final unitText = TextPainter(
+      text: TextSpan(
+        text: unit == 'min' ? 'minutes' : 'hours',
+        style: TextStyle(color: text, fontSize: 11),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    unitText.paint(canvas, Offset.zero);
     for (var i = 0; i <= 4; i++) {
       final y = plot.bottom - plot.height * i / 4;
       canvas.drawLine(
@@ -487,9 +913,13 @@ class _BarsPainter extends CustomPainter {
         Offset(plot.right, y),
         Paint()..color = line,
       );
-      final v = nice * i / 4;
+      final v = step * i;
       label(
-        v == v.roundToDouble() ? '${v.round()}' : v.toStringAsFixed(1),
+        v == v.roundToDouble()
+            ? '${v.round()}'
+            : v
+                  .toStringAsFixed(step < 0.1 ? 2 : (step < 1 ? 2 : 1))
+                  .replaceFirst(RegExp(r'0+$'), ''),
         Offset(axis - 4, y - 7),
         align: TextAlign.right,
       );
@@ -498,6 +928,15 @@ class _BarsPainter extends CustomPainter {
     final group = plot.width / n;
     final bar = math.min(group * 0.32, 22.0);
     final every = n > 14 ? 3 : (n > 8 ? 2 : 1);
+    if (picked case final p? when p < n) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(plot.left + group * p, plot.top, group, plot.height),
+          const Radius.circular(6),
+        ),
+        Paint()..color = band,
+      );
+    }
     for (var i = 0; i < n; i++) {
       final cx = plot.left + group * i + group / 2;
       for (final (j, values, color) in [
@@ -522,130 +961,85 @@ class _BarsPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_BarsPainter old) =>
-      old.current != current || old.previous != previous;
+      old.current != current ||
+      old.previous != previous ||
+      old.picked != picked;
 }
 
-/// The ring (share of the time the room was in use) and three bars.
-class _RingPanel extends StatelessWidget {
-  const _RingPanel({
-    required this.inUse,
-    required this.empty,
-    required this.bars,
-  });
+/// The temperature over the period: the average of each day (or hour,
+/// week, month), the hottest bar in rose.
+class _TempChart extends StatelessWidget {
+  const _TempChart({required this.data, this.still = false, this.onPick});
 
-  final double inUse, empty;
-  final List<(String, double, Color)> bars;
+  final ReportData data;
+
+  /// On the slide: nothing to tap.
+  final bool still;
+  final ValueChanged<int>? onPick;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: AppTheme.line(context), width: 2),
-      ),
-      child: Column(
-        children: [
-          SizedBox(
-            width: 170,
-            height: 170,
-            child: CustomPaint(
-              painter: _RingPainter(
-                parts: [(inUse, _now), (empty, _teal)],
-                rest: AppTheme.raised(context),
-              ),
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '${(inUse * 100).round()}%',
-                      style: const TextStyle(
-                        fontSize: 32,
-                        fontWeight: FontWeight.w800,
-                        color: _now,
-                      ),
-                    ),
-                    Text(
-                      'of the time\nin use',
-                      textAlign: TextAlign.center,
-                      style: AppTheme.label(context),
-                    ),
-                  ],
+    final all = data.temps;
+    final known = [for (final t in all) ?t];
+    final top = known.isEmpty ? null : known.reduce(math.max);
+    // A day: only the hours the board was on, named "7" to "18", so the
+    // bars fit across.
+    final day = data.period == ReportPeriod.day;
+    var first = 0, last = all.length - 1;
+    if (day && known.isNotEmpty) {
+      first = all.indexWhere((t) => t != null);
+      last = all.lastIndexWhere((t) => t != null);
+    }
+    final temps = all.isEmpty ? <double?>[] : all.sublist(first, last + 1);
+    // Many hours: every third named, so the numbers never touch.
+    final every = day && temps.length > 14 ? 3 : 1;
+    final labels = [
+      for (var i = first; i <= last; i++)
+        day
+            ? (i % every == 0 ? '$i' : '')
+            : (i < data.labels.length ? data.labels[i] : ''),
+    ];
+    final pick = still ? null : onPick;
+    return _Panel(
+      title: data.tempMeaning,
+      subtitle: data.hottest == null
+          ? null
+          : _Dot(color: _rose, text: data.hottest!),
+      children: [
+        if (known.isEmpty)
+          Text(
+            'No temperature readings for this time.',
+            style: AppTheme.label(context),
+          )
+        else
+          BarChart(
+            data: [
+              for (final (i, label) in labels.indexed)
+                BarDatum(
+                  label: label,
+                  value: temps[i],
+                  highlight: temps[i] == top,
                 ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 14,
-            children: const [
-              _Dot(color: _now, text: 'In use'),
-              _Dot(color: _teal, text: 'Empty'),
             ],
+            xAxisTitle: day ? 'Hour of the day' : null,
+            unit: ' °C',
+            height: still ? 150 : 160,
+            barColor: _teal,
+            highlightColor: _rose,
+            showValues: temps.length <= 8,
+            minBarWidth: !still && temps.length > 12 ? 26 : 0,
+            onTap: pick,
           ),
-          const SizedBox(height: 14),
-          for (final (label, share, color) in bars) ...[
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    label,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: color,
-                      fontStyle: FontStyle.italic,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-                Text('${(share * 100).clamp(0, 100).round()}%'),
-              ],
-            ),
-            const SizedBox(height: 4),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: LinearProgressIndicator(
-                value: share.clamp(0.0, 1.0),
-                minHeight: 12,
-                color: color,
-                backgroundColor: AppTheme.raised(context),
-              ),
-            ),
-            const SizedBox(height: 10),
-          ],
+        if (pick != null && known.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Text(
+            'Tap a day to see its readings.',
+            style: AppTheme.label(context),
+          ),
         ],
-      ),
+      ],
     );
   }
-}
-
-class _RingPainter extends CustomPainter {
-  _RingPainter({required this.parts, required this.rest});
-
-  final List<(double, Color)> parts;
-  final Color rest;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    const stroke = 26.0;
-    final rect = (Offset.zero & size).deflate(stroke / 2);
-    final paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = stroke;
-    canvas.drawArc(rect, 0, math.pi * 2, false, paint..color = rest);
-    var start = -math.pi / 2;
-    for (final (share, color) in parts) {
-      final sweep = math.pi * 2 * share.clamp(0.0, 1.0);
-      if (sweep <= 0) continue;
-      canvas.drawArc(rect, start, sweep, false, paint..color = color);
-      start += sweep;
-    }
-  }
-
-  @override
-  bool shouldRepaint(_RingPainter old) => old.parts != parts;
 }
 
 /// The report as a 16:9 slide, sideways, with a button to save it.
@@ -658,43 +1052,21 @@ class _SlideView extends StatefulWidget {
   State<_SlideView> createState() => _SlideViewState();
 }
 
-class _SlideViewState extends State<_SlideView> {
+class _SlideViewState extends State<_SlideView> with SidewaysPage {
   final _slide = GlobalKey();
-
-  @override
-  void initState() {
-    super.initState();
-    SystemChrome.setPreferredOrientations(const [
-      DeviceOrientation.landscapeLeft,
-      DeviceOrientation.landscapeRight,
-    ]);
-  }
-
-  @override
-  void dispose() {
-    SystemChrome.setPreferredOrientations(DeviceOrientation.values);
-    super.dispose();
-  }
 
   Future<void> _save() async {
     final messenger = ScaffoldMessenger.of(context);
-    final boundary =
-        _slide.currentContext?.findRenderObject() as RenderRepaintBoundary?;
-    if (boundary == null) return;
-    final image = await boundary.toImage(pixelRatio: 1.5);
-    final png = await image.toByteData(format: ui.ImageByteFormat.png);
+    final png = await pictureOf(_slide, sharpness: 1.5);
     if (png == null) return;
-    try {
-      await FilePicker.saveFile(
-        dialogTitle: 'Save slide',
-        fileName: 'lab-report-${widget.data.period.name}.png',
-        bytes: Uint8List.view(png.buffer),
-        mimeType: 'image/png',
-      );
-    } catch (error) {
-      debugPrint('Slide not saved: $error');
-      showMessage(messenger, 'Could not save the picture.');
-    }
+    await saveFileAs(
+      messenger,
+      title: 'Save slide',
+      name: 'lab-report-${widget.data.period.name}.png',
+      bytes: png,
+      type: 'image/png',
+      failed: 'Could not save the picture.',
+    );
   }
 
   @override
@@ -712,35 +1084,19 @@ class _SlideViewState extends State<_SlideView> {
                     width: 1280,
                     height: 720,
                     color: Colors.white,
-                    child: Stack(
-                      children: [
-                        // Corner shapes, as on a template slide.
-                        Positioned(
-                          right: 0,
-                          top: 0,
-                          child: Container(
-                            width: 230,
-                            height: 280,
-                            color: _now,
-                          ),
+                    padding: const EdgeInsets.fromLTRB(64, 48, 64, 40),
+                    child: Theme(
+                      data: AppTheme.light(),
+                      // Laid out a little narrower, then grown to fill the
+                      // slide (or shrunk, if a report is taller than it), so
+                      // the words are big enough to read on a projector.
+                      child: FittedBox(
+                        alignment: Alignment.topCenter,
+                        child: SizedBox(
+                          width: 900,
+                          child: ReportBody(data: widget.data, wide: true),
                         ),
-                        Positioned(
-                          left: 0,
-                          bottom: 0,
-                          child: Container(
-                            width: 110,
-                            height: 80,
-                            color: _teal,
-                          ),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(90, 60, 70, 60),
-                          child: Theme(
-                            data: AppTheme.light(),
-                            child: ReportBody(data: widget.data, wide: true),
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
                   ),
                 ),

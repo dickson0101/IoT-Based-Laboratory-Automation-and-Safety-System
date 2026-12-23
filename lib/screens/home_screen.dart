@@ -1,9 +1,8 @@
 import 'package:flutter/material.dart';
 
-import '../logic/lab_time.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
-import '../widgets/daily_insight_card.dart';
+import '../widgets/cancelled_notice.dart';
 import 'booking_requests_screen.dart';
 import 'camera_screen.dart';
 import 'danger_view.dart';
@@ -64,8 +63,8 @@ class _Calm extends StatelessWidget {
             const SizedBox(height: 12),
           ],
           StatusBand(look: look),
-          // A3: shown only once there is a note for today.
-          const DailyInsightCard(),
+          // A booking of theirs an administrator cancelled: told once.
+          const CancelledNotice(),
           const SectionTitle('Sensors', trailing: LiveBadge()),
           const SensorGrid(),
           SectionTitle(
@@ -82,21 +81,22 @@ class _Calm extends StatelessWidget {
                 style: TextStyle(color: AppTheme.muted(context), fontSize: 14),
               ),
             ),
-          const SectionTitle('Today'),
-          const _ClassPanel(),
+          // Today's classes and bookings are on Schedule, not repeated here.
           if (lab.isAdmin && lab.waitingRequests.isNotEmpty) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: 16),
             const _RequestsPanel(),
           ],
           const SizedBox(height: 24),
           // Plain buttons, not small links, so nobody misses them.
-          OutlinedButton.icon(
-            onPressed: () => _open(context, const ReportProblemScreen()),
-            icon: const Icon(Icons.build_outlined),
-            label: const Text('Report a problem'),
-          ),
-          if (lab.isStaff) ...[
-            const SizedBox(height: 10),
+          // A technician fixes problems, so goes straight to the list.
+          if (!lab.isTechnician)
+            OutlinedButton.icon(
+              onPressed: () => _open(context, const ReportProblemScreen()),
+              icon: const Icon(Icons.build_outlined),
+              label: const Text('Report a problem'),
+            ),
+          if (lab.canFixProblems) ...[
+            if (!lab.isTechnician) const SizedBox(height: 10),
             OutlinedButton.icon(
               onPressed: () => _open(context, const HealthScreen()),
               icon: const Icon(Icons.health_and_safety_outlined),
@@ -169,7 +169,7 @@ class _YellowCard extends StatelessWidget {
     Widget line(Attention item) {
       final page = switch (item.kind) {
         AttentionKind.health => const HealthScreen(),
-        AttentionKind.suspected => const CameraScreen(),
+        AttentionKind.suspected || AttentionKind.paused => const CameraScreen(),
         _ => null,
       };
       return InkWell(
@@ -242,92 +242,6 @@ class _Panel extends StatelessWidget {
   }
 }
 
-/// What is on now and what is next today, classes and bookings alike.
-class _ClassPanel extends StatelessWidget {
-  const _ClassPanel();
-
-  @override
-  Widget build(BuildContext context) {
-    final lab = LabScope.of(context);
-    if (!lab.scheduleLoaded || !lab.bookingsLoaded) {
-      return const _Panel(child: Text('Loading the schedule.'));
-    }
-    final now = lab.labNow;
-    final minute = LabTime.minuteOf(now);
-    RoomSession? current;
-    RoomSession? next;
-    for (final session in lab.sessionsOn(now)) {
-      if (session.start <= minute && minute < session.end) current ??= session;
-      if (session.start > minute) next ??= session;
-    }
-
-    Widget line(String when, String title, String time) => Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: MediaQuery.textScalerOf(context).scale(52),
-            child: Text(
-              when,
-              style: TextStyle(
-                color: AppTheme.muted(context),
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                Text(
-                  time,
-                  style: TextStyle(
-                    color: AppTheme.muted(context),
-                    fontSize: 15,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-
-    return _Panel(
-      child: current == null && next == null
-          ? const Text(
-              'Nothing else is scheduled today.',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-            )
-          : Column(
-              children: [
-                if (current != null)
-                  line(
-                    'Now',
-                    current.title,
-                    'until ${LabTime.clock(current.end)}',
-                  ),
-                if (next != null)
-                  line('Next', next.title, LabTime.clock(next.start)),
-              ],
-            ),
-    );
-  }
-}
-
-/// Bookings for an administrator to decide. Kept out of the yellow card:
-/// that is for the lab's safety and upkeep.
 class _RequestsPanel extends StatelessWidget {
   const _RequestsPanel();
 

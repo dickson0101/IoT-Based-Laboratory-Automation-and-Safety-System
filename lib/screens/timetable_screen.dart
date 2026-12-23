@@ -1,30 +1,35 @@
 import 'dart:convert';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../data/groq_client.dart';
+import '../data/sheet_file.dart';
 import '../data/timetable_photo_reader.dart';
-
-import '../logic/booking_policy.dart';
 import '../logic/free_times.dart';
+import '../logic/history_export.dart';
 import '../logic/lab_time.dart';
 import '../logic/timetable_csv.dart';
 import '../logic/timetable_photo.dart';
 import '../models/booking.dart';
 import '../models/lab_models.dart';
+import '../models/semester.dart';
 import '../state/lab_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/action_feedback.dart';
+import '../widgets/agenda_row.dart';
+import '../widgets/file_actions.dart';
 import '../widgets/schedule_card.dart';
 import '../widgets/ui_kit.dart';
 import '../widgets/week_grid.dart';
 import 'booking_change_sheets.dart';
 import 'booking_requests_screen.dart';
+import 'booking_sheet.dart';
 import 'class_form_sheet.dart';
+import 'import_dialog.dart';
 import 'photo_import_screen.dart';
+import 'semesters_screen.dart';
 
 /// The Schedule tab: classes, bookings and the free times that can be booked.
 class TimetableScreen extends StatefulWidget {
@@ -45,27 +50,70 @@ class _TimetableScreenState extends State<TimetableScreen> {
     setState(() => _picked = value == LabTime.day(lab.labNow) ? null : value);
   }
 
+  /// The semester of the day shown, or null after saying there is none.
+  Future<Semester?> _semesterHere(LabState lab) async {
+    final semester = lab.semesterOn(_day(lab));
+    if (semester != null) return semester;
+    final open = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(Icons.school_outlined),
+        title: const Text('No semester on this day'),
+        content: const Text(
+          'Classes belong to a semester. Add the semester first, or pick a '
+          'day inside one.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Close'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Semesters'),
+          ),
+        ],
+      ),
+    );
+    if (open == true && mounted) await _openSemesters(lab);
+    return null;
+  }
+
+  Future<void> _openSemesters(LabState lab) async {
+    final picked = await SemestersScreen.open(context);
+    if (picked == null || !mounted) return;
+    final today = LabTime.day(lab.labNow);
+    _pick(lab, picked.covers(LabTime.key(today)) ? today : picked.firstDay!);
+  }
+
   Future<void> _editClass({ScheduleEntry? existing}) async {
     final lab = LabScope.of(context);
+    final semester = await _semesterHere(lab);
+    if (semester == null || !mounted) return;
     final weekday = _day(lab).weekday - 1;
     final picked = await showModalBottomSheet<(int, ScheduleEntry)>(
       context: context,
       isScrollControlled: true,
-      builder: (_) => ClassFormSheet(weekday: weekday, existing: existing),
+      builder: (_) => ClassFormSheet(
+        weekday: weekday,
+        existing: existing,
+        semester: semester,
+      ),
     );
     if (picked == null || !mounted) return;
     final (day, result) = picked;
     final clear = await _confirmOverBookings(lab, {
       day: [result],
-    });
+    }, within: semester);
     if (!clear || !mounted) return;
     await runAction(
       context,
       existing != null && day != weekday
-          ? lab.moveClass(weekday, day, result)
-          : lab.putClass(day, result),
+          ? lab.moveClass(weekday, day, result, into: semester)
+          : lab.putClass(day, result, into: semester),
       done: existing == null
-          ? '"${result.subject}" added every ${LabTime.weekdays[day]}.'
+          ? '"${result.subject}" added every ${LabTime.weekdays[day]} '
+                'in ${semester.name}.'
           : '"${result.subject}" saved, every ${LabTime.weekdays[day]}.',
     );
   }
@@ -73,40 +121,126 @@ class _TimetableScreenState extends State<TimetableScreen> {
   Future<void> _deleteClass(ScheduleEntry entry) async {
     final lab = LabScope.of(context);
     final weekday = _day(lab).weekday - 1;
+    final semester = lab.semesterOn(_day(lab));
+    if (semester == null) return;
     final yes = await confirmAction(
       context,
       title: 'Delete class?',
       message:
           'This removes "${entry.subject}" from every '
-          '${LabTime.weekdays[weekday]}.',
+          '${LabTime.weekdays[weekday]} in ${semester.name}.',
       action: 'Delete',
     );
     if (!yes || !mounted) return;
-    await runAction(context, lab.removeClass(weekday, entry.id));
+    await runAction(
+      context,
+      lab.removeClass(weekday, entry.id, into: semester),
+    );
   }
 
-  /// Whether to save classes that sit on top of somebody's booking.
-  Future<bool> _confirmOverBookings(
+  /// Lecturers in the file with no account cannot cancel their own
+  /// classes: say who, so they can be added in People first.
+  Future<bool> _confirmLecturers(
     LabState lab,
     Map<int, List<ScheduleEntry>> classes,
   ) async {
-    final under = lab.bookingsUnder(classes);
+    final missing = lab.lecturersWithoutAccount(classes);
+    if (missing.isEmpty) return true;
+    final shown = [
+      ...missing.take(6),
+      if (missing.length > 6) 'and ${missing.length - 6} more',
+    ];
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(Icons.person_off_outlined),
+        title: Text(
+          missing.length == 1
+              ? '1 lecturer has no account'
+              : '${missing.length} lecturers have no account',
+        ),
+        content: Text(
+          '${shown.join('\n')}\n\nAdd them in People as Lecturer, with '
+          'the same name as in the timetable. Until then they cannot cancel '
+          'their own classes.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Add them first'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Import anyway'),
+          ),
+        ],
+      ),
+    );
+    return go == true;
+  }
+
+  /// Bookings still to come that the classes would sit on. The
+  /// administrator can cancel them at once (each person is told why, like
+  /// any cancellation), keep them, or stop.
+  Future<bool> _confirmOverBookings(
+    LabState lab,
+    Map<int, List<ScheduleEntry>> classes, {
+    Semester? within,
+  }) async {
+    final under = lab.bookingsUnder(classes, within: within);
     if (under.isEmpty) return true;
     final lines = [
       for (final b in under.take(5))
-        '${LabTime.date(b.day)}, ${LabTime.clock(b.startMinute)} to '
-            '${LabTime.clock(b.endMinute)}: ${b.byName}',
+        '${LabTime.date(b.day)}, ${LabTime.span(b.startMinute, b.endMinute)}: ${b.byName}',
       if (under.length > 5) 'and ${under.length - 5} more',
     ];
-    return confirmAction(
-      context,
-      title: 'Booked already',
-      message:
-          '${lines.join('\n')}\n\nThe class would take that time, and the '
-          'app tells nobody. Cancel those bookings with a reason, or tell '
-          'the people yourself.',
-      action: 'Save anyway',
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        icon: const Icon(Icons.event_busy_outlined),
+        title: Text(
+          '${under.length} booking${under.length == 1 ? '' : 's'} at the '
+          'same time',
+        ),
+        content: Text(
+          '${lines.join('\n')}\n\nCancel them? Each person gets the usual '
+          'notice: "A class is now at this time."',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop('stop'),
+            child: const Text('Stop'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop('keep'),
+            child: const Text('Keep them'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop('cancel'),
+            child: const Text('Cancel them'),
+          ),
+        ],
+      ),
     );
+    if (choice == null || choice == 'stop' || !mounted) return false;
+    if (choice == 'cancel') {
+      final messenger = ScaffoldMessenger.of(context);
+      var failed = 0;
+      for (final b in under) {
+        final error = await lab.cancelBooking(
+          b,
+          reason: 'A class is now at this time.',
+        );
+        if (error != null) failed++;
+      }
+      showMessage(
+        messenger,
+        failed == 0
+            ? 'Cancelled ${under.length} and told them.'
+            : '$failed could not be cancelled. Check Schedule.',
+      );
+    }
+    return true;
   }
 
   Future<void> _cancel(Booking booking) async {
@@ -131,36 +265,47 @@ class _TimetableScreenState extends State<TimetableScreen> {
     await runAction(context, lab.cancelBooking(booking), done: 'Cancelled.');
   }
 
-  Future<void> _give(Booking booking) {
-    return showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (_) => GiveBookingSheet(booking: booking),
-    );
-  }
-
   Future<void> _book(DateTime day, TimeRange range) {
+    final lab = LabScope.of(context);
+    final me = lab.me;
+    final open = me == null || lab.isAdmin ? null : lab.openBookingOf(me.id);
+    if (open != null) {
+      return showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          icon: const Icon(Icons.event_busy_outlined),
+          title: const Text('One booking at a time'),
+          content: Text(LabState.oneAtATime(open)),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('OK'),
+            ),
+          ],
+        ),
+      );
+    }
     return showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      builder: (_) => _BookingSheet(day: day, range: range),
+      builder: (_) => BookingSheet(day: day, range: range),
     );
   }
 
-  /// Reads a CSV file, shows what it found, and replaces or adds to the
-  /// timetable only once the person confirms.
+  /// Reads a CSV or Excel file, shows what it found, and replaces or adds to
+  /// the timetable only once the person confirms.
   Future<void> _importCsv() async {
     final lab = LabScope.of(context);
     final messenger = ScaffoldMessenger.of(context);
     final TimetableImport result;
     try {
-      final file = await FilePicker.pickFile(
-        dialogTitle: 'Choose a timetable CSV file',
-        type: FileType.custom,
-        allowedExtensions: const ['csv'],
+      final file = await pickSheetFile(
+        'Choose a timetable: CSV (.csv) or Excel (.xlsx)',
       );
       if (file == null) return;
-      final text = utf8.decode(await file.readAsBytes(), allowMalformed: true);
+      final text = file.excel
+          ? TimetableCsv.fromTable(readSheet(file.bytes, excel: true))
+          : utf8.decode(file.bytes, allowMalformed: true);
       result = TimetableCsv.parse(text, room: lab.settings.title);
     } catch (error) {
       debugPrint('CSV not read: $error');
@@ -187,28 +332,10 @@ class _TimetableScreenState extends State<TimetableScreen> {
       );
       return;
     }
-    final source = await showModalBottomSheet<ImageSource>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheetContext) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.photo_camera_outlined),
-              title: const Text('Take a photo'),
-              subtitle: const Text('Straight on, the whole timetable in view'),
-              onTap: () => Navigator.of(sheetContext).pop(ImageSource.camera),
-            ),
-            ListTile(
-              leading: const Icon(Icons.photo_library_outlined),
-              title: const Text('Choose a picture or screenshot'),
-              onTap: () => Navigator.of(sheetContext).pop(ImageSource.gallery),
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
+    final source = await choosePhotoSource(
+      context,
+      cameraHint: 'Straight on, the whole timetable in view',
+      gallery: 'Choose a picture or screenshot',
     );
     if (source == null || !mounted) return;
     final XFile? picture;
@@ -225,34 +352,20 @@ class _TimetableScreenState extends State<TimetableScreen> {
     }
     if (picture == null || !mounted) return;
 
-    final navigator = Navigator.of(context);
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const PopScope(
-        canPop: false,
-        child: AlertDialog(
-          content: Row(
-            children: [
-              CircularProgressIndicator(),
-              SizedBox(width: 20),
-              Expanded(child: Text('Reading the timetable…')),
-            ],
-          ),
-        ),
-      ),
-    );
     PhotoTimetable? found;
     String? failure;
     try {
-      found = await readTimetablePhoto(picture.path);
+      found = await showWaiting(
+        context,
+        'Reading the timetable…',
+        () => readTimetablePhoto(picture!.path),
+      );
     } on GroqException catch (error) {
       failure = error.message;
     } catch (error) {
       debugPrint('Photo not read: $error');
       failure = 'The photo could not be read. Try again.';
     }
-    navigator.pop();
     if (!mounted) return;
     if (found == null) {
       showMessage(messenger, failure ?? 'The photo could not be read.');
@@ -265,7 +378,7 @@ class _TimetableScreenState extends State<TimetableScreen> {
       );
       return;
     }
-    final rows = await navigator.push<List<List<String>>>(
+    final rows = await Navigator.of(context).push<List<List<String>>>(
       MaterialPageRoute(
         builder: (_) =>
             PhotoImportReview(found: found!, room: lab.settings.title),
@@ -278,97 +391,151 @@ class _TimetableScreenState extends State<TimetableScreen> {
     );
   }
 
-  /// What was read, then Replace, Add or Cancel; nothing changes before.
+  /// What was read, which semester it is for, then Replace, Add or Cancel;
+  /// nothing changes before. Any semester can be chosen, so next
+  /// semester's classes can go in early.
   Future<void> _confirmImport(
     TimetableImport result, {
     required String what,
   }) async {
     final lab = LabScope.of(context);
-    final dayCount = result.schedule.keys.length;
-    final choice = await showDialog<String>(
+    final picked = await showDialog<(String, Semester)>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(
-          result.count == 0
-              ? 'No classes found'
-              : '${result.count} classes on $dayCount '
-                    'day${dayCount == 1 ? '' : 's'}',
-        ),
-        scrollable: true,
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (result.count > 0)
-              Text(
-                'Replace the whole timetable with this $what, or add these '
-                'classes to the ones already there?',
-              ),
-            if (result.problems.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Text(
-                '${result.problems.length} '
-                'row${result.problems.length == 1 ? '' : 's'} skipped:',
-                style: const TextStyle(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 4),
-              for (final problem in result.problems.take(6))
-                Text(problem, style: const TextStyle(fontSize: 14)),
-              if (result.problems.length > 6)
-                Text('… and ${result.problems.length - 6} more'),
-            ],
-            if (result.count == 0) ...[
-              const SizedBox(height: 12),
-              const Text(
-                'Check the file uses the template columns: day, start, '
-                'end, subject, lecturer, group, enrolled.',
-              ),
-            ],
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Cancel'),
-          ),
-          if (result.count > 0) ...[
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop('add'),
-              child: const Text('Add'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(minimumSize: const Size(88, 48)),
-              onPressed: () => Navigator.of(dialogContext).pop('replace'),
-              child: const Text('Replace'),
-            ),
-          ],
-        ],
+      builder: (_) => ImportDialog(
+        result: result,
+        what: what,
+        initial: lab.semesterOn(_day(lab)) ?? lab.currentSemester,
       ),
     );
-    if (choice == null || !mounted) return;
-    final clear = await _confirmOverBookings(lab, result.schedule);
-    if (!clear || !mounted) return;
-    await runAction(
-      context,
-      lab.importClasses(result.schedule, replace: choice == 'replace'),
-      done: '${result.count} classes imported.',
+    if (picked == null || !mounted) return;
+    final (choice, semester) = picked;
+    if (!await _confirmLecturers(lab, result.schedule) || !mounted) return;
+    final clear = await _confirmOverBookings(
+      lab,
+      result.schedule,
+      within: semester,
     );
-  }
-
-  Future<void> _saveCsv(String fileName, String text) async {
-    final messenger = ScaffoldMessenger.of(context);
-    try {
-      await FilePicker.saveFile(
-        dialogTitle: 'Save timetable',
-        fileName: fileName,
-        bytes: utf8.encode(text),
-        mimeType: 'text/csv',
+    if (!clear || !mounted) return;
+    final ok = await runAction(
+      context,
+      lab.importClasses(
+        result.schedule,
+        replace: choice == 'replace',
+        into: semester,
+      ),
+      done: '${result.count} classes imported into ${semester.name}.',
+    );
+    // Show where they went.
+    if (ok && mounted && lab.semesterOn(_day(lab))?.id != semester.id) {
+      final today = LabTime.day(lab.labNow);
+      _pick(
+        lab,
+        semester.covers(LabTime.key(today)) ? today : semester.firstDay!,
       );
-    } catch (error) {
-      debugPrint('CSV not saved: $error');
-      showMessage(messenger, 'Could not save the file.');
     }
   }
+
+  /// Import: a photo, a file, or a template to fill in first.
+  Future<void> _importMenu() async {
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        Widget item(IconData icon, String title, String sub, String value) =>
+            ListTile(
+              leading: Icon(icon),
+              title: Text(title),
+              subtitle: Text(sub),
+              onTap: () => Navigator.of(sheetContext).pop(value),
+            );
+        return SafeArea(
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                item(
+                  Icons.document_scanner_outlined,
+                  'From a photo',
+                  'AI reads a printed timetable',
+                  'photo',
+                ),
+                item(
+                  Icons.upload_file_outlined,
+                  'From an Excel or CSV file',
+                  '.xlsx or .csv',
+                  'file',
+                ),
+                const Divider(),
+                item(
+                  Icons.grid_on_outlined,
+                  'Excel template',
+                  'Fill it in, then import it',
+                  'xlsx',
+                ),
+                item(
+                  Icons.description_outlined,
+                  'CSV template',
+                  'Fill it in, then import it',
+                  'csv',
+                ),
+                const Padding(
+                  padding: EdgeInsets.fromLTRB(20, 4, 20, 12),
+                  child: Hint(
+                    'Columns: day, start, end, subject, lecturer, group, '
+                    'enrolled, code, weeks (all, odd or even).',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    switch (choice) {
+      case 'photo':
+        await _importPhoto();
+      case 'file':
+        await _importCsv();
+      case 'xlsx':
+        await _saveExcel(
+          'timetable-template.xlsx',
+          TimetableCsv.templateRows(),
+        );
+      case 'csv':
+        await _saveCsv('timetable-template.csv', TimetableCsv.template());
+    }
+  }
+
+  Future<void> _exportMenu(Map<int, List<ScheduleEntry>> week) async {
+    final excel = await chooseExcelOrCsv(context);
+    if (excel == null) return;
+    if (excel) {
+      await _saveExcel('timetable.xlsx', TimetableCsv.rows(week));
+    } else {
+      await _saveCsv('timetable.csv', TimetableCsv.export(week));
+    }
+  }
+
+  Future<void> _saveExcel(String name, List<List<String>> rows) => saveFileAs(
+    ScaffoldMessenger.of(context),
+    title: 'Save timetable',
+    name: name,
+    bytes: HistoryExport.excel(
+      'Timetable',
+      TimetableCsv.header.split(','),
+      rows,
+    ),
+    type: excelType,
+  );
+
+  Future<void> _saveCsv(String name, String text) => saveFileAs(
+    ScaffoldMessenger.of(context),
+    title: 'Save timetable',
+    name: name,
+    bytes: utf8.encode(text),
+    type: csvType,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -393,11 +560,21 @@ class _TimetableScreenState extends State<TimetableScreen> {
                   ),
               ],
             ),
+            if (loaded) _semesterBar(lab, day),
             if (loaded) _nowLine(lab),
             WeekGrid(
               selected: day,
               today: LabTime.day(lab.labNow),
               onPick: (value) => _pick(lab, value),
+              onBookFree: (day, range) => _book(day, range),
+              onWholeWeek: () async {
+                final picked = await Navigator.of(context).push<DateTime>(
+                  MaterialPageRoute(
+                    builder: (_) => WholeWeekPage(selected: day),
+                  ),
+                );
+                if (picked != null && mounted) _pick(lab, picked);
+              },
             ),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
@@ -425,37 +602,32 @@ class _TimetableScreenState extends State<TimetableScreen> {
                   title: 'Timetable file',
                   padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
                   children: [
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 10,
-                      children: [
-                        FilledButton.tonalIcon(
-                          onPressed: loaded ? _importPhoto : null,
-                          icon: const Icon(Icons.document_scanner_outlined),
-                          label: const Text('Import from photo'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: loaded ? _importCsv : null,
-                          icon: const Icon(Icons.upload_file_outlined),
-                          label: const Text('Import CSV'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: () => _saveCsv(
-                            'timetable.csv',
-                            TimetableCsv.export(lab.schedule),
+                    // Same height, whatever wraps.
+                    IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Expanded(
+                            child: _FileTile(
+                              icon: Icons.upload_file_outlined,
+                              title: 'Import',
+                              detail: 'Photo, Excel or CSV',
+                              onTap: loaded ? _importMenu : null,
+                            ),
                           ),
-                          icon: const Icon(Icons.download_outlined),
-                          label: const Text('Export CSV'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: () => _saveCsv(
-                            'timetable-template.csv',
-                            TimetableCsv.template(),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: _FileTile(
+                              icon: Icons.download_outlined,
+                              title: 'Export',
+                              detail: 'Excel or CSV',
+                              onTap: () => _exportMenu(
+                                lab.semesterOn(day)?.week ?? const {},
+                              ),
+                            ),
                           ),
-                          icon: const Icon(Icons.description_outlined),
-                          label: const Text('CSV template'),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -488,88 +660,89 @@ class _TimetableScreenState extends State<TimetableScreen> {
         until = b.endMinute;
       }
     }
-    final free = lab.freeTimesOn(today);
-    final next = free.isEmpty ? null : free.first;
-    final freeNow = busy == null && next != null && next.start <= minute + 30;
+    // What the room is doing right now, from the plan and the sensors.
+    final someoneIn = lab.online && lab.status?.occupied == true;
+    final text = busy != null
+        ? '$busy until ${LabTime.hm(until!)}'
+        : someoneIn
+        ? 'Someone is in, nothing booked'
+        : 'Free, nobody in';
+    final theme = Theme.of(context);
 
-    final (String title, String detail) = busy != null
-        ? (
-            'In use now',
-            '$busy until ${LabTime.clock(until!)}'
-                '${next == null ? '' : '. Free from ${LabTime.clock(next.start)}'}',
-          )
-        : freeNow
-        ? ('Free now', 'Until ${LabTime.clock(next.end)}')
-        : next != null
-        ? (
-            'Free later',
-            'From ${LabTime.clock(next.start)} to ${LabTime.clock(next.end)}',
-          )
-        : ('No free time left today', 'Look at the other days below');
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final (Color fill, Color ink) = freeNow
-        ? (dark
-              ? (const Color(0xFF173A28), const Color(0xFF8FE0AE))
-              : (const Color(0xFFE4F5EA), const Color(0xFF0F5C31)))
-        : (dark
-              ? (const Color(0xFF3A2E10), const Color(0xFFFFD27A))
-              : (const Color(0xFFFFF4D6), const Color(0xFF6B4A00)));
-
+    // One line of plain text: the time now, and what is happening.
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-      child: Material(
-        color: fill,
-        borderRadius: BorderRadius.circular(AppTheme.radius),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
-          child: Row(
-            children: [
-              Icon(
-                freeNow ? Icons.event_available : Icons.schedule,
-                color: ink,
-                size: 32,
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: Text.rich(
+        TextSpan(
+          children: [
+            TextSpan(
+              text: LabTime.hm(minute),
+              style: const TextStyle(
+                fontWeight: FontWeight.w800,
+                fontFeatures: [FontFeature.tabularFigures()],
               ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: TextStyle(
-                        color: ink,
-                        fontSize: 20,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    Text(detail, style: TextStyle(color: ink, fontSize: 15)),
-                  ],
-                ),
-              ),
-              if (next != null)
-                FilledButton(
-                  // The theme's buttons fill the width; this one sits in a row.
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(88, 48),
-                  ),
-                  onPressed: () => _book(today, next),
-                  child: const Text('Book'),
-                ),
-            ],
-          ),
+            ),
+            TextSpan(
+              text: '  $text',
+              style: TextStyle(color: AppTheme.muted(context)),
+            ),
+          ],
         ),
+        style: theme.textTheme.bodyMedium,
       ),
     );
   }
 
-  /// "1 Sep to 20 Dec 2026", or null with no dates.
-  String? _semesterText(LabState lab) {
-    final from = lab.settings.semesterFrom;
-    final to = lab.settings.semesterTo;
-    if (from == null && to == null) return null;
-    String show(String key) => LabTime.date(DateTime.parse('${key}T00:00:00Z'));
-    return 'Semester ${from == null ? '' : show(from)} to '
-        '${to == null ? '' : show(to)}. No classes this day.';
+  /// Which semester the day shown is in, and the way to the others.
+  Widget _semesterBar(LabState lab, DateTime day) {
+    final theme = Theme.of(context);
+    final semester = lab.semesterOn(day);
+    final color = semester == null
+        ? AppTheme.muted(context)
+        : theme.colorScheme.primary;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      child: Material(
+        color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: () => _openSemesters(lab),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+            child: Row(
+              children: [
+                Icon(Icons.school_outlined, color: color, size: 28),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        semester?.name ?? 'No semester on this day',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Text(
+                        semester == null
+                            ? 'No weekly classes'
+                            : semester.dates.isEmpty
+                            ? 'Every week'
+                            : semester.dates,
+                        style: AppTheme.label(context),
+                      ),
+                    ],
+                  ),
+                ),
+                const Text('Semesters'),
+                const Icon(Icons.chevron_right),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   /// Over already: too late to cancel or put back.
@@ -619,212 +792,19 @@ class _TimetableScreenState extends State<TimetableScreen> {
 
   /// Classes, bookings and free times of one day, in time order.
   List<Widget> _dayRows(LabState lab, DateTime day) {
-    final now = lab.labNow;
-    final minute = LabTime.minuteOf(now);
-    final isToday = LabTime.key(day) == LabTime.key(now);
-    bool isNow(int start, int end) =>
-        isToday && start <= minute && minute < end;
-
-    final rows = <({int start, Widget child})>[];
-    for (final entry in lab.classesOn(day)) {
-      final start = TimetableCsv.minutesOf(entry.startTime) ?? 0;
-      final end = TimetableCsv.minutesOf(entry.endTime) ?? 0;
-      rows.add((
-        start: start,
-        child: ScheduleCard(
-          entry: entry,
-          isNow: isNow(start, end),
-          preparationMinutes: lab.settings.preparationMinutes,
-          onEdit: lab.isStaff ? () => _editClass(existing: entry) : null,
-          onDelete: lab.isStaff ? () => _deleteClass(entry) : null,
-          cancelReason: lab.cancelReason(day, entry),
-          onCancelDay: lab.isStaff && !_isPast(lab, day, end)
-              ? () => _cancelDay(day, entry)
-              : null,
-          onRestore: lab.isStaff && !_isPast(lab, day, end)
-              ? () => runAction(
-                  context,
-                  lab.restoreClass(day, entry),
-                  done: 'The class is back on.',
-                )
-              : null,
-        ),
-      ));
-    }
-    for (final booking in lab.bookingsOn(day)) {
-      rows.add((
-        start: booking.startMinute,
-        child: _TimeRow(
-          start: booking.startMinute,
-          end: booking.endMinute,
-          title: booking.purpose,
-          detail: [
-            'Booked by ${booking.byName}'
-                '${isNow(booking.startMinute, booking.endMinute) ? ', now' : ''}',
-            ?_attendanceNote(lab, booking),
-          ].join('. '),
-          action: lab.canCancel(booking) || lab.canGive(booking)
-              // Stacked, so the purpose keeps the width.
-              ? Column(
-                  children: [
-                    if (lab.canGive(booking))
-                      IconButton(
-                        onPressed: () => _give(booking),
-                        icon: const Icon(Icons.swap_horiz),
-                        tooltip: 'Give to a lecturer',
-                      ),
-                    if (lab.canCancel(booking))
-                      IconButton(
-                        onPressed: () => _cancel(booking),
-                        icon: const Icon(Icons.close),
-                        tooltip: 'Cancel booking',
-                      ),
-                  ],
-                )
-              : null,
-        ),
-      ));
-    }
-    // A person's own booking never just disappears.
-    for (final record in lab.bookingRecords) {
-      final booking = record.booking;
-      if (booking.date != LabTime.key(day) || booking.byId != lab.me?.id) {
-        continue;
-      }
-      for (final change in record.changes) {
-        if (change.kind == ChangeKind.split) continue;
-        final what = change.kind == ChangeKind.moved
-            ? 'Given to ${change.toName} by ${change.byName}'
-            : 'Cancelled by ${change.byName}';
-        final reason = change.reason.isEmpty ? '' : ': ${change.reason}';
-        rows.add((
-          start: change.start,
-          child: _TimeRow(
-            start: change.start,
-            end: change.end,
-            title: booking.purpose,
-            detail: '$what$reason. Those hours do not count against you.',
-          ),
-        ));
-      }
-      final stillListed = lab.bookingsOn(day).any((b) => b.id == booking.id);
-      if (!stillListed && lab.outcomeOf(record) == BookingOutcome.noShow) {
-        rows.add((
-          start: booking.startMinute,
-          child: _TimeRow(
-            start: booking.startMinute,
-            end: booking.endMinute,
-            title: booking.purpose,
-            detail: record.excusedBy == null
-                ? 'No-show. The time went to someone else.'
-                : 'No-show, excused.',
-          ),
-        ));
-      }
-    }
-    for (final request in lab.requestsOn(day)) {
-      final booking = request.booking;
-      final mine = booking.byId == lab.me?.id;
-      final waiting = request.isWaiting;
-      // An administrator has the open ones; anyone has their own.
-      if (request.state == RequestState.approved) continue;
-      final open = lab.canApprove(request);
-      if (!mine) {
-        // One row for a whole line of people wanting the same time.
-        if (!lab.isAdmin || !open || lab.linePosition(request) > 1) continue;
-      }
-      final behind = lab.isAdmin ? lab.waitingBehind(request) : 0;
-      final asked = request.requestedAt;
-      final detail = !waiting
-          ? 'Not approved'
-          : !open
-          ? 'Not booked: the time was taken or has already started.'
-          : [
-              'Waiting for approval',
-              if (asked != null) ', asked ${LabTime.stamp(asked, lab.now)}',
-              '. ',
-              if (!mine && behind > 0)
-                '$behind waiting behind.'
-              else
-                'For the same time, whoever asked first goes first.',
-            ].join();
-      rows.add((
-        start: booking.startMinute,
-        child: _TimeRow(
-          start: booking.startMinute,
-          end: booking.endMinute,
-          title: booking.purpose,
-          detail: mine ? detail : '${booking.byName}. $detail',
-          action: lab.isAdmin && waiting
-              ? TextButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const BookingRequestsScreen(),
-                    ),
-                  ),
-                  child: const Text('Review'),
-                )
-              : null,
-        ),
-      ));
-    }
-    for (final free in lab.freeTimesOn(day)) {
-      rows.add((
-        start: free.start,
-        child: _TimeRow(
-          start: free.start,
-          end: free.end,
-          title: 'Free',
-          action: TextButton(
-            onPressed: () => _book(day, free),
-            child: const Text('Book'),
-          ),
-        ),
-      ));
-    }
-    final notes = <String>[];
-    final me = lab.me;
-    final until = me == null || me.role.isAdmin
-        ? null
-        : lab.approvalNeededUntil(me.id);
-    if (until != null) {
-      notes.add(
-        'After ${BookingPolicy.noShowLimit} no-shows, every booking of '
-        'yours needs approval until '
-        '${LabTime.date(LabTime.wall(until))}.',
-      );
-    }
-    if (!lab.isAdmin && LabTime.day(day).isAfter(lab.lastBookableDay)) {
-      notes.add(
-        'Booking opens ${BookingPolicy.daysAhead} days before the day.',
-      );
-    }
-    final outside = !lab.settings.inSemester(LabTime.key(day));
-    final top = [
-      if (outside)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: _Note(
-            title: 'Outside the semester',
-            detail: _semesterText(lab) ?? '',
-          ),
-        ),
-      if (isToday && lab.inUseUnbooked)
-        const Padding(
-          padding: EdgeInsets.only(bottom: 10),
-          child: _Note(
-            title: 'In use now, not booked',
-            detail:
-                'Anyone may use the lab while it is free. A booking comes '
-                'first.',
-          ),
-        ),
-      for (final note in notes)
-        Padding(padding: const EdgeInsets.only(bottom: 10), child: Hint(note)),
+    final minute = LabTime.minuteOf(lab.labNow);
+    final isToday = LabTime.key(day) == LabTime.key(lab.labNow);
+    final notes = _dayNotes(lab, day, isToday: isToday);
+    final rows = [
+      ..._classRows(lab, day),
+      ..._bookingRows(lab, day),
+      ..._changedRows(lab, day),
+      ..._requestRows(lab, day),
+      ..._freeRows(lab, day),
     ];
     if (rows.isEmpty) {
       return [
-        ...top,
+        ...notes,
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 24),
           child: Text(
@@ -837,32 +817,248 @@ class _TimetableScreenState extends State<TimetableScreen> {
       ];
     }
     rows.sort((a, b) => a.start.compareTo(b.start));
+    Widget spaced(Widget child) =>
+        Padding(padding: const EdgeInsets.only(bottom: 10), child: child);
+    // Today, what is over folds away, so the rest of the day comes first.
+    final over = [
+      if (isToday)
+        for (final r in rows)
+          if (r.end <= minute) r,
+    ];
     return [
-      ...top,
+      ...notes,
+      if (over.isNotEmpty)
+        spaced(
+          Card(
+            margin: EdgeInsets.zero,
+            clipBehavior: Clip.antiAlias,
+            child: ExpansionTile(
+              shape: const Border(),
+              collapsedShape: const Border(),
+              leading: const Icon(Icons.history),
+              title: Text('Earlier today (${over.length})'),
+              childrenPadding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+              children: [for (final r in over) spaced(r.child)],
+            ),
+          ),
+        ),
       for (final row in rows)
-        Padding(padding: const EdgeInsets.only(bottom: 10), child: row.child),
+        if (!over.contains(row)) spaced(row.child),
     ];
   }
 
-  /// Late, held or let go, for a booking in the list.
-  String? _attendanceNote(LabState lab, Booking booking) {
-    if (lab.policy.cameLate(booking)) return 'Arrived late';
-    final at = lab.policy.releasedAt(booking);
-    if (at == null) return null;
-    if (lab.hasEnded(booking)) return 'Nobody came';
-    if (lab.now.isBefore(at)) {
-      final wall = LabTime.wall(at);
-      return 'Not arrived yet. Held until '
-          '${LabTime.clock(LabTime.minuteOf(wall))}';
+  /// What to know about the day before its rows: closed, no semester, in
+  /// use without a booking, or too early to book.
+  List<Widget> _dayNotes(LabState lab, DateTime day, {required bool isToday}) {
+    final ahead = lab.settings.bookAheadDays;
+    final outside = lab.semesterOn(day) == null;
+    final closed = lab.closedReason(day);
+    return [
+      if (closed != null)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: _Note(
+            title: closed,
+            detail: 'No classes and no bookings this day.',
+          ),
+        )
+      else if (outside)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: _Note(
+            title: 'No semester on this day',
+            detail: lab.semesters.isEmpty
+                ? 'No weekly classes until an administrator adds a semester.'
+                : 'No weekly classes. Bookings are still possible.',
+          ),
+        ),
+      if (isToday && lab.inUseUnbooked)
+        const Padding(
+          padding: EdgeInsets.only(bottom: 10),
+          child: _Note(
+            title: 'In use now, not booked',
+            detail:
+                'Anyone may use the lab while it is free. A booking comes '
+                'first.',
+          ),
+        ),
+      if (!lab.isAdmin && LabTime.day(day).isAfter(lab.lastBookableDay))
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Hint(
+            'Booking opens $ahead day${ahead == 1 ? '' : 's'} before the day.',
+          ),
+        ),
+    ];
+  }
+
+  bool _isNow(LabState lab, DateTime day, int start, int end) {
+    final minute = LabTime.minuteOf(lab.labNow);
+    return LabTime.key(day) == LabTime.key(lab.labNow) &&
+        start <= minute &&
+        minute < end;
+  }
+
+  Iterable<_DayRow> _classRows(LabState lab, DateTime day) sync* {
+    for (final entry in lab.classesOn(day)) {
+      final start = TimetableCsv.minutesOf(entry.startTime) ?? 0;
+      final end = TimetableCsv.minutesOf(entry.endTime) ?? 0;
+      yield (
+        start: start,
+        end: end,
+        child: ScheduleCard(
+          entry: entry,
+          isNow: _isNow(lab, day, start, end),
+          preparationMinutes: lab.settings.preparationMinutes,
+          onEdit: lab.isStaff ? () => _editClass(existing: entry) : null,
+          onDelete: lab.isStaff ? () => _deleteClass(entry) : null,
+          cancelReason: lab.cancelReason(day, entry),
+          onCancelDay: lab.canCancelClass(entry) && !_isPast(lab, day, end)
+              ? () => _cancelDay(day, entry)
+              : null,
+          onRestore: lab.canCancelClass(entry) && !_isPast(lab, day, end)
+              ? () => runAction(
+                  context,
+                  lab.restoreClass(day, entry),
+                  done: 'The class is back on.',
+                )
+              : null,
+        ),
+      );
     }
-    if (booking.byId == lab.me?.id) {
-      return 'Not arrived. It stays yours until someone books the rest';
+  }
+
+  Iterable<_DayRow> _bookingRows(LabState lab, DateTime day) sync* {
+    for (final booking in lab.bookingsOn(day)) {
+      yield (
+        start: booking.startMinute,
+        end: booking.endMinute,
+        child: _TimeRow(
+          start: booking.startMinute,
+          end: booking.endMinute,
+          kind: AgendaKind.booking,
+          isNow: _isNow(lab, day, booking.startMinute, booking.endMinute),
+          title: booking.purpose,
+          detail: 'Booked by ${booking.byName}',
+          action: lab.canCancel(booking)
+              ? IconButton(
+                  onPressed: () => _cancel(booking),
+                  icon: const Icon(Icons.close),
+                  tooltip: 'Cancel booking',
+                )
+              : null,
+        ),
+      );
     }
-    return lab.canTakeOver(booking)
-        ? 'Nobody came, so the rest can be booked'
-        : 'Not arrived';
+  }
+
+  /// The person's own bookings that somebody cancelled or gave away: a
+  /// booking never just disappears.
+  Iterable<_DayRow> _changedRows(LabState lab, DateTime day) sync* {
+    for (final record in lab.bookingRecords) {
+      final booking = record.booking;
+      if (booking.date != LabTime.key(day) || booking.byId != lab.me?.id) {
+        continue;
+      }
+      for (final change in record.changes) {
+        if (change.kind == ChangeKind.split) continue;
+        final what = change.kind == ChangeKind.moved
+            ? 'Given to ${change.toName} by ${change.byName}'
+            : 'Cancelled by ${change.byName}';
+        final reason = change.reason.isEmpty ? '' : ': ${change.reason}';
+        yield (
+          start: change.start,
+          end: change.end,
+          child: _TimeRow(
+            start: change.start,
+            end: change.end,
+            kind: AgendaKind.cancelled,
+            title: booking.purpose,
+            detail: '$what$reason.',
+          ),
+        );
+      }
+    }
+  }
+
+  /// Booking requests: their own for anyone, the open ones for an
+  /// administrator.
+  Iterable<_DayRow> _requestRows(LabState lab, DateTime day) sync* {
+    for (final request in lab.requestsOn(day)) {
+      final booking = request.booking;
+      final mine = booking.byId == lab.me?.id;
+      final waiting = request.isWaiting;
+      if (request.state == RequestState.approved) continue;
+      final open = lab.canApprove(request);
+      if (!mine) {
+        // One row for a whole line of people wanting the same time.
+        if (!lab.isAdmin || !open || lab.linePosition(request) > 1) continue;
+      }
+      final behind = lab.isAdmin ? lab.waitingBehind(request) : 0;
+      final asked = request.requestedAt;
+      final detail = [
+        if (!mine) booking.byName,
+        if (!waiting)
+          'Not approved'
+        else if (!open)
+          LabTime.moment(booking.date, booking.startMinute).isAfter(lab.now)
+              ? 'Not booked: the time was taken'
+              : 'Not answered in time, so not booked'
+        else ...[
+          if (asked != null) 'Asked ${LabTime.stamp(asked, lab.now)}',
+          if (!mine && behind > 0) '$behind waiting behind',
+        ],
+      ].join(' · ');
+      yield (
+        start: booking.startMinute,
+        end: booking.endMinute,
+        child: _TimeRow(
+          start: booking.startMinute,
+          end: booking.endMinute,
+          kind: waiting && open ? AgendaKind.request : AgendaKind.cancelled,
+          title: booking.purpose,
+          detail: detail,
+          action: lab.isAdmin && waiting
+              ? TextButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const BookingRequestsScreen(),
+                    ),
+                  ),
+                  child: const Text('Review'),
+                )
+              : null,
+        ),
+      );
+    }
+  }
+
+  Iterable<_DayRow> _freeRows(LabState lab, DateTime day) sync* {
+    for (final free in lab.freeTimesOn(day)) {
+      yield (
+        start: free.start,
+        end: free.end,
+        child: _TimeRow(
+          start: free.start,
+          end: free.end,
+          kind: AgendaKind.free,
+          title: 'Free to book',
+          action: Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: FilledButton.tonal(
+              onPressed: () => _book(day, free),
+              style: FilledButton.styleFrom(minimumSize: const Size(72, 44)),
+              child: const Text('Book'),
+            ),
+          ),
+        ),
+      );
+    }
   }
 }
+
+/// One line of the day list, with its times to sort by.
+typedef _DayRow = ({int start, int end, Widget child});
 
 /// Something to know that is neither booked nor bookable.
 class _Note extends StatelessWidget {
@@ -873,191 +1069,135 @@ class _Note extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: Theme.of(context).textTheme.titleSmall),
-            Hint(detail),
-          ],
-        ),
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.primary.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.info_outline, color: theme.colorScheme.primary),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(detail, style: AppTheme.label(context)),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
 }
 
-/// The whole week at once, so no day has to be scrolled to.
 /// A booking or a free time.
 class _TimeRow extends StatelessWidget {
   const _TimeRow({
     required this.start,
     required this.end,
+    required this.kind,
     required this.title,
     this.detail,
     this.action,
+    this.isNow = false,
   });
 
   final int start;
   final int end;
+  final AgendaKind kind;
   final String title;
   final String? detail;
   final Widget? action;
+  final bool isNow;
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: Theme.of(context).textTheme.titleSmall),
-                  Hint('${LabTime.clock(start)} to ${LabTime.clock(end)}'),
-                  if (detail case final text?) Hint(text),
-                ],
-              ),
+    final theme = Theme.of(context);
+    final faded = kind == AgendaKind.cancelled;
+    return AgendaRow(
+      start: start,
+      end: end,
+      kind: kind,
+      isNow: isNow,
+      trailing: action,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+              color: faded ? AppTheme.muted(context) : null,
+              decoration: faded ? TextDecoration.lineThrough : null,
             ),
-            ?action,
-          ],
-        ),
+          ),
+          if (detail case final text?)
+            Text(text, style: AppTheme.label(context)),
+        ],
       ),
     );
   }
 }
 
-/// Books part of one free time.
-class _BookingSheet extends StatefulWidget {
-  const _BookingSheet({required this.day, required this.range});
+/// One of the two big buttons on the Timetable file card.
+class _FileTile extends StatelessWidget {
+  const _FileTile({
+    required this.icon,
+    required this.title,
+    required this.detail,
+    required this.onTap,
+  });
 
-  final DateTime day;
-  final TimeRange range;
-
-  @override
-  State<_BookingSheet> createState() => _BookingSheetState();
-}
-
-class _BookingSheetState extends State<_BookingSheet> {
-  final _purpose = TextEditingController();
-  late int _start = startChoices(widget.range).first;
-  late int _end = endChoices(widget.range, _start).take(2).last;
-  String? _error;
-  bool _busy = false;
-
-  @override
-  void dispose() {
-    _purpose.dispose();
-    super.dispose();
-  }
-
-  Future<void> _book() async {
-    final lab = LabScope.of(context);
-    final navigator = Navigator.of(context);
-    final messenger = ScaffoldMessenger.of(context);
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    final asks = lab.needsApproval(widget.day, _start, _end);
-    final error = await lab.book(
-      day: widget.day,
-      start: _start,
-      end: _end,
-      purpose: _purpose.text,
-    );
-    if (!mounted) return;
-    if (error != null) {
-      setState(() {
-        _busy = false;
-        _error = error;
-      });
-      return;
-    }
-    navigator.pop();
-    showMessage(
-      messenger,
-      asks
-          ? 'Sent to an administrator. It is not booked until approved.'
-          : 'Booked. Cooling starts before it; lights when someone comes in.',
-    );
-  }
+  final IconData icon;
+  final String title, detail;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    final ends = endChoices(widget.range, _start);
-    final lab = LabScope.of(context);
-    final asks = lab.needsApproval(widget.day, _start, _end);
-    final limit = LabTime.hours(lab.settings.bookingLimitMinutes);
-    final me = lab.me;
-    final punished =
-        asks && me != null && lab.approvalNeededUntil(me.id) != null;
-    final why = punished
-        ? 'After ${BookingPolicy.noShowLimit} no-shows'
-        : 'Over your $limit for that day, so';
-
-    return SheetBody(
-      title: 'Book ${LabTime.date(widget.day)}',
-      children: [
-        DropdownButtonFormField<int>(
-          initialValue: _start,
-          isExpanded: true,
-          decoration: const InputDecoration(labelText: 'From'),
-          items: [
-            for (final m in startChoices(widget.range))
-              DropdownMenuItem(value: m, child: Text(LabTime.clock(m))),
-          ],
-          onChanged: (value) => setState(() {
-            _start = value ?? _start;
-            if (!endChoices(widget.range, _start).contains(_end)) {
-              _end = endChoices(widget.range, _start).first;
-            }
-          }),
-        ),
-        const SizedBox(height: 14),
-        DropdownButtonFormField<int>(
-          // Rebuilt when the start moves, since the choices change with it.
-          key: ValueKey(_start),
-          initialValue: _end,
-          isExpanded: true,
-          decoration: const InputDecoration(labelText: 'To'),
-          items: [
-            for (final m in ends)
-              DropdownMenuItem(value: m, child: Text(LabTime.clock(m))),
-          ],
-          onChanged: (value) => setState(() => _end = value ?? _end),
-        ),
-        const SizedBox(height: 14),
-        TextField(
-          controller: _purpose,
-          maxLength: 80,
-          decoration: const InputDecoration(
-            labelText: 'What for?',
-            hintText: 'e.g. FYP testing',
+    final theme = Theme.of(context);
+    final color = theme.colorScheme.primary;
+    return Material(
+      color: color.withValues(alpha: 0.07),
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+          child: Column(
+            children: [
+              Icon(
+                icon,
+                size: 30,
+                color: onTap == null ? theme.disabledColor : color,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                title,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              Text(
+                detail,
+                textAlign: TextAlign.center,
+                style: AppTheme.label(context),
+              ),
+            ],
           ),
         ),
-        if (asks)
-          Hint(
-            '$why an administrator must approve it. The time is not held. If '
-            'others ask too, whoever asked first goes first.',
-          ),
-        if (_error case final error?)
-          Hint(error, color: Theme.of(context).colorScheme.error),
-        const SizedBox(height: 12),
-        FilledButton(
-          onPressed: _busy ? null : _book,
-          child: Text(
-            _busy
-                ? 'Sending'
-                : asks
-                ? 'Ask for approval'
-                : 'Book',
-          ),
-        ),
-      ],
+      ),
     );
   }
 }

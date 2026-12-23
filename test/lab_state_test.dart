@@ -190,36 +190,133 @@ void main() {
       expect(lab.currentAlert, isNull);
     });
 
-    test('room check is refused while readings are high', () async {
+    test('there is nothing to close without an alarm', () async {
       final lab = exampleLab(
+        role: UserRole.technician,
         backend: backend,
-        status: exampleStatus(level: SafetyLevel.confirmed, eventId: 'evt-2'),
+        status: exampleStatus(level: SafetyLevel.suspected, eventId: 'evt-2'),
       );
       expect(await lab.checkRoom(CheckOutcome.test), isNotNull);
       expect(backend.writes, isEmpty);
     });
 
-    test('room check names the event, the reason and the person', () async {
+    // Supervisor's review, 2026-12-19: no waiting for the gas to fall.
+    test(
+      'a technician closes while the gas is still high: what, how, who',
+      () async {
+        final lab = exampleLab(
+          role: UserRole.technician,
+          backend: backend,
+          status: exampleStatus(
+            level: SafetyLevel.confirmed,
+            canCheck: true,
+            eventId: 'evt-2',
+          ),
+        );
+        expect(await lab.checkRoom(CheckOutcome.falseAlarm), isNull);
+        final (what, value) = backend.writes.single;
+        expect(what, 'command:roomCheck');
+        final fields = value! as Map<String, Object?>;
+        expect(fields['eventId'], 'evt-2');
+        expect(fields['outcome'], 'false');
+        expect(fields.containsKey('how'), isFalse); // no longer asked
+        expect(fields['byName'], 'Example Technician');
+      },
+    );
+
+    test('a technician raises a Medium alarm to High', () async {
       final lab = exampleLab(
         role: UserRole.technician,
         backend: backend,
         status: exampleStatus(
-          level: SafetyLevel.clear,
+          level: SafetyLevel.confirmed,
+          gas: GasLevel.medium,
           canCheck: true,
+          canRaise: true,
           eventId: 'evt-2',
         ),
       );
-      expect(await lab.checkRoom(CheckOutcome.falseAlarm), isNull);
+      expect(await lab.raiseHigh(), isNull);
       final (what, value) = backend.writes.single;
-      expect(what, 'command:roomCheck');
+      expect(what, 'command:raiseHigh');
       final fields = value! as Map<String, Object?>;
       expect(fields['eventId'], 'evt-2');
-      expect(fields['outcome'], 'false');
+      expect(fields.containsKey('how'), isFalse);
       expect(fields['byName'], 'Example Technician');
     });
 
-    test('only the first person takes an alarm', () async {
-      final lab = exampleLab(backend: backend);
+    test('High already: nothing to raise', () async {
+      final lab = exampleLab(
+        role: UserRole.technician,
+        backend: backend,
+        status: exampleStatus(level: SafetyLevel.confirmed, eventId: 'evt-2'),
+      );
+      expect(await lab.raiseHigh(), isNotNull);
+      expect(backend.writes, isEmpty);
+    });
+
+    test('Low is shown and nobody is told', () {
+      final lab = exampleLab(
+        status: exampleStatus(level: SafetyLevel.suspected),
+      );
+      expect(lab.safety!.gas, GasLevel.low);
+      expect(lab.safety!.isAlarm, isFalse);
+      final item = lab.attention.firstWhere(
+        (a) => a.kind == AttentionKind.suspected,
+      );
+      expect(item.title, 'Gas: Low');
+    });
+
+    test(
+      'closed while still high is no alarm: Home is yellow and says who',
+      () {
+        final lab = exampleLab(
+          status: exampleStatus(
+            level: SafetyLevel.paused,
+            pausedBy: 'Tom Tech',
+          ),
+        );
+        expect(lab.safety!.isAlarm, isFalse);
+        expect(lab.look, HomeLook.attention);
+        final item = lab.attention.firstWhere(
+          (a) => a.kind == AttentionKind.paused,
+        );
+        expect(item.title, 'Alarm closed by Tom Tech, still watching');
+        expect(item.detail, contains('normal again'));
+      },
+    );
+
+    test('the board says the level, and who closed it', () {
+      final status = LabStatus.fromMap({
+        'schema': 2,
+        'safety': {
+          'state': 'confirmed',
+          'level': 'medium',
+          'canCheck': true,
+          'canRaise': true,
+        },
+      }, toDate: (v) => v is DateTime ? v : null);
+      expect(status.safety!.gas, GasLevel.medium);
+      expect(status.safety!.canRaise, isTrue);
+      expect(status.safety!.isHigh, isFalse);
+      final watching = LabStatus.fromMap({
+        'schema': 2,
+        'safety': {'state': 'paused', 'level': 'none', 'pausedBy': 'Tom Tech'},
+      }, toDate: (v) => v is DateTime ? v : null);
+      expect(watching.safety!.level, SafetyLevel.paused);
+      expect(watching.safety!.pausedBy, 'Tom Tech');
+    });
+
+    test('a board from before the levels: every alarm counts as High', () {
+      final status = LabStatus.fromMap({
+        'schema': 2,
+        'safety': {'state': 'confirmed'},
+      }, toDate: (v) => v is DateTime ? v : null);
+      expect(status.safety!.gas, GasLevel.high);
+    });
+
+    test('only the first technician takes an alarm', () async {
+      final lab = exampleLab(role: UserRole.technician, backend: backend);
       expect(
         await lab.acknowledge(exampleAlert(acknowledged: true)),
         isNotNull,
@@ -329,9 +426,22 @@ void main() {
         await check('switch', lab.switchSlot(1, on: false), staff);
         await check('automatic', lab.setSlotAutomatic(1), staff);
         await check('all automatic', lab.setAllAutomatic(), staff);
-        await check('room check', lab.checkRoom(CheckOutcome.real), staff);
-        await check('acknowledge', lab.acknowledge(exampleAlert()), staff);
-        await check('report', lab.saveReport(exampleAlert(), 'ok'), staff);
+        // Only a technician answers an alarm.
+        await check(
+          'room check',
+          lab.checkRoom(CheckOutcome.real),
+          role == UserRole.technician,
+        );
+        await check(
+          'acknowledge',
+          lab.acknowledge(exampleAlert()),
+          role == UserRole.technician,
+        );
+        await check(
+          'report',
+          lab.saveReport(exampleAlert(), 'ok'),
+          role != UserRole.student,
+        );
         await check('timetable', lab.removeClass(0, 'class-1'), staff);
         await check(
           'fixed',
@@ -345,7 +455,22 @@ void main() {
               createdAt: exampleNow,
             ),
           ),
-          staff,
+          // Technicians repair; lecturers and students only report.
+          admin || role == UserRole.technician,
+        );
+        await check(
+          'delete a record',
+          lab.deleteProblem(
+            HealthItem(
+              id: 'h',
+              fromBoard: true,
+              location: 'Front light',
+              note: 'wrong',
+              open: true,
+              createdAt: exampleNow,
+            ),
+          ),
+          admin,
         );
         await check('demo', lab.setDemo(on: true), admin);
         await check('settings', lab.saveSettings(lab.settings), admin);
@@ -361,6 +486,8 @@ void main() {
           lab.saveUser(person(UserRole.student).copyWith(name: 'New')),
           admin,
         );
+        // One booking at a time: the example one is let go first.
+        lab.applyBookings(const []);
         await check(
           'book',
           lab.book(

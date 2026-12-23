@@ -3,72 +3,74 @@ import 'dart:typed_data';
 
 import 'package:excel/excel.dart';
 
-import '../data/daily_insight_store.dart';
-import 'history_buckets.dart';
+import '../models/device_reading.dart';
+import 'history_slots.dart';
 
-/// History as files: a table of the chosen range (one row per bar), and the
-/// saved daily notes. CSV opens anywhere; Excel keeps numbers as numbers.
+/// History as files: a table of the hours shown (a row a minute) or of one
+/// minute (a row a second), and the saved daily notes. CSV opens anywhere; Excel keeps numbers as numbers.
 class HistoryExport {
   const HistoryExport._();
 
   static const readingsHeader = [
     'Time',
     'Temperature (C)',
+    'Highest temperature (C)',
     'Humidity (%)',
-    'Light (lux)',
-    'Smoke (mV)',
-    'Someone in (min)',
-    'Minutes recorded',
+    'Gas (mV)',
+    'Highest gas (mV)',
+    'Someone in',
+    'Demo mode',
   ];
 
-  static const notesHeader = [
-    'Date',
-    'Classes',
-    'Bookings',
-    'Alarms the day before',
-    'No-shows the day before',
-    'Problems open',
-    'Board online the day before (min)',
-    'Note',
+  /// One row per record, with its second.
+  static List<List<Object?>> readingsRows(List<DeviceReading> readings) => [
+    for (final r in readings)
+      [
+        clockOf(secondOf(r), seconds: true),
+        _one(r.temperatureC),
+        _one(r.hottestC),
+        _one(r.humidityPercent),
+        r.smokeMilliVolts,
+        r.highestGasMv,
+        r.radarPresent || r.pirMotion ? 'Yes' : 'No',
+        r.demo ? 'Yes' : 'No',
+      ],
   ];
 
-  /// One row per bar; an hour without records keeps its row, empty.
-  static List<List<Object?>> readingsRows(List<HistoryBucket> buckets) {
-    double? average(Iterable<double?> values) {
-      final v = [for (final x in values) ?x];
-      if (v.isEmpty) return null;
-      return double.parse(
-        (v.reduce((a, b) => a + b) / v.length).toStringAsFixed(1),
-      );
-    }
+  static const secondsHeader = [
+    'Time',
+    'Temperature (C)',
+    'Humidity (%)',
+    'Gas (mV)',
+    'Someone in',
+  ];
 
+  /// One row a second, for the minute that starts at [from].
+  static List<List<Object?>> secondsRows(
+    List<DeviceReading> readings,
+    int from,
+  ) {
+    final slots = [
+      for (final m in HistoryMetric.values)
+        slotsOf(samplesOf(readings, m), m, HistoryLevel.minute, from),
+    ];
     return [
-      for (final b in buckets)
+      for (var i = 0; i < 60; i++)
         [
-          b.label,
-          average(b.records.map((r) => r.temperatureC)),
-          average(b.records.map((r) => r.humidityPercent)),
-          average(b.records.map((r) => r.lightLux)),
-          average(b.records.map((r) => r.smokeMilliVolts.toDouble())),
-          b.records.where((r) => r.radarPresent || r.pirMotion).length,
-          b.records.length,
+          clockOf(from + i, seconds: true),
+          _one(slots[0][i].value),
+          _one(slots[1][i].value),
+          slots[2][i].value?.round(),
+          switch (slots[3][i].value) {
+            null => null,
+            final v => v > 0 ? 'Yes' : 'No',
+          },
         ],
     ];
   }
 
-  static List<List<Object?>> notesRows(List<DailyInsight> notes) => [
-    for (final n in notes)
-      [
-        n.day,
-        n.stats['classesToday'],
-        n.stats['bookingsToday'],
-        n.stats['alarmsYesterday'],
-        n.stats['noShowsYesterday'],
-        n.stats['openProblems'],
-        n.stats['minutesOnlineYesterday'],
-        n.text,
-      ],
-  ];
+  static double? _one(double? v) =>
+      v == null ? null : double.parse(v.toStringAsFixed(1));
 
   static Uint8List csv(List<String> header, List<List<Object?>> rows) {
     String cell(Object? v) {

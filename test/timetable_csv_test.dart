@@ -17,11 +17,12 @@ void main() {
       expect(result.count, 3);
       final monday = result.schedule[0]!.single;
       expect(monday.subject, 'Embedded Systems');
-      expect(monday.timeRange, '9:00 AM - 11:00 AM');
+      expect((monday.startTime, monday.endTime), ('9:00 AM', '11:00 AM'));
       expect(monday.group, 'ES-3A');
       expect(monday.enrolled, 30);
       expect(monday.room, 'Lab B-03');
-      expect(result.schedule[2]!.single.timeRange, '2:30 PM - 5:00 PM');
+      expect(result.schedule[2]!.single.endTime, '5:00 PM');
+      expect(result.schedule[2]!.single.startTime, '2:30 PM');
       expect(result.schedule[2]!.single.group, isNull);
       expect(result.schedule[4]!.single.subject, 'Databases');
     });
@@ -73,7 +74,7 @@ void main() {
 
       final back = TimetableCsv.parse(csv, room: 'Lab').schedule[3]!.single;
       expect(back.subject, entry.subject);
-      expect(back.timeRange, entry.timeRange);
+      expect((back.startTime, back.endTime), (entry.startTime, entry.endTime));
       expect(back.enrolled, 20);
     });
   });

@@ -9,32 +9,37 @@
 
 namespace lab {
 
-enum class Problem : uint8_t { TemperatureSilent, LightSilent, SmokeFault, SmokeHigh, SmokeStuck };
-const int kProblems = 5;
+enum class Problem : uint8_t {
+  TemperatureSilent,
+  SmokeFault,
+  SmokeHigh,
+  SmokeStuck,
+};
+const int kProblems = 4;
 
 const uint32_t kSilentMs = 120000;
 const uint32_t kDriftMs = 1800000;
 const uint32_t kStuckMs = 1800000;
-// Clean air reads 500-600 mV here. A broken lower divider leg doubles that.
-const int kDriftMv = 800;
+// This close under the Low level for half an hour, clean air is about to show
+// as gas: Low is set too tight, or the sensor has wandered off.
+const int kDriftBelowLowMv = 50;
 
 inline const char *problemKey(int p) {
-  static const char *const keys[kProblems] = {"dht", "lux", "mq2-fault", "mq2-high", "mq2-stuck"};
+  static const char *const keys[kProblems] = {"dht", "mq2-fault", "mq2-high", "mq2-stuck"};
   return keys[p];
 }
 
 inline const char *problemSensor(int p) {
-  static const char *const names[kProblems] = {"DHT11", "BH1750", "MQ-2", "MQ-2", "MQ-2"};
+  static const char *const names[kProblems] = {"DHT11", "MQ-2", "MQ-2", "MQ-2"};
   return names[p];
 }
 
 inline const char *problemNote(int p) {
   static const char *const notes[kProblems] = {
       "The temperature sensor has not answered for 2 minutes.",
-      "The light sensor has not answered for 2 minutes.",
-      "The smoke sensor is out of range, so smoke cannot be detected.",
-      "The smoke sensor has read high for 30 minutes with no alarm. Check its divider wiring.",
-      "The smoke sensor has not changed at all for 30 minutes. Check its wiring.",
+      "The gas sensor is out of range, so gas cannot be detected.",
+      "The gas sensor has read almost Low for 30 minutes. Raise Low in Thresholds, or check its wiring.",
+      "The gas sensor has not changed at all for 30 minutes. Check its wiring.",
   };
   return notes[p];
 }
@@ -43,10 +48,9 @@ inline const char *problemNote(int p) {
 inline const char *problemDemoNote(int p) {
   static const char *const notes[kProblems] = {
       "The temperature sensor stopped answering.",
-      "The light sensor stopped answering.",
-      "The smoke sensor is out of range, so smoke cannot be detected.",
-      "The smoke sensor reads high with no alarm. Check its divider wiring.",
-      "The smoke sensor has not changed at all. Check its wiring.",
+      "The gas sensor is out of range, so gas cannot be detected.",
+      "The gas sensor reads almost Low. Raise Low in Thresholds, or check its wiring.",
+      "The gas sensor has not changed at all. Check its wiring.",
   };
   return notes[p];
 }
@@ -58,17 +62,17 @@ class Monitor {
   // One bit for each problem that has just begun. [silentMs] is how long a
   // sensor may stay quiet: shorter in demo mode, so a pulled wire shows
   // within the demonstration.
-  uint8_t update(uint32_t now, float tempC, float lux, int mv, const Safety &safety,
+  uint8_t update(uint32_t now, float tempC, int mv, const Safety &safety,
                  uint32_t silentMs = kSilentMs) {
     const bool calm = !safety.warmingUp() && !safety.fault() && safety.state() == SafetyState::Normal;
     const bool same = mv == lastMv_;
     lastMv_ = mv;
     bool found[kProblems];
+    // In the order of Problem.
     found[0] = holds_[0].update(now, isnan(tempC), silentMs);
-    found[1] = holds_[1].update(now, lux < 0, silentMs);
-    found[2] = safety.fault();
-    found[3] = holds_[3].update(now, calm && mv >= kDriftMv, kDriftMs);
-    found[4] = holds_[4].update(now, calm && same, kStuckMs);
+    found[1] = safety.fault();
+    found[2] = holds_[2].update(now, calm && mv > safety.lowMv() - kDriftBelowLowMv, kDriftMs);
+    found[3] = holds_[3].update(now, calm && same, kStuckMs);
     uint8_t seen = 0;
     for (int i = 0; i < kProblems; i++) {
       if (found[i]) seen |= 1 << i;

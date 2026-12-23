@@ -1,4 +1,4 @@
-// Smart Lab board (spec v2.1).
+// Laboratory System board (spec v2.1).
 //
 //   controller  core 0, high priority  sensors, safety, automation, outputs
 //   panel       core 1                 OLED and light sensor
@@ -23,7 +23,7 @@ void setup() {
   panelBegin();
   cloudBegin();
   cameraBegin();  // after Wi-Fi: the live-view server needs the network stack
-  Serial.println("Smart Lab board started");
+  Serial.println("Laboratory System board started");
 }
 
 void loop() {
