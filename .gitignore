@@ -53,3 +53,8 @@ android/app/google-services.json
 
 # Keys given at build time (--dart-define-from-file); see app_secrets.example.json
 app_secrets.json
+
+# Tools of the code editor, not part of the system
+.claude/
+.vscode/
+.impeccable/
