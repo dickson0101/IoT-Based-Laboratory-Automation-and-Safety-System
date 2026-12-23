@@ -6,38 +6,65 @@ ESP32-S3 board that monitor and automate one university teaching laboratory.
 The board decides every alarm and every output, with or without internet. The
 app shows what the board reports, sends requests, and handles alarms.
 
-> **Status:** version 2.1 is written and tested on a computer (automated tests
-> with stand-ins for the sensors and the database). It has not yet been
-> verified on the board, on a phone, or against the real database.
+This repository holds both parts: the app in `lib/` and the program of the
+ESP32-S3 board in `firmware/`.
 
 ## What it does
 
 | Area | What it does |
 |---|---|
-| **Home** | Safe, needs a look, or danger; now and next; devices; readings |
-| **Alarms** | Possible, confirmed, recovered, then a room check with a reason |
-| **Schedule** | Weekly classes, CSV import and export, import from a photo (checked before saving), bookings of free times (over a daily limit an administrator approves; late, no-show, cancelling and urgent handover to a lecturer) |
-| **Equipment health** | Problems found by the board or reported by people |
-| **Settings** | People and roles, devices, waiting times, history and reports, demo mode |
+| **Home** | Shows if the lab is safe, the live sensor readings, and the lights and cooling |
+| **Camera** | Photo of the room, and live view on the lab Wi-Fi |
+| **Alerts** | Gas and heat alarms, who handled them, and a report for each one |
+| **Schedule** | Weekly classes, bookings of free times, import from a photo, Excel or CSV, and export |
+| **Equipment health** | Problems found by the board or reported by people, until they are repaired |
+| **Settings** | People and roles, semesters, closed days, devices, alarm levels, notifications, history and reports, demo mode |
 
-Automation, first match wins: safety, manual, nobody came, class or booking,
-someone is in, the room is empty. Before a class only the cooling starts
-early; lights wait for someone to come in.
+### Hardware
 
-**Roles:** Administrator, Staff (lecturers and lab staff), Student. Only an
-administrator creates profiles and operates the lab (devices, alarms,
-timetable, semesters); Staff see everything and book; students see the lab
-but not the camera or alerts. Everyone but an administrator has one booking
-at a time. When an administrator cancels a booking, the board emails and
-WhatsApps that person, and the app tells them once.
+ESP32-S3 with camera, DHT11 (temperature and humidity), MQ-2 (gas and smoke),
+LD2410C radar (people in the room), an OLED screen, four buttons, three
+lights, and a relay with a fan that stands in for the air conditioner.
 
-**Semesters:** each semester has its own dates and its own weekly classes;
-the day decides which semester's classes count, on the board too.
+### Gas and heat alarms
 
-## Not built yet
+| Level | When | What happens |
+|---|---|---|
+| **Low** | Gas above the Low level for 5 seconds | Shown in the app |
+| **Medium** | Gas above the Medium level for 5 seconds | Technicians are told in the app |
+| **High** | Gas above the High level for 30 seconds, the room is too hot, a technician raises it, or a Medium is left for 10 minutes | Everybody is told in the app, and the chosen people by email and WhatsApp |
 
-The AI smoke check (A1), the lamp self-check and learned anomaly detection
-(A4). Radar zones were left out (future work).
+Low and Medium close by themselves when the air is normal again. High stays
+until a technician closes it. An administrator sets the High level; Medium is
+300 mV below it and Low is 500 mV below it.
+
+### Automatic lights and cooling
+
+The first rule that fits decides: safety, a person's own choice, a class or
+booking nobody came to, a class or booking, someone in the room, an empty room.
+
+- Cooling runs only for classes and bookings, and starts shortly before them.
+- Lights wait until someone comes in.
+- When the room stays empty for the waiting time (15 minutes unless it is
+  changed), the lights and cooling go off, also during a class.
+
+### Roles
+
+| Role | What this person can do |
+|---|---|
+| **Administrator** | Manages devices, classes, bookings, people and settings |
+| **Technician** | Handles alarms and repairs equipment; sees the lab and camera |
+| **Lecturer** | Sees the lab and camera, books it, reports problems, cancels their own classes |
+| **Student** | Sees the lab, books it and reports problems |
+
+### AI
+
+AI (Groq) helps to read a timetable, a name list or closed days from a photo,
+to draft the report of an alarm, and to suggest alarm levels from past
+readings. For a photo, the phone reads the text
+offline (Google ML Kit) and sends only that text to Groq. The picture stays on
+the phone. People check and can change the result before it is saved. The board
+decides every alarm without AI.
 
 ## Getting started
 
@@ -47,8 +74,8 @@ flutter test
 flutter run
 ```
 
-The app needs a Firebase account with a profile in `users/{uid}`. A layout
-preview without Firebase, on clearly separate example data:
+The app needs a Firebase project and an account with a profile in
+`users/{uid}`. To see the pages without Firebase, on example data:
 
 ```bash
 flutter run -d chrome -t tool/preview_main.dart
@@ -56,52 +83,63 @@ flutter run -d chrome -t tool/preview_main.dart
 
 ## On a new computer
 
-Three files are not in the repository, on purpose:
+These files hold keys or passwords, so they are not in the repository:
 
-- `lib/firebase_options.dart`: run `flutterfire configure` and choose the
-  project.
+- `lib/firebase_options.dart` and `android/app/google-services.json`: run
+  `flutterfire configure` and choose the project.
 - `firmware/include/secrets.h`: copy `firmware/include/secrets.example.h` and
-  fill it in. Never commit it.
-- `app_secrets.json`: copy `app_secrets.example.json` and put in a Groq key
-  made only for this app (console.groq.com). Import from photo needs it;
-  without it the app says photo import is not set up. Build with
-  `flutter build apk --dart-define-from-file=app_secrets.json`. The key ends
-  up inside the APK, so keep it on the free plan and replace it if it leaks.
+  fill in the Wi-Fi, Firebase and notification settings.
+- `app_secrets.json`: copy `app_secrets.example.json` and put in a Groq key.
+  Without it, the app works but the AI parts are off.
 
-AI with Groq (`openai/gpt-oss-120b`): import a timetable from a photo (A6),
-"Draft with AI" on a checked alarm's report (A2), and closed days from a
-photo. The program works out every time and number; AI only puts them into
-words, and people see and can change what it wrote.
+Build the Android app:
 
-Import from photo: the phone reads the text (Google ML Kit, offline), and
-only that text goes to Groq, which arranges it into classes. The picture
-itself never leaves the phone. It works in the Android app, not on the web.
+```bash
+flutter build apk --dart-define-from-file=app_secrets.json
+```
 
-The board's program is in `firmware/` (PlatformIO, board
-`freenove_esp32_s3_wroom`). Open that folder in VS Code to build and upload
-it, or run `pio run` and `pio run -t upload` inside it. Its tests run on Windows with Visual Studio:
-`firmware\test\native\run_tests.bat`, after one `pio run` has downloaded
-the libraries.
+The Groq key ends up inside the APK, so use a key made only for this app.
 
-The database rules have their own tests in `rules-test/`, run on the
-Firestore emulator (project `demo-laboratory`, never the real database). They
-need Node and Java 21: `cd rules-test`, `npm install` once, then `npm test`.
+## The board
+
+The program is in `firmware/` (PlatformIO, board `freenove_esp32_s3_wroom`).
+Open that folder in VS Code, or run these commands inside it:
+
+```bash
+pio run
+pio run -t upload
+```
+
+## Tests
+
+| Tests | How to run them |
+|---|---|
+| App | `flutter test` |
+| Board rules, on Windows with Visual Studio | `firmware\test\native\run_tests.bat`, after one `pio run` |
+| Database rules, with Node and Java 21 | `cd rules-test`, `npm install` once, then `npm test` |
 
 ## Structure
 
 ```
 lib/
   models/     What the board reports and what the database holds
-  data/       The only code that talks to Firebase
+  data/       The code that talks to Firebase and other services
+  logic/      Rules and calculations, without screens
   state/      What every screen reads
-  screens/    Home, Schedule, Settings and their pages
-  widgets/    Shared parts
+  screens/    The pages
+  widgets/    Shared parts of the pages
+  theme/      Colours and text styles
 test/         Unit, widget and layout tests
-firmware/     The ESP32-S3 board
-rules-test/   firestore.rules on the emulator
+firmware/     The program of the ESP32-S3 board
+rules-test/   Tests of the database rules
 docs/data-contract.md   What the board and the app exchange
 firestore.rules         Who may read and write what
 ```
 
 `firestore.rules`, the board's program and the app change together: see
 `docs/data-contract.md`.
+
+## Future work
+
+Radar zones, an AI check of the camera photo for smoke, and a check that each
+light really came on.
