@@ -37,7 +37,7 @@ class _MainShellState extends State<MainShell> {
   void initState() {
     super.initState();
     // Lets "offline" and "no answer" appear without a new upload.
-    _tick = Timer.periodic(const Duration(seconds: 5), (_) => _state?.tick());
+    _tick = Timer.periodic(const Duration(seconds: 2), (_) => _state?.tick());
   }
 
   @override

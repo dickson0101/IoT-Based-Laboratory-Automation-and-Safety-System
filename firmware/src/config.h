@@ -73,18 +73,17 @@ const uint32_t TOKEN_LIFETIME_MS = 50UL * 60 * 1000;
 const int32_t COMMAND_MAX_AGE_S = 120;
 
 // Demo mode: every 15-minute wait of automation (empty room, nobody came,
-// back to automatic after a press) becomes 5 seconds, and demo mode switches
-// itself off. Safety has one shortcut: strong gas is High after 5 seconds, not
+// back to automatic after a press) becomes 5 seconds. It stays on until an
+// administrator stops it or the board restarts. Safety has one shortcut: strong gas is High after 5 seconds, not
 // 30. The levels themselves stay the same.
 const uint32_t DEMO_HIGH_MS = 5000;
 const uint32_t DEMO_WAIT_S = 5;
 const uint32_t DEMO_VACANCY_S = 5;
-const uint32_t DEMO_LASTS_S = 10 * 60;
 // While demo mode is on the board reports and looks for requests every
 // second, and checks sensor health every few seconds. Only then: all day it
 // would use up the free daily Firestore quota (20,000 writes) in about five
-// hours, after which not even an alarm could be uploaded. Demo mode ends by
-// itself after DEMO_LASTS_S.
+// hours, after which not even an alarm could be uploaded. So demo mode must be
+// stopped after the demonstration.
 const uint32_t DEMO_EVERY_MS = 1000;
 const uint32_t DEMO_HEALTH_EVERY_MS = 1000;
 // In demo mode a sensor that stays quiet this long is reported in Equipment

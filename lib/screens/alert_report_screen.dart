@@ -171,7 +171,7 @@ class _AlertReportScreenState extends State<AlertReportScreen> {
       null => (
         over ? const Color(0xFF5B6B7C) : const Color(0xFFB26A00),
         over ? Icons.check_circle_outline : Icons.warning_amber_rounded,
-        event.stage.label,
+        event.stageLabel,
       ),
     };
     final handledAt = event.acknowledgedAt;
@@ -205,7 +205,7 @@ class _AlertReportScreenState extends State<AlertReportScreen> {
           },
         )
       else
-        ('Now', event.stage.label, null),
+        ('Now', event.stageLabel, null),
     ];
 
     return Scaffold(
@@ -468,12 +468,7 @@ class _Sent extends StatelessWidget {
 /// The readings nearest to when the alarm began: the alert keeps smoke and
 /// temperature, the minute records add the rest.
 class _Readings {
-  const _Readings({
-    this.tempC,
-    this.humidity,
-    this.smokeMv,
-    this.someone,
-  });
+  const _Readings({this.tempC, this.humidity, this.smokeMv, this.someone});
 
   final double? tempC, humidity;
   final int? smokeMv;

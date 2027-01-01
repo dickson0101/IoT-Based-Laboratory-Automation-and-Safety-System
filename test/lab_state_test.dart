@@ -51,6 +51,35 @@ void main() {
       expect(lab.attention.first.kind, AttentionKind.offline);
     });
 
+    test('in demo mode offline after 20 seconds, but not during an alarm', () {
+      var now = exampleNow;
+      final lab = exampleLab(
+        clock: () => now,
+        status: exampleStatus(
+          at: exampleNow,
+          demo: const DemoStatus(active: true),
+        ),
+      );
+      now = exampleNow.add(const Duration(seconds: 20));
+      expect(lab.online, isTrue);
+      now = exampleNow.add(const Duration(seconds: 21));
+      expect(lab.online, isFalse);
+      expect(lab.attention.first.kind, AttentionKind.offline);
+
+      final alarm = exampleLab(
+        clock: () => now,
+        status: exampleStatus(
+          at: exampleNow,
+          level: SafetyLevel.confirmed,
+          demo: const DemoStatus(active: true),
+        ),
+      );
+      now = exampleNow.add(const Duration(seconds: 59));
+      expect(alarm.online, isTrue);
+      now = exampleNow.add(const Duration(seconds: 61));
+      expect(alarm.online, isFalse);
+    });
+
     test('a stale alarm is not a current one, but is not safe either', () {
       final lab = exampleLab(
         status: exampleStatus(

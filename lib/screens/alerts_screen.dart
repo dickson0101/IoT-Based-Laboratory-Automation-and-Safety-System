@@ -406,12 +406,13 @@ class _EarlierRow extends StatelessWidget {
     final lab = LabScope.of(context);
     final muted = AppTheme.muted(context);
     final icon = switch (alert.category) {
+      _ when alert.isOffline => Icons.cloud_off,
       AlertCategory.safety => Icons.local_fire_department_outlined,
       AlertCategory.temperature => Icons.thermostat,
       AlertCategory.connectivity => Icons.sensors_off_outlined,
     };
     final parts = [
-      alert.stage.label,
+      alert.stageLabel,
       LabTime.stamp(alert.occurredAt, lab.now),
       // What the technician decided, so the list says more than "closed".
       ?switch (alert.outcome) {

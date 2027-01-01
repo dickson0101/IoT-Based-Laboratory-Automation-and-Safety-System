@@ -565,7 +565,7 @@ void main() {
       final smoke = tester.widget<Slider>(find.byType(Slider).at(2));
       expect((smoke.min, smoke.max), (900, 4000));
       final heat = tester.widget<Slider>(find.byType(Slider).at(3));
-      expect((heat.min, heat.max), (35, 50));
+      expect((heat.min, heat.max), (30, 50));
       await tapText(tester, 'Save changes');
       final saved = backend.writes.last.$2! as LabSettings;
       expect((saved.smokeAlarmMv, saved.heatAlarmC), (1200, 45));

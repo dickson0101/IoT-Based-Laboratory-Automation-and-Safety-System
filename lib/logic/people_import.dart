@@ -58,6 +58,10 @@ class PeopleImport {
       'Dr. Lim,lim@example.edu.my,lecturer,\n'
       'Encik Faizal,faizal@example.edu.my,technician,60198765432\n';
 
+  /// The same, for Excel.
+  static List<List<String>> templateRows() =>
+      splitCsv(template()).skip(1).toList();
+
   static UserRole roleFrom(String text) {
     final t = text.trim().toLowerCase();
     if (t.startsWith('admin')) return UserRole.administrator;

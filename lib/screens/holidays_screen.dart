@@ -11,11 +11,47 @@ import 'holiday_import_screen.dart';
 /// Public holidays and other days the lab is closed: no classes run (the
 /// board starts no cooling) and nobody can book. Administrators manage
 /// them; everybody sees them on Schedule.
-class HolidaysScreen extends StatelessWidget {
+class HolidaysScreen extends StatefulWidget {
   const HolidaysScreen({super.key});
 
   static Future<void> open(BuildContext context) => Navigator.of(context)
       .push(MaterialPageRoute<void>(builder: (_) => const HolidaysScreen()));
+
+  @override
+  State<HolidaysScreen> createState() => _HolidaysScreenState();
+}
+
+class _HolidaysScreenState extends State<HolidaysScreen> {
+  /// Ids ticked to delete together. Holding one down starts it.
+  final _ticked = <String>{};
+  bool _busy = false;
+
+  void _tick(Holiday h) => setState(() {
+    if (!_ticked.remove(h.id)) _ticked.add(h.id);
+  });
+
+  Future<void> _delete(LabState lab, List<Holiday> picked) async {
+    final n = picked.length;
+    final yes = await confirmAction(
+      context,
+      title: n == 1 ? 'Delete ${picked.first.name}?' : 'Delete $n closed days?',
+      message:
+          'The lab opens again on ${n == 1 ? picked.first.dates : 'those days'}.',
+      action: 'Delete',
+    );
+    if (!yes || !mounted) return;
+    setState(() => _busy = true);
+    final ok = await runAction(
+      context,
+      lab.removeHolidays(picked),
+      done: 'Deleted $n.',
+    );
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      if (ok) _ticked.clear();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -28,11 +64,50 @@ class HolidaysScreen extends StatelessWidget {
     final past = [
       for (final h in lab.holidays.reversed)
         if (h.to.compareTo(today) < 0) h,
+    ].take(10).toList();
+    final shown = [...coming, ...past];
+    final picked = [
+      for (final h in shown)
+        if (_ticked.contains(h.id)) h,
     ];
+    final choosing = picked.isNotEmpty;
 
-    return Scaffold(
-      appBar: AppBar(title: const Text('Holidays and closed days')),
-      floatingActionButton: lab.isAdmin
+    Widget tile(Holiday h, {bool past = false}) => _HolidayTile(
+      holiday: h,
+      past: past,
+      ticked: choosing ? _ticked.contains(h.id) : null,
+      onTap: choosing && !_busy ? () => _tick(h) : null,
+      onLongPress: lab.isAdmin && !_busy ? () => _tick(h) : null,
+    );
+
+    final page = Scaffold(
+      appBar: choosing
+          ? AppBar(
+              leading: IconButton(
+                onPressed: _busy ? null : () => setState(_ticked.clear),
+                icon: const Icon(Icons.close),
+                tooltip: 'Stop choosing',
+              ),
+              title: Text('${picked.length} chosen'),
+              actions: [
+                IconButton(
+                  onPressed: _busy
+                      ? null
+                      : () => setState(
+                          () => _ticked.addAll([for (final h in shown) h.id]),
+                        ),
+                  icon: const Icon(Icons.select_all),
+                  tooltip: 'Choose all',
+                ),
+                IconButton(
+                  onPressed: _busy ? null : () => _delete(lab, picked),
+                  icon: const Icon(Icons.delete_outline),
+                  tooltip: 'Delete chosen',
+                ),
+              ],
+            )
+          : AppBar(title: const Text('Holidays and closed days')),
+      floatingActionButton: lab.isAdmin && !choosing
           ? FloatingActionButton.extended(
               onPressed: () => showAddClosedDays(
                 context,
@@ -51,6 +126,10 @@ class HolidaysScreen extends StatelessWidget {
               'On these days no classes run, the board starts no cooling, '
               'and the lab cannot be booked.',
             ),
+            if (lab.isAdmin && shown.length > 1) ...[
+              const SizedBox(height: 6),
+              const Hint('Hold one down to choose several to delete.'),
+            ],
             const SizedBox(height: 14),
             if (coming.isEmpty)
               Padding(
@@ -61,26 +140,43 @@ class HolidaysScreen extends StatelessWidget {
                   style: TextStyle(color: AppTheme.muted(context)),
                 ),
               ),
-            for (final h in coming) _HolidayTile(holiday: h),
+            for (final h in coming) tile(h),
             if (past.isNotEmpty) ...[
               const SizedBox(height: 12),
               Text('Past', style: AppTheme.label(context)),
               const SizedBox(height: 6),
-              for (final h in past.take(10))
-                _HolidayTile(holiday: h, past: true),
+              for (final h in past) tile(h, past: true),
             ],
           ],
         ),
       ),
     );
+    // Back leaves the choosing first, then the page.
+    return PopScope(
+      canPop: !choosing,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped && !_busy) setState(_ticked.clear);
+      },
+      child: page,
+    );
   }
 }
 
 class _HolidayTile extends StatelessWidget {
-  const _HolidayTile({required this.holiday, this.past = false});
+  const _HolidayTile({
+    required this.holiday,
+    this.past = false,
+    this.ticked,
+    this.onTap,
+    this.onLongPress,
+  });
 
   final Holiday holiday;
   final bool past;
+
+  /// Null while nothing is being chosen.
+  final bool? ticked;
+  final VoidCallback? onTap, onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -89,8 +185,24 @@ class _HolidayTile extends StatelessWidget {
     final color = past ? AppTheme.muted(context) : const Color(0xFFB26A00);
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
+      clipBehavior: Clip.antiAlias,
       child: ListTile(
-        leading: Icon(Icons.event_busy, color: color, size: 30),
+        onTap: onTap,
+        onLongPress: onLongPress,
+        selected: ticked ?? false,
+        leading: switch (ticked) {
+          null => Icon(Icons.event_busy, color: color, size: 30),
+          true => Icon(
+            Icons.check_circle,
+            color: theme.colorScheme.primary,
+            size: 30,
+          ),
+          false => Icon(
+            Icons.circle_outlined,
+            color: AppTheme.muted(context),
+            size: 30,
+          ),
+        },
         title: Text(
           holiday.name,
           style: theme.textTheme.titleMedium?.copyWith(
@@ -99,7 +211,7 @@ class _HolidayTile extends StatelessWidget {
           ),
         ),
         subtitle: Text(holiday.dates),
-        trailing: lab.isAdmin && !past
+        trailing: lab.isAdmin && !past && ticked == null
             ? IconButton(
                 onPressed: () => showHolidayForm(context, existing: holiday),
                 icon: const Icon(Icons.edit_outlined),

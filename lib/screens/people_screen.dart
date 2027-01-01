@@ -9,6 +9,7 @@ import '../data/groq_client.dart';
 import '../data/notify_store.dart';
 import '../data/sheet_file.dart';
 import '../data/timetable_photo_reader.dart';
+import '../logic/history_export.dart';
 import '../logic/people_import.dart';
 import '../models/lab_models.dart';
 import '../state/lab_state.dart';
@@ -127,13 +128,28 @@ class PeopleScreen extends StatelessWidget {
     await _check(context, rows);
   }
 
-  Future<void> _template(BuildContext context) => saveFileAs(
-    ScaffoldMessenger.of(context),
-    title: 'Save template',
-    name: 'people-template.csv',
-    bytes: utf8.encode(PeopleImport.template()),
-    type: csvType,
-  );
+  Future<void> _template(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final excel = await chooseExcelOrCsv(
+      context,
+      excel: 'Excel template (.xlsx)',
+      csv: 'CSV template (.csv)',
+    );
+    if (excel == null) return;
+    await saveFileAs(
+      messenger,
+      title: 'Save template',
+      name: 'people-template.${excel ? 'xlsx' : 'csv'}',
+      bytes: excel
+          ? HistoryExport.excel(
+              'People',
+              PeopleImport.header.split(','),
+              PeopleImport.templateRows(),
+            )
+          : utf8.encode(PeopleImport.template()),
+      type: excel ? excelType : csvType,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -197,10 +213,10 @@ class PeopleScreen extends StatelessWidget {
                               icon: const Icon(Icons.document_scanner_outlined),
                               label: const Text('From a photo'),
                             ),
-                            TextButton.icon(
+                            OutlinedButton.icon(
                               onPressed: () => _template(context),
-                              icon: const Icon(Icons.description_outlined),
-                              label: const Text('Template'),
+                              icon: const Icon(Icons.download_outlined),
+                              label: const Text('Download template'),
                             ),
                           ],
                         ),

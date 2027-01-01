@@ -7,7 +7,7 @@ import '../widgets/action_feedback.dart';
 
 /// Demo mode, for showing automation without waiting 15 minutes, and a High
 /// gas alarm after 5 seconds instead of 30. The board
-/// runs it, marks what it records, and switches it off by itself.
+/// runs it and marks what it records, until it is stopped here.
 class DemoScreen extends StatefulWidget {
   const DemoScreen({super.key});
 

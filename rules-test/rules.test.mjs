@@ -373,6 +373,8 @@ describe('lab set-up', () => {
     await assertFails(setDoc(ref('admin'), { smokeAlarmMv: 5000 }, { merge: true }));
     await assertFails(setDoc(ref('admin'), { smokeAlarmMv: 800 }, { merge: true }));
     await assertFails(setDoc(ref('admin'), { heatAlarmC: 60 }, { merge: true }));
+    await assertSucceeds(setDoc(ref('admin'), { heatAlarmC: 30 }, { merge: true }));
+    await assertFails(setDoc(ref('admin'), { heatAlarmC: 29 }, { merge: true }));
     await assertFails(setDoc(ref('admin'), { heatAlarmC: 40.5 }, { merge: true }));
     await assertFails(setDoc(ref('tech'), { smokeAlarmMv: 1500 }, { merge: true }));
   });
@@ -673,6 +675,61 @@ describe("daily notes (removed 2026-12-03)", () => {
     await assertFails(setDoc(doc(as('admin'), `${LAB}/insights/${day}`), {
       text: 'A quiet day.', model: 'x', byId: 'admin', createdAt: serverTimestamp(),
     }));
+  });
+});
+
+describe('the board offline', () => {
+  const seen = Timestamp.fromMillis(Date.now() - 70000);
+  const id = `offline-${seen.toMillis()}`;
+  const ref = (uid, name = id) => doc(as(uid), `${LAB}/alerts/${name}`);
+  const record = (uid, extra = {}) => ({
+    schema: 2, kind: 'offline', category: 'connectivity', title: 'Board offline', stage: 'fault',
+    occurredAt: seen, receivedAt: serverTimestamp(), demo: false, byId: uid, ...extra,
+  });
+  const live = (updatedAt) => seed((db) => setDoc(doc(db, `${LAB}/status/live`), { updatedAt }));
+  beforeEach(() => live(seen));
+
+  test('an administrator records it, says how the messages went, and closes it', async () => {
+    await assertSucceeds(setDoc(ref('admin'), record('admin')));
+    await assertSucceeds(updateDoc(ref('admin'), { notify: { email: 'accepted' } }));
+    await assertSucceeds(updateDoc(ref('admin'), { stage: 'recovered', closedAt: Timestamp.now() }));
+    await assertFails(updateDoc(ref('admin'), { title: 'Other' }));
+    await assertFails(updateDoc(ref('admin'), { stage: 'confirmed' }));
+    await assertFails(updateDoc(ref('tech'), { stage: 'fault' }));
+  });
+
+  test('nobody else, and nothing else, can be recorded', async () => {
+    for (const uid of ['tech', 'lecturer', 'student']) await assertFails(setDoc(ref(uid), record(uid)));
+    await assertFails(setDoc(ref('admin'), record('admin', { title: 'Fire' })));
+    await assertFails(setDoc(ref('admin'), record('admin', { stage: 'confirmed' })));
+    await assertFails(setDoc(ref('admin'), record('admin', { category: 'safety' })));
+    await assertFails(setDoc(ref('admin'), record('admin', { level: 'high' })));
+    await assertFails(setDoc(ref('admin'), record('tech')));
+    await assertFails(setDoc(ref('admin', 'offline-1'), record('admin')));
+    await assertFails(setDoc(ref('admin', 'ev5'), record('admin')));
+  });
+
+  test('not while the board still uploads', async () => {
+    await live(Timestamp.now());
+    await assertFails(setDoc(ref('admin'), record('admin')));
+    const now = Timestamp.now();
+    await live(now);
+    await assertFails(setDoc(ref('admin', `offline-${now.toMillis()}`), record('admin', { occurredAt: now })));
+  });
+
+  test("an administrator cannot touch the board's own alarms this way", async () => {
+    await seed((db) => setDoc(doc(db, `${LAB}/alerts/ev7`), { schema: 2, category: 'safety', stage: 'confirmed' }));
+    await assertFails(updateDoc(ref('admin', 'ev7'), { stage: 'recovered' }));
+  });
+
+  test('the message keys: written by the board, read by administrators', async () => {
+    const keys = (uid) => doc(as(uid), `${LAB}/private/senders`);
+    const value = { emailService: 'a', whatsappToken: 'b', updatedAt: serverTimestamp() };
+    await assertSucceeds(setDoc(keys('board'), value));
+    await assertSucceeds(getDoc(keys('admin')));
+    await assertFails(setDoc(keys('admin'), value));
+    await assertFails(setDoc(keys('board'), { ...value, other: 'x' }));
+    for (const uid of ['tech', 'lecturer', 'student', 'stranger']) await assertFails(getDoc(keys(uid)));
   });
 });
 

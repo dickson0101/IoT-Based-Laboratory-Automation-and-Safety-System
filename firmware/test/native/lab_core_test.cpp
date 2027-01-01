@@ -55,6 +55,52 @@ static void warmupIgnoresSmoke() {
   CHECK(a.safety.warmingUp());
 }
 
+// A sensor that was off for long reads far too high and falls slowly.
+static void coldSensorRaisesNothing() {
+  Air a;
+  uint16_t e = 0;
+  int mv = 2490;
+  while (mv > 600) {  // 90 mV a minute: about 21 minutes
+    e |= a.feed(20, mv);
+    mv -= 30;
+  }
+  CHECK(e == kEventNone);
+  CHECK(a.safety.state() == SafetyState::Normal);
+  CHECK(a.feed(35, 550) == kEventNone);
+  CHECK(!a.safety.warmingUp());
+  CHECK(a.feed(36, 2500) & kEventEscalated);  // ready, so real gas is told
+}
+
+static void jumpingSensorRaisesNothingAtFirst() {
+  Air a;
+  uint16_t e = 0;
+  for (int i = 0; i < 40; i++) e |= a.feed(6, 500) | a.feed(6, i % 2 ? 1700 : 1400);
+  CHECK(e == kEventNone && a.safety.warmingUp());  // 8 minutes
+  for (int i = 0; i < 30; i++) e |= a.feed(6, 500) | a.feed(6, 1500);
+  CHECK(!a.safety.warmingUp() && (e & kEventConfirmed));  // 10 at most
+}
+
+static void gasDuringWarmupIsTold() {
+  Air steady;  // there before the board started
+  steady.feed(179, 2500);
+  CHECK(steady.feed(40, 2500) & kEventEscalated);
+  Air clean;  // starts while the sensor warms up
+  clean.feed(100, 400);
+  CHECK(clean.feed(170, 2500) & kEventEscalated);
+  Air cold;  // starts while a cold sensor is still falling
+  for (int mv = 2000; mv > 1400; mv -= 30) cold.feed(20, mv);
+  CHECK(cold.safety.warmingUp());
+  CHECK(cold.feed(160, 2600) & kEventEscalated);
+}
+
+static void warmupEndsAtLast() {
+  Air a;  // falls for ever: believed after 30 minutes
+  int mv = 5000;
+  for (int i = 0; i < 89; i++, mv -= 20) CHECK(a.feed(20, mv) == kEventNone);
+  CHECK(a.safety.warmingUp());
+  CHECK(a.feed(60, mv) & kEventConfirmed);
+}
+
 static void warmupStillSeesHeat() {
   Air a;
   CHECK(a.feed(11, 550, 46) & kEventConfirmed);
@@ -1420,6 +1466,10 @@ int main() {
   RUN(closedMediumThatReachesHighIsNew);
   RUN(closedHeatStillSeesHighGas);
   RUN(warmupIgnoresSmoke);
+  RUN(coldSensorRaisesNothing);
+  RUN(jumpingSensorRaisesNothingAtFirst);
+  RUN(gasDuringWarmupIsTold);
+  RUN(warmupEndsAtLast);
   RUN(warmupStillSeesHeat);
   RUN(shortPuffIsNothing);
   RUN(t6SuspectedAfterFiveSeconds);

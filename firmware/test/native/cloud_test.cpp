@@ -767,6 +767,19 @@ static void newSensorProblemSendsOneEmail() {
   CHECK(sentTo("ultramsg.com") == 0);  // email only
 }
 
+static void keysAreSharedForTheOfflineMessage() {
+  fake::sent.clear();
+  answer(200, "{}");
+  CHECK(shareSenders());
+  CHECK(fake::sent.size() == 1);
+  const std::string body(fake::sent.back().body.c_str());
+  CHECK(body.find("/private/senders") != std::string::npos);
+  CHECK(body.find("private-test") != std::string::npos);
+  CHECK(body.find("REQUEST_TIME") != std::string::npos);
+  answer(403, "{}");
+  CHECK(!shareSenders());
+}
+
 static void recipientsAreReadAndChecked() {
   answer(200,
          "{\"fields\":{\"emailOn\":{\"booleanValue\":true},\"whatsappOn\":{\"booleanValue\":false},"
@@ -1075,6 +1088,7 @@ int main() {
   RUN(onlyHighRecentAlarmsAreSent);
   RUN(switchedOffOrNobodyMeansNothingSent);
   RUN(newSensorProblemSendsOneEmail);
+  RUN(keysAreSharedForTheOfflineMessage);
   RUN(recipientsAreReadAndChecked);
   RUN(historyIsCreateOnly);
   RUN(aRecordCarriesEverySecond);

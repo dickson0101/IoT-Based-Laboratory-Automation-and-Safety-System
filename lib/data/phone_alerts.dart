@@ -13,6 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../firebase_options.dart';
 import '../logic/lab_time.dart';
+import 'offline_watch.dart';
 
 /// Phone notifications for an administrator when someone books the lab or
 /// asks to, even while the app is in the background.
@@ -333,7 +334,9 @@ Future<void> phoneAlertsStart(ServiceInstance service) async {
             final key = '${change.doc.id}:$level';
             if (told.contains(key)) continue;
             told.add(key);
-            final (title, body) = alarmNotice(d, student: student);
+            final (title, body) = level == 'offline' || level == 'online'
+                ? boardNotice(d, student: student)
+                : alarmNotice(d, student: student);
             show(title, body, alarmDetails);
             note('Alarm notified: $title');
           }
@@ -428,6 +431,8 @@ Future<void> phoneAlertsStart(ServiceInstance service) async {
     }
 
     if (admin) {
+      // The board cannot say itself that it lost its power or Wi-Fi.
+      unawaited(OfflineWatch(lab: lab, uid: user.uid, note: note).start());
       watchNew(
         'bookingRecords',
         'Bookings',
@@ -559,13 +564,38 @@ DateTime? requestStart(Map<String, dynamic> d) {
 /// (everybody), "medium" (technicians only), or null. Low is never told.
 /// A board from before the three levels gave no level: its alarms were for
 /// everybody.
+///
+/// The board going offline, and coming back, is for everybody too: "offline"
+/// and "online".
 String? alarmToTell(Map<String, dynamic> d, {required Object? role}) {
+  if (d['kind'] == 'offline') {
+    return switch (d['stage']) {
+      'fault' => 'offline',
+      'recovered' => 'online',
+      _ => null,
+    };
+  }
   if (d['category'] != 'safety' && d['category'] != 'temperature') return null;
   if (d['stage'] != 'confirmed' && d['stage'] != 'clear') return null;
   final level = d['level'] ?? 'high';
   if (level == 'high') return 'high';
   if (level == 'medium' && role == 'technician') return 'medium';
   return null;
+}
+
+/// What a notification says when the board went offline or came back.
+(String, String) boardNotice(Map<String, dynamic> d, {bool student = false}) {
+  final demo = d['demo'] == true ? 'Demo: ' : '';
+  if (d['stage'] == 'recovered') {
+    return ('${demo}Board back online', 'The lab is being watched again.');
+  }
+  return (
+    '${demo}Board offline',
+    student
+        ? 'The app cannot show if the lab is safe until it is back.'
+        : 'Gas and heat alarms cannot be sent until it is back. Check its '
+              'power and Wi-Fi.',
+  );
 }
 
 /// What an alarm notification says. Students are told to keep out.

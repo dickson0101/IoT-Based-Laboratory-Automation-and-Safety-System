@@ -42,7 +42,7 @@ void main() {
     // Low never under what the room reads on an ordinary day.
     expect(a.lowMv, greaterThan(s.gasHigh));
     expect(a.levelMv, greaterThanOrEqualTo(LabSettings.smokeAlarmMinMv));
-    expect(a.heatC, greaterThanOrEqualTo(LabSettings.heatAlarmMinC));
+    expect(a.heatC, greaterThanOrEqualTo(LabSettings.heatAdviceMinC));
     expect(a.why, ['Rise reason', 'Level reason', 'Heat reason']);
   });
 
