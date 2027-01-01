@@ -143,6 +143,16 @@ class AlertItem {
 
   bool get isLegacy => stage == AlertStage.legacy;
 
+  /// The whole board was offline (an administrator's phone writes these), not
+  /// one sensor.
+  bool get isOffline => id.startsWith('offline-');
+
+  String get stageLabel => !isOffline
+      ? stage.label
+      : closedAt == null
+      ? 'Offline'
+      : 'Back online';
+
   /// How long until somebody said they were handling it. Worked out here,
   /// never written by a person or by AI.
   Duration? get responseTime {
@@ -223,7 +233,11 @@ class LabSettings {
   /// setting can switch an alarm off.
   static const int smokeAlarmMinMv = 900;
   static const int smokeAlarmMaxMv = 4000;
-  static const int heatAlarmMinC = 35;
+  static const int heatAlarmMinC = 30;
+
+  /// The lowest the AI suggests: 30 is for showing the alarm, and too close
+  /// to an ordinary warm room.
+  static const int heatAdviceMinC = 35;
   static const int heatAlarmMaxC = 50;
   static const int gasRiseMinMv = 100;
   static const int gasRiseMaxMv = 1000;

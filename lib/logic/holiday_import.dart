@@ -1,3 +1,4 @@
+import '../models/lab_records.dart';
 import 'json_answer.dart';
 
 /// A closed day read from somewhere, before the administrator picks it.
@@ -75,7 +76,8 @@ class HolidayImport {
         if (e == null) continue;
         final from = _icsDate(e['DTSTART']);
         final end = _icsDate(e['DTEND']);
-        final name = _unescape(e['SUMMARY'] ?? '').trim();
+        final summary = _unescape(e['SUMMARY'] ?? '').trim();
+        final name = _short(summary.replaceAll(_googleExtra, '').trim());
         if (from == null || name.isEmpty) continue;
         // DTEND is the day after the last one.
         final to = end == null ? from : _dayBefore(end);
@@ -90,7 +92,9 @@ class HolidayImport {
                   .where((s) => s.isNotEmpty)
                   .toList()
             : const <String>[];
-        final tentative = description.contains('tentative');
+        final tentative =
+            description.contains('tentative') ||
+            summary.contains('(tentative)');
         out.add(
           HolidayDraft(
             name: name,
@@ -115,6 +119,15 @@ class HolidayImport {
     out.sort((a, b) => a.from.compareTo(b.from));
     return out;
   }
+
+  /// What Google adds after a name. The note under it says the same, and with
+  /// it many names are too long to save.
+  static final _googleExtra = RegExp(r'\s*\((regional holiday|tentative)\)');
+
+  /// Never longer than can be saved.
+  static String _short(String name) => name.length > Holiday.maxName
+      ? name.substring(0, Holiday.maxName).trim()
+      : name;
 
   static String? _icsDate(String? v) {
     final m = RegExp(r'^(\d{4})(\d{2})(\d{2})').firstMatch(v ?? '');
@@ -219,13 +232,7 @@ class HolidayImport {
         problems.add('Row ${i + 1}: the last day is before the first.');
         continue;
       }
-      out.add(
-        HolidayDraft(
-          name: name.length > 40 ? name.substring(0, 40) : name,
-          from: from,
-          to: to,
-        ),
-      );
+      out.add(HolidayDraft(name: _short(name), from: from, to: to));
     }
     return (out, problems);
   }

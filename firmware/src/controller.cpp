@@ -57,7 +57,7 @@ lab::Median5 smokeMedian;
 lab::Monitor monitor;
 uint8_t problems = 0;
 uint8_t recoveries = 0;
-uint32_t demoUntil = 0;  // in uptime seconds; 0: off
+bool demoOn = false;  // until it is stopped, or a restart
 uint32_t demoFrom = 0;
 int16_t demoStart = -1;
 
@@ -156,7 +156,7 @@ LabEvent *newEvent(Category category, Stage stage, char idOut[32]) {
   event->smokeMv = status.smokeMv;
   event->temperature = status.temperature;
   event->occurredAt = epochNow();
-  event->demo = demoUntil != 0;
+  event->demo = demoOn;
   eventUptime[chosen] = uptimeSeconds();
   copyText(idOut, event->id, 32);
   touchEvent(event);
@@ -295,12 +295,7 @@ void decide() {
     input.day = labDay(now);
     input.minute = labMinute(now);
   }
-  if (demoUntil != 0 && input.nowSeconds >= demoUntil) {
-    demoUntil = 0;
-    status.revision++;
-  }
-  status.demo = demoUntil != 0;
-  status.demoSecondsLeft = status.demo ? demoUntil - input.nowSeconds : 0;
+  status.demo = demoOn;
   status.demoMinute = -1;
   if (status.demo) {
     input.waitSeconds = DEMO_WAIT_S;
@@ -622,10 +617,10 @@ void controlTask(void *) {
         status.occupied = present;
         motionSinceTick = false;
         handleEvents(safety.update(now, status.smokeMv, status.temperature,
-                                   demoUntil != 0 ? DEMO_HIGH_MS : lab::kHighAfterMs));
+                                   demoOn ? DEMO_HIGH_MS : lab::kHighAfterMs));
         closeStaleFault();
         problems |= monitor.update(now, status.temperature, status.smokeMv, safety,
-                                   demoUntil != 0 ? DEMO_SILENT_MS : lab::kSilentMs);
+                                   demoOn ? DEMO_SILENT_MS : lab::kSilentMs);
         recoveries |= monitor.ended();
         fillEventTimes();
         tickWanted = false;
@@ -746,7 +741,7 @@ void requestAllAutomatic() {
 bool requestDemo(bool on, int16_t minute) {
   Guard guard;
   if (on && (safety.alarmActive() || minute < -1 || minute > 1439)) return false;
-  demoUntil = on ? uptimeSeconds() + DEMO_LASTS_S : 0;
+  demoOn = on;
   demoFrom = uptimeSeconds();
   demoStart = on ? minute : -1;
   tickWanted = true;

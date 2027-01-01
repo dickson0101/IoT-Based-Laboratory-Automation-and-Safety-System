@@ -126,6 +126,14 @@ class LabCloud implements LabBackend {
         );
   }
 
+  /// A list that may be empty. The phone remembers an empty one, and gives it
+  /// first as "from the cache". When the internet then says it really is
+  /// empty, only that mark changes, and without [includeMetadataChanges] the
+  /// app is never told: the schedule stayed on "Loading".
+  static Stream<QuerySnapshot<Map<String, dynamic>>> _live(
+    Query<Map<String, dynamic>> query,
+  ) => query.snapshots(includeMetadataChanges: true);
+
   void _listen<T>(
     String name,
     Stream<T> Function() open,
@@ -191,9 +199,7 @@ class LabCloud implements LabBackend {
       );
     }
 
-    _listen('devices', () => _lab.collection('devices').snapshots(), (
-      snapshot,
-    ) {
+    _listen('devices', () => _live(_lab.collection('devices')), (snapshot) {
       // An empty cache is not an empty lab.
       if (snapshot.docs.isEmpty && snapshot.metadata.isFromCache) return;
       _state.applyDevices([
@@ -207,9 +213,7 @@ class LabCloud implements LabBackend {
       (snapshot) => _state.applySettings(_settings(snapshot.data())),
     );
 
-    _listen('semesters', () => _lab.collection('semesters').snapshots(), (
-      snapshot,
-    ) {
+    _listen('semesters', () => _live(_lab.collection('semesters')), (snapshot) {
       if (snapshot.docs.isEmpty && snapshot.metadata.isFromCache) return;
       final list = [
         for (final doc in snapshot.docs) ?_semester(doc.id, doc.data()),
@@ -262,10 +266,9 @@ class LabCloud implements LabBackend {
     );
     _listen(
       'bookings',
-      () => _lab
-          .collection('bookings')
-          .where('date', isGreaterThanOrEqualTo: from)
-          .snapshots(),
+      () => _live(
+        _lab.collection('bookings').where('date', isGreaterThanOrEqualTo: from),
+      ),
       (snapshot) {
         if (snapshot.docs.isEmpty && snapshot.metadata.isFromCache) return;
         _state.applyBookings(

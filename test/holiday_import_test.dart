@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lab_monitoring_system/logic/holiday_import.dart';
+import 'package:lab_monitoring_system/models/lab_records.dart';
 
 const _ics = r'''BEGIN:VCALENDAR
 BEGIN:VEVENT
@@ -58,6 +59,32 @@ void main() {
       final selangor = HolidayImport.fromIcs(_ics, state: 'Selangor').first;
       expect(selangor.picked, isTrue);
     });
+  });
+
+  test('what Google adds is left out, so every name can be saved', () {
+    String event(String name) =>
+        'BEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20270207\r\n'
+        'DTEND;VALUE=DATE:20270208\r\n'
+        'DESCRIPTION:Public holiday in Johor\r\n'
+        'SUMMARY:$name\r\nEND:VEVENT\r\n';
+    final days = HolidayImport.fromIcs(
+      event('Second Day of Chinese New Year (regional holiday)') +
+          event('Hari Raya Haji (Day 2) (regional holiday) (tentative)') +
+          event('x' * 60),
+      state: 'Johor',
+    );
+    expect(
+      [for (final d in days) d.name],
+      unorderedEquals([
+        'Second Day of Chinese New Year',
+        'Hari Raya Haji (Day 2)',
+        'x' * Holiday.maxName,
+      ]),
+    );
+    expect(
+      days.firstWhere((d) => d.name.startsWith('Hari')).note,
+      'Only in Johor · Date may change',
+    );
   });
 
   group('A file of closed days', () {

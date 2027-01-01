@@ -15,7 +15,8 @@ output; it shows what `status/live` says and sends requests.
 - `occurredAt`, `...At` written by the board: when it happened, by the board's clock (UTC).
 - `receivedAt`, `updatedAt`: the server's clock.
 - Days and minutes in the timetable and bookings: UTC+8.
-- The app calls the board offline when `updatedAt` is over 60 s old. Stale data
+- The app calls the board offline when `updatedAt` is over 60 s old (20 s in
+  demo mode, except during an alarm). Stale data
   is shown with its date and never triggers anything.
 
 ## `status/live` (board, every 15 s and on every change)
@@ -26,9 +27,9 @@ output; it shows what `status/live` says and sends requests.
 | `temperatureC`, `humidityPercent` | number or null | null: the read failed |
 | `smokeMilliVolts` | int | median of the last 5 |
 | `radarPresent`, `occupied` | bool | `occupied` is the radar alone since 2026-12-04 |
-| `safety` | map | `state` (normal, suspected, confirmed, clear, paused), `level` (none, low, medium, high), `warmingUp`, `fault`, `causes` (list of smoke, heat), `canCheck` (a technician may close the alarm), `canRaise` (a technician may raise it to High), `eventId`, `baselineMv` (the room's learnt normal gas reading; absent until known); while paused also `pausedBy` |
+| `safety` | map | `state` (normal, suspected, confirmed, clear, paused), `level` (none, low, medium, high), `warmingUp` (3 minutes at least, until the gas reading settles; 30 at most), `fault`, `causes` (list of smoke, heat), `canCheck` (a technician may close the alarm), `canRaise` (a technician may raise it to High), `eventId`, `baselineMv` (the room's learnt normal gas reading; absent until known); while paused also `pausedBy` |
 | `slots` | map | `"1"`..`"5"`: `{on, mode (auto, manual), reason, kind (light, cooling, none)}` |
-| `demo` | map | `active`; while active also `until` and `minute` (the pretended time of day, or -1) |
+| `demo` | map | `active`; while active also `minute` (the pretended time of day, or -1). It stays on until it is stopped or the board restarts |
 | `lastCommands` | map | the last request handled: `{<key>: {id, accepted}}` |
 | `cameraUrl`, `wifiRssi` | | |
 | `occurredAt`, `updatedAt` | timestamp | |
@@ -112,7 +113,7 @@ booked day without approval; 120 if absent, 0 for no limit).
 `preparationMinutes` is for cooling only: lights wait for someone to be in
 (O4).
 
-`smokeAlarmMv` (900..4000, default 1200) and `heatAlarmC` (35..50, default
+`smokeAlarmMv` (900..4000, default 1200) and `heatAlarmC` (30..50, default
 45): the High gas level and too hot, set by an administrator. The rules
 refuse values outside these limits and the board clamps whatever it reads to
 them, so no setting can switch an alarm off. Medium starts 300 mV below High
@@ -231,13 +232,31 @@ Who receives alarm messages: `emailOn`, `whatsappOn` (bool), `emails` and
 `updatedBy` (the administrator's name), `updatedAt` (server time).
 
 The board sends (item 14): a confirmed smoke or heat alarm by email and
-WhatsApp, a new sensor problem by email. Possible smoke and an offline board
-send nothing. Each alarm once per channel, at most 3 tries 30 seconds apart,
+WhatsApp, a new sensor problem by email. Possible smoke
+sends nothing; an offline board is told by an administrator's phone (below). Each alarm once per channel, at most 3 tries 30 seconds apart,
 and only alarms from the last 6 hours (so a restart does not resend old
 ones). Email goes through EmailJS (one message to all addresses), WhatsApp
-through UltraMsg (one per number). The keys are only in the board's
-`secrets.h`. The connection does not check certificates, as for Firestore
+through UltraMsg (one per number). The keys are in the board's
+`secrets.h`, and in `private/senders`. The connection does not check certificates, as for Firestore
 (a limitation noted in the report).
+
+## `private/senders` (board; read by administrators and the board)
+
+The keys of EmailJS and UltraMsg, written by the board once after each start:
+`emailService`, `emailTemplate`, `emailPublic`, `emailPrivate`,
+`whatsappInstance`, `whatsappToken`, `updatedAt`. They are not in the app.
+
+## The board offline (`alerts/offline-{ms}`, administrator)
+
+A board with no power or Wi-Fi cannot say so. The background watcher on an
+administrator's phone (Notifications on) does it when `status/live` has had
+nothing new for 60 s (20 s in demo mode, except during an alarm), after asking
+the server, so a phone without internet reports nothing. `{ms}` is the last
+`updatedAt`, so with several phones it is still written, and sent, once.
+Fields: `schema` 2, `kind` "offline", `category` "connectivity", `title`,
+`stage` ("fault", then "recovered" with `closedAt`), `occurredAt` (the last
+upload), `receivedAt`, `demo`, `byId`, `notify` as for alarms. Everybody gets
+a phone notification; email and WhatsApp go to the `private/notify` lists.
 
 ## `insights/{yyyy-mm-dd}` (retired 2026-12-03: today's note removed; the rules refuse writes)
 

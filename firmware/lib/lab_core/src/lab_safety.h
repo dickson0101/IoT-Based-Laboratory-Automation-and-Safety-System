@@ -25,7 +25,7 @@ const float kHeatClearC = 40.0f;
 // alarm off from a phone. A hot room has cooled 5 degrees below its level.
 const int kGasHighMinMv = 900;
 const int kGasHighMaxMv = 4000;
-const int kHeatLevelMinC = 35;
+const int kHeatLevelMinC = 30;
 const int kHeatLevelMaxC = 50;
 
 // Low     above the Low level for 5 s (Suspected): shown in the app only.
@@ -66,7 +66,24 @@ inline AlarmLevels clampLevels(AlarmLevels l) {
   return l;
 }
 
+// A cold MQ-2 reads far too high and falls slowly, longer the longer it was
+// off (2320 mV in clean air after 3 minutes, 2026-12-28). So 3 minutes is only
+// the least: gas counts once the reading has settled.
+//   30 s at or below Low:                 ready.
+//   Above Low, one minute to the next:
+//     well up on the lowest minute:       gas, not a cold sensor. Ready.
+//     still falling:                      wait, 30 minutes at most.
+//     jumping about:                      wait, 10 minutes at most.
+//     steady:                             ready, so a leak already there when
+//                                         the board starts is still told.
 const uint32_t kWarmupMs = 180000;
+const uint32_t kWarmupJumpyMaxMs = 10UL * 60 * 1000;
+const uint32_t kWarmupMaxMs = 30UL * 60 * 1000;
+const uint32_t kWarmupCalmMs = 30000;
+const uint32_t kWarmupStepMs = 60000;
+const int kWarmupFallMv = 10;    // lower than the minute before by this: falling
+const int kWarmupJumpMv = 200;   // highest to lowest within a minute: jumping
+const int kWarmupRiseMv = 100;   // above the lowest minute by this: gas
 const uint32_t kHeatAfterMs = 10000;
 const uint32_t kDismissAfterMs = 30000;
 const uint32_t kClearAfterMs = 60000;
@@ -120,6 +137,66 @@ class Median5 {
   int next_;
 };
 
+// Whether the gas sensor has settled after a start (see kWarmupMs).
+class Warmup {
+ public:
+  Warmup() { begin(0); }
+  void begin(uint32_t now) {
+    startedAt_ = minuteAt_ = now;
+    ready_ = false;
+    previous_ = lowest_ = -1;
+    calm_.reset();
+    clearMinute();
+  }
+
+  // Called with every reading; true from the moment the sensor can be believed.
+  bool update(uint32_t now, int mv, int lowMv) {
+    if (ready_) return true;
+    const uint32_t age = now - startedAt_;
+    const bool calm = calm_.update(now, mv <= lowMv, kWarmupCalmMs);
+
+    bool minuteOver = false;
+    int average = 0, spread = 0;
+    if (now - minuteAt_ >= kWarmupStepMs && count_ > 0) {
+      minuteOver = true;
+      average = static_cast<int>(sum_ / count_);
+      spread = highest_ - least_;
+      minuteAt_ = now;
+      clearMinute();
+    }
+    sum_ += mv;
+    count_++;
+    if (mv > highest_) highest_ = mv;
+    if (mv < least_) least_ = mv;
+
+    if (minuteOver) {
+      const bool rising = lowest_ >= 0 && average >= lowest_ + kWarmupRiseMv;
+      const bool falling = previous_ < 0 || average <= previous_ - kWarmupFallMv;
+      const bool jumping = spread > kWarmupJumpMv && age < kWarmupJumpyMaxMs;
+      if (age >= kWarmupMs && (rising || (!falling && !jumping))) ready_ = true;
+      previous_ = average;
+      if (lowest_ < 0 || average < lowest_) lowest_ = average;
+    }
+    if ((age >= kWarmupMs && calm) || age >= kWarmupMaxMs) ready_ = true;
+    return ready_;
+  }
+
+ private:
+  void clearMinute() {
+    sum_ = 0;
+    count_ = 0;
+    highest_ = -32768;
+    least_ = 32767;
+  }
+
+  uint32_t startedAt_, minuteAt_;
+  bool ready_;
+  int32_t sum_;
+  int count_, highest_, least_;
+  int previous_, lowest_;  // averages of a minute; -1: none yet
+  Hold calm_;
+};
+
 enum class SafetyState : uint8_t { Normal = 0, Suspected = 1, Confirmed = 2, Clear = 3, Paused = 4 };
 
 // What one update changed. Several can happen at once, so they are bits.
@@ -159,7 +236,6 @@ class Safety {
   Safety()
       : state_(SafetyState::Normal),
         causes_(0),
-        startedAt_(0),
         warm_(false),
         fault_(false),
         lastMv_(0),
@@ -182,7 +258,7 @@ class Safety {
   }
 
   void begin(uint32_t now) {
-    startedAt_ = now;
+    warmup_.begin(now);
     warm_ = false;
     highFrom_ = now;  // a Medium alarm kept over a restart counts again
   }
@@ -223,7 +299,7 @@ class Safety {
   // when the DHT11 did not answer. `highAfterMs`: how long gas must stay above
   // the High level, shorter in demo mode.
   uint16_t update(uint32_t now, int mv, float tempC, uint32_t highAfterMs = kHighAfterMs) {
-    if (!warm_ && now - startedAt_ >= kWarmupMs) warm_ = true;
+    warm_ = warmup_.update(now, mv, lowMv_);
     lastMv_ = mv;
     lastTempC_ = tempC;
 
@@ -412,7 +488,7 @@ class Safety {
   uint8_t causes_;
   int lowMv_, mediumMv_, highMv_;
   float heatDangerC_, heatClearC_;
-  uint32_t startedAt_;
+  Warmup warmup_;
   bool warm_;
   bool fault_;
   int lastMv_;

@@ -48,6 +48,12 @@ class LabState extends ChangeNotifier {
 
   /// Over this with no upload and the board counts as offline.
   static const offlineAfter = Duration(seconds: 60);
+
+  /// The same in demo mode, when the board uploads every second instead of
+  /// every 15. Not shorter: one slow request on a weak Wi-Fi holds the next
+  /// upload up for more than 10. Not during an alarm: sending the emails and messages can hold
+  /// up an upload, and the alarm must stay on the screen.
+  static const demoOfflineAfter = Duration(seconds: 20);
   static const commandTimeout = Duration(seconds: 30);
 
   // --- Account --------------------------------------------------------------
@@ -132,8 +138,10 @@ class LabState extends ChangeNotifier {
   void tick() => notifyListeners();
 
   bool get online {
-    bool recent(DateTime? t) =>
-        t != null && now.difference(t).abs() <= offlineAfter;
+    final quick =
+        (status?.demo.active ?? false) && !(status?.safety?.isAlarm ?? false);
+    final limit = quick ? demoOfflineAfter : offlineAfter;
+    bool recent(DateTime? t) => t != null && now.difference(t).abs() <= limit;
     return status != null && (recent(status?.updatedAt) || recent(_freshAt));
   }
 
@@ -236,7 +244,8 @@ class LabState extends ChangeNotifier {
           const Attention(
             AttentionKind.warmingUp,
             'Gas sensor warming up',
-            'About 3 minutes. Heat is still watched.',
+            'Ready once the reading settles, 3 minutes at least. Heat is still '
+                'watched.',
           ),
         );
       }
@@ -727,6 +736,14 @@ class LabState extends ChangeNotifier {
   Future<String?> removeHoliday(Holiday holiday) {
     if (!isAdmin) return _refuse();
     return _save((b) => b.removeHoliday(holiday.id));
+  }
+
+  /// Several at once.
+  Future<String?> removeHolidays(Iterable<Holiday> picked) {
+    if (!isAdmin) return _refuse();
+    return _save(
+      (b) => Future.wait([for (final h in picked) b.removeHoliday(h.id)]),
+    );
   }
 
   /// Date ("2026-12-02") -> class id -> why it is cancelled that day.

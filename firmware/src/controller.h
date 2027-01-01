@@ -45,7 +45,6 @@ struct Status {
 
   char scheduleLine[lab::kOledColumns + 1];
   bool demo;
-  uint32_t demoSecondsLeft;
   int16_t demoMinute;  // the pretended time of day; -1: the real one
   // Grows whenever something changed that the app should hear about at once.
   uint32_t revision;

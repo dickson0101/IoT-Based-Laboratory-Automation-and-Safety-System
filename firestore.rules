@@ -209,7 +209,37 @@ service cloud.firestore {
               && request.resource.data.acknowledgedAt == request.time)
             ||
             (hasRole(['administrator', 'technician', 'viewer']) && changesOnly(['report']))
+            ||
+            // The board is back, or how the messages about it went.
+            (isAdmin() && resource.data.get('kind', '') == 'offline'
+              && changesOnly(['stage', 'closedAt', 'notify'])
+              && request.resource.data.stage in ['fault', 'recovered']
+              && (!('closedAt' in request.resource.data)
+                  || request.resource.data.closedAt is timestamp)
+              && (!('notify' in request.resource.data)
+                  || request.resource.data.notify is map))
           );
+        // The board cannot say itself that it is offline: an administrator's
+        // phone does. One record for each time, named after the last upload,
+        // which must really be the last one and old enough.
+        allow create: if isAdmin()
+          && doc.matches('offline-[0-9]{1,15}')
+          && request.resource.data.keys().hasOnly(
+               ['schema', 'kind', 'category', 'title', 'stage', 'occurredAt',
+                'receivedAt', 'demo', 'byId'])
+          && request.resource.data.schema == 2
+          && request.resource.data.kind == 'offline'
+          && request.resource.data.category == 'connectivity'
+          && request.resource.data.title == 'Board offline'
+          && request.resource.data.stage == 'fault'
+          && request.resource.data.demo is bool
+          && request.resource.data.byId == request.auth.uid
+          && request.resource.data.receivedAt == request.time
+          && request.resource.data.occurredAt is timestamp
+          && doc == 'offline-' + string(request.resource.data.occurredAt.toMillis())
+          && request.time > request.resource.data.occurredAt + duration.value(9, 's')
+          && request.resource.data.occurredAt.toMillis()
+             == get(/databases/$(database)/documents/labs/$(lab)/status/live).data.updatedAt.toMillis();
       }
 
       // Who receives alarm messages (item 14). Phone numbers and email
@@ -229,6 +259,14 @@ service cloud.firestore {
           && request.resource.data.phones.size() <= 10
           && (!('people' in request.resource.data) || request.resource.data.people is map)
           && request.resource.data.updatedBy == profile().name
+          && request.resource.data.updatedAt == request.time;
+        // The keys of the email and WhatsApp services, for the phone that
+        // tells people the board is offline. Written by the board.
+        allow create, update: if isBoard()
+          && doc == 'senders'
+          && request.resource.data.keys().hasOnly(
+               ['emailService', 'emailTemplate', 'emailPublic', 'emailPrivate',
+                'whatsappInstance', 'whatsappToken', 'updatedAt'])
           && request.resource.data.updatedAt == request.time;
         allow delete: if false;
       }
@@ -305,7 +343,7 @@ service cloud.firestore {
                   && request.resource.data.smokeAlarmMv <= 4000))
           && (!('heatAlarmC' in request.resource.data)
               || (request.resource.data.heatAlarmC is int
-                  && request.resource.data.heatAlarmC >= 35
+                  && request.resource.data.heatAlarmC >= 30
                   && request.resource.data.heatAlarmC <= 50))
           // Weekdays always closed, 0 is Monday.
           && (!('closedWeekdays' in request.resource.data)

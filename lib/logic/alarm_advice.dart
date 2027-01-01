@@ -88,10 +88,10 @@ class AlarmAdvice {
       _maxLevelMv,
     );
     final floorHeat = s.tempMax == null
-        ? LabSettings.heatAlarmMinC
+        ? LabSettings.heatAdviceMinC
         : (s.tempMax! + 5).ceil();
     final heat = heatC.clamp(
-      floorHeat.clamp(LabSettings.heatAlarmMinC, LabSettings.heatAlarmMaxC),
+      floorHeat.clamp(LabSettings.heatAdviceMinC, LabSettings.heatAlarmMaxC),
       LabSettings.heatAlarmMaxC,
     );
     return AlarmAdvice(

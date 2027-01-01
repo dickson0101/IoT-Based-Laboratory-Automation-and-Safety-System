@@ -277,7 +277,6 @@ bool sendLive(const Status &s) {
   JsonObject demo = f["demo"]["mapValue"]["fields"].to<JsonObject>();
   putBool(demo, "active", s.demo);
   if (s.demo) {
-    putTime(demo, "until", time(nullptr) + s.demoSecondsLeft);
     putInt(demo, "minute", s.demoMinute);
   }
 
@@ -756,9 +755,9 @@ void queueAlarm(const LabEvent &e) {
   char why[64] = "";
   if (e.raisedBy[0] != '\0') snprintf(why, sizeof(why), " %s found a real problem.", e.raisedBy);
   snprintf(text, sizeof(text),
-           "%s%s in %s, started %s (lab time).%s Gas %ld mV, temperature %s. Open the "
+           "%s in %s, started %s (lab time).%s Gas %ld mV, temperature %s. Open the "
            "Laboratory System app to see the photo. A technician must check the room.",
-           e.demo ? "Demonstration only. " : "", what, labName, when, why,
+           what, labName, when, why,
            static_cast<long>(controllerSnapshot().smokeMv), temperature);
   queueMessage(e.id, MSG_ALARM, CH_EMAIL | CH_WHATSAPP, subject, text);
 }
@@ -973,6 +972,29 @@ void readRecipients() {
     }
   }
   recipients = r;
+}
+
+// The services' keys, once after each start, for the administrator's phone: it
+// tells people when this board is offline and cannot. Only administrators and
+// the board can read them.
+bool shareSenders() {
+  Write w(labPath() + "/private/senders");
+#ifdef HAVE_EMAILJS
+  if (emailReady()) {
+    putText(w.fields, "emailService", EMAILJS_SERVICE_ID);
+    putText(w.fields, "emailTemplate", EMAILJS_TEMPLATE_ID);
+    putText(w.fields, "emailPublic", EMAILJS_PUBLIC_KEY);
+    putText(w.fields, "emailPrivate", EMAILJS_PRIVATE_KEY);
+  }
+#endif
+#ifdef HAVE_ULTRAMSG
+  if (whatsappReady()) {
+    putText(w.fields, "whatsappInstance", ULTRAMSG_INSTANCE);
+    putText(w.fields, "whatsappToken", ULTRAMSG_TOKEN);
+  }
+#endif
+  w.serverTime("updatedAt");
+  return w.send() == 200;
 }
 
 // One person's message, written by the app with the booking it cancelled:
@@ -1526,6 +1548,15 @@ static void reportSensors() {
   }
 }
 
+// Demo mode counts as offline after 20 seconds, so a long row of reads must
+// not hold the live upload up.
+static void keepLive() {
+  const Status s = controllerSnapshot();
+  if (!s.demo || !liveTimer.due(DEMO_EVERY_MS)) return;
+  liveTimer.done();
+  if (sendLive(s)) sentRevision = s.revision;
+}
+
 // One pass. Alarms first, then requests, then the rest.
 void cloudService() {
   keepWifi();
@@ -1564,6 +1595,7 @@ void cloudService() {
   if (noticeTimer.due(NOTICES_EVERY_MS)) {
     noticeTimer.done();
     readNotices();
+    keepLive();
   }
 
   // Quicker in demo mode only; see DEMO_EVERY_MS.
@@ -1606,7 +1638,9 @@ void cloudService() {
                         s.safety == lab::SafetyState::Confirmed;
   if (photoTimer.due(watching ? PHOTO_ALARM_EVERY_MS : PHOTO_EVERY_MS)) {
     photoTimer.done();
+    keepLive();
     sendPhoto(false);
+    keepLive();
   }
 
   const int32_t day = labDay(time(nullptr));
@@ -1616,10 +1650,20 @@ void cloudService() {
     scheduleTimer.done();
     scheduleDay = day;
     readDevices();
+    keepLive();
     readSettings();
+    keepLive();
     readWeek();
+    keepLive();
     readCancelled(day);
+    keepLive();
     readBookings(day);
+    keepLive();
     readRecipients();
+    static bool shared = false;
+    if (!shared) {
+      shared = shareSenders();
+      Serial.println(shared ? "Message keys shared" : "Message keys not shared");
+    }
   }
 }

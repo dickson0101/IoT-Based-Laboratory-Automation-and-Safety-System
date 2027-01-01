@@ -5,6 +5,7 @@ import 'package:excel/excel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lab_monitoring_system/data/sheet_file.dart';
+import 'package:lab_monitoring_system/logic/history_export.dart';
 import 'package:lab_monitoring_system/logic/people_import.dart';
 import 'package:lab_monitoring_system/models/lab_models.dart';
 import 'package:lab_monitoring_system/screens/people_import_screen.dart';
@@ -86,6 +87,35 @@ void main() {
     expect(rows[1].role, UserRole.viewer);
     expect(rows[1].problem, 'No valid email.');
     expect(() => PeopleImport.fromAnswer('no'), throwsFormatException);
+  });
+
+  test('the Excel template comes back as the same people', () {
+    final bytes = HistoryExport.excel(
+      'People',
+      PeopleImport.header.split(','),
+      PeopleImport.templateRows(),
+    );
+    final rows = PeopleImport.fromTable(readSheet(bytes, excel: true));
+    expect(rows.map((r) => r.role), [
+      UserRole.student,
+      UserRole.viewer,
+      UserRole.technician,
+    ]);
+    expect(rows.first.phone, '60123456789');
+    expect(rows.every((r) => r.problem == null), isTrue);
+  });
+
+  testWidgets('the template can be Excel or CSV', (tester) async {
+    await tester.pumpWidget(
+      LabScope(
+        state: exampleLab(),
+        child: const MaterialApp(home: PeopleScreen()),
+      ),
+    );
+    await tester.tap(find.text('Download template'));
+    await tester.pumpAndSettle();
+    expect(find.text('Excel template (.xlsx)'), findsOneWidget);
+    expect(find.text('CSV template (.csv)'), findsOneWidget);
   });
 
   testWidgets('People has a tab per role with counts', (tester) async {

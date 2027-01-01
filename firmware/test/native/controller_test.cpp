@@ -47,7 +47,8 @@ static void boot() {
   monitor = lab::Monitor();
   problems = 0;
   recoveries = 0;
-  demoUntil = demoFrom = 0;
+  demoOn = false;
+  demoFrom = 0;
   demoStart = -1;
   smokeMedian = lab::Median5();
   memset(&saved, 0, sizeof(saved));
@@ -491,11 +492,14 @@ static void demoJumpsTheClock() {
   CHECK(!relay());
 }
 
-static void demoEndsByItself() {
+static void demoStaysOnUntilStopped() {
   CHECK(requestDemo(true, -1));
   run(2);
   CHECK(controllerSnapshot().demo);
-  run(DEMO_LASTS_S + 2);
+  run(30 * 60);
+  CHECK(controllerSnapshot().demo);
+  CHECK(requestDemo(false, -1));
+  run(2);
   CHECK(!controllerSnapshot().demo);
 }
 
@@ -720,7 +724,7 @@ int main() {
   RUN(demoShortensHighToFiveSeconds);
   RUN(withoutDemoHighTakesThirtySeconds);
   RUN(demoJumpsTheClock);
-  RUN(demoEndsByItself);
+  RUN(demoStaysOnUntilStopped);
   RUN(noDemoDuringAnAlarm);
   RUN(brokenDividerIsReported);
   RUN(silentSensorIsReported);
